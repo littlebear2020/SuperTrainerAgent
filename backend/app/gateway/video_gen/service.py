@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from app.gateway._shared.executors import run_ffmpeg
+from app.gateway._shared.task_framework.error_messages import to_user_message
 from app.gateway._shared.task_framework.metrics import metrics
 from app.gateway._shared.task_framework.repository import TaskRepository
 from app.gateway._shared.task_framework.schemas import DRAFT, STORY_READY, ensure_utc
@@ -50,7 +51,9 @@ from .providers.registry import I2I_CAPABLE_IMAGE_PROVIDERS, ProviderRegistry
 from .storyboard import Storyboard, remap_scene_groups_after_delete, remap_scene_groups_after_insert
 from .style_presets import STYLE_PREFIXES, resolve_style_key, style_prefix_for  # noqa: F401  (re-export: 风格查表单一来源)
 from .subtitle_filter import should_burn_subtitles  # noqa: F401  (re-export: ViMax 烧录决策入口)
+from .visual_availability import frame_unresolved_regen_stage
 from .visual_factory import has_mixed_sources, make_visual_budget, make_visual_source, make_visual_source_mixed
+from .visual_sources.base import TargetRegenError
 from .visual_sources.remotion_course_visuals import residual_visual_regen_block_reason
 
 logger = logging.getLogger(__name__)
@@ -1434,6 +1437,49 @@ _frames_to_regenerate = frames_to_regenerate
 
 
 _USER_VISUAL_PREFIX = "visuals/frame_"
+# AI 本地化视觉产物前缀（单镜重生版本化路径 img_NNNN_{op} / shot_NNNN_{op} / extended_NNNN_{op}；
+# ext_NNNN_{op} 为续写临时片）。成功提交后旧路径文件、写回失败遗留的孤儿都按此判定可删；
+# 用户上传（frame_）与嵌入（embedded/）不在列。
+_AI_VISUAL_PREFIXES = ("img_", "shot_", "extended_", "ext_")
+# 批量重生配音覆盖的阶段（入口规则：未解决的 visual 错误不被配音覆盖，跳过该帧）
+_AUDIO_REGEN_COVERS = frozenset({"tts", "srt"})
+
+
+def _mark_regen_stage(exc: BaseException, stage: str) -> None:
+    """给单镜重生各段抛出的异常打上 ``regen_stage``（visual/tts/srt）——不改异常类型，
+    既有 except 与测试零变化；路由据此写 regen_failed_stage。异常对象拒绝设属性时静默跳过。"""
+    try:
+        exc.regen_stage = stage  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _set_regen_stage(box: list[str] | None, stage: str) -> None:
+    """_regenerate_frame 各段边界记录当前阶段（盒子由 _regenerate_frame_staged 传入；直接调用时为 None）。"""
+    if box is not None:
+        box[0] = stage
+
+
+def _delete_unreferenced_ai_visual(task_dir: Path, local_rel: str | None) -> bool:
+    """删除不再被任何帧引用的 AI 本地化视觉文件（见 _AI_VISUAL_PREFIXES）；非 AI 产物/仍被引用 → False。"""
+    if not local_rel:
+        return False
+    rel = str(local_rel)
+    if not rel.startswith(tuple(f"visuals/{p}" for p in _AI_VISUAL_PREFIXES)):
+        return False
+    try:
+        data = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    if any(isinstance(f, dict) and f.get("local_visual_path") == rel for f in data.get("frames", [])):
+        return False
+    try:
+        (task_dir / rel).unlink(missing_ok=True)
+    except OSError:
+        logger.warning("unlink old visual failed: %s", rel, exc_info=True)
+        return False
+    return True
+
 
 # 条目 35（2026-09-12 缺陷批）：preview_state/regen_state="running" 崩溃滞留无 TTL
 # → storyboard.json 永久脏数据 + 崩溃后需手动重点。失效阈值 10min = 最长 provider
@@ -2028,12 +2074,16 @@ class VideoGenService(BaseTaskService):
         _section_id = payload.get("course_project_id")
 
         failed_frames: list[int] = []
+        skipped_frames: list[int] = []  # 入口规则跳过的帧（未解决的画面段错误，见下方循环）
         succeeded: list[int] = []
 
         async with _synth_lock_guard(str(task_dir)):
-            storyboard = Storyboard.from_dict(json.loads(sb_path.read_text(encoding="utf-8")))
+            sb_raw = json.loads(sb_path.read_text(encoding="utf-8"))
+            storyboard = Storyboard.from_dict(sb_raw)
             if not storyboard.frames:
                 raise ValueError("无帧可重生配音")
+            # regen_failed_stage 是 storyboard.json 帧级额外键（from_dict 白名单会丢弃）——入口规则按原始 dict 判
+            _raw_frames = {f.get("index"): f for f in sb_raw.get("frames", []) if isinstance(f, dict)}
 
             voice_id = storyboard.config.voice_id
             audio_dir = task_dir / "audio"
@@ -2051,6 +2101,13 @@ class VideoGenService(BaseTaskService):
                 tts_mod=tts_mod,
             )
             for frame in storyboard.frames:
+                # 入口规则（2026-11-29 R-11）：帧有未解决的画面段错误时批量配音不覆盖该阶段——
+                # 跳过并记录原因，不改其状态、不影响其他帧（否则配音成功会清掉画面错误，旧画面静默合成）。
+                _unresolved = frame_unresolved_regen_stage(_raw_frames.get(frame.index) or {})
+                if _unresolved and _unresolved not in _AUDIO_REGEN_COVERS:
+                    skipped_frames.append(frame.index)
+                    logger.info("regenerate-audio: frame %s skipped — unresolved %s regen error (task %s); retry that stage or dismiss first", frame.index, _unresolved, task_id)
+                    continue
                 await self._set_regen_state(task_dir, frame.index, "running")
                 try:
                     await _synth_frame_cas(ctx, frame)
@@ -2060,7 +2117,7 @@ class VideoGenService(BaseTaskService):
                     # 其余帧照常完成。
                     logger.warning("regenerate-audio: frame %s TTS failed (task %s): %s", frame.index, task_id, e)
                     failed_frames.append(frame.index)
-                    await self._set_regen_state(task_dir, frame.index, "error", error=f"{type(e).__name__}: {e}")
+                    await self._set_regen_state(task_dir, frame.index, "error", error=f"第 {frame.index + 1} 镜配音失败：{to_user_message(e)}", stage="tts")
                 else:
                     succeeded.append(frame.index)
                     await self._set_regen_state(task_dir, frame.index, "done")
@@ -2116,7 +2173,10 @@ class VideoGenService(BaseTaskService):
             shutil.rmtree(task_dir / "segments", ignore_errors=True)
             (task_dir / "manifest.json").unlink(missing_ok=True)
             await self.repo.clear_dirty_frames(task_id)
-        return {"failed_frames": failed_frames, "regenerated": len(succeeded)}
+        result = {"failed_frames": failed_frames, "regenerated": len(succeeded)}
+        if skipped_frames:
+            result["skipped_frames"] = skipped_frames  # 既有调用方按 == 比较返回值，无跳过时不加键
+        return result
 
     async def recover_audio_regen_flags(self) -> int:
         """B4：启动清理——后台批量随进程重启即死，把残留 ``audio_regen_running``
@@ -2701,6 +2761,9 @@ class VideoGenService(BaseTaskService):
                         f["visual_url"] = frame.visual_url
                         f["visual_type"] = frame.visual_type
                         f["local_visual_path"] = frame.local_visual_path
+                        # 新视觉提交标志与路径同一次原子写（2026-11-29 单镜重生计划 R-8）：
+                        # commit 之后的失败无前代快照，不可「放弃重生、沿用旧画面」。
+                        f["visual_committed"] = True
                         break
 
             await self._update_storyboard(task_dir, _updater)
@@ -4725,12 +4788,17 @@ class VideoGenService(BaseTaskService):
         except Exception:  # noqa: BLE001
             logger.warning("expire stale %s failed (task %s frame %d)", state_key, task_id, frame_index, exc_info=True)
 
-    async def _set_regen_state(self, task_dir: Path, frame_index: int, state: str, error: str | None = None) -> None:
+    async def _set_regen_state(self, task_dir: Path, frame_index: int, state: str, error: str | None = None, *, stage: str | None = None, visual_committed: bool | None = None) -> str:
         """单帧重生状态写 storyboard.json（前端轮询释放 pending；与 _write_preview_error 同机制）。
 
-        state: "running" | "done" | "error"。running/done 清掉旧 regen_error（新一次尝试
-        或成功结案）；error 附截断 200 字消息。GET storyboard 返回磁盘原始 dict，
-        额外键 regen_state/regen_error 对前端可见。
+        state: "running" | "done" | "error"。状态模型（2026-11-29 单镜重生计划 §5 Task 2）：
+          - running：写 state + regen_state_at，**不清** regen_error/regen_failed_stage——覆盖操作
+            运行期间未解决错误原样保留（recompose 守卫与前端分流据此继续生效）；
+            画面模式入口同次传 visual_committed=False（新画面提交前的起点）。
+          - error：附截断 200 字消息 + regen_failed_stage（visual/tts/srt）。入口规则保证只有
+            覆盖该 stage 的操作能走到这里，覆盖旧值是对的（all 重试过了画面段才可能落到 tts）。
+          - done：清 error/stage——只有覆盖该 stage 的成功或显式放弃才清除。
+        GET storyboard 返回磁盘原始 dict，额外键 regen_state/regen_error 对前端可见。
         条目 35（2026-09-12）：同时写 regen_state_at（失效判定的时间戳依据）。
         """
         _now = datetime.now(UTC).isoformat()
@@ -4742,10 +4810,119 @@ class VideoGenService(BaseTaskService):
                     f["regen_state_at"] = _now
                     if state == "error":
                         f["regen_error"] = (error or "")[:200]
-                    else:
+                        if stage:
+                            f["regen_failed_stage"] = stage
+                    elif state == "done":
                         f.pop("regen_error", None)
+                        f.pop("regen_failed_stage", None)
+                    if visual_committed is False:
+                        f["visual_committed"] = False
 
         await self._update_storyboard(task_dir, _updater)
+        return _now
+
+    async def _regen_op_tag(self, task_dir: Path, frame_index: int, *, covers_visual: bool) -> str:
+        """本次单镜重生操作标记 = 写 running 时的 regen_state_at 毫秒（与 202 的 started_at 同源）。
+
+        路由在派发前同步写 running，这里只读不刷新（刷新会让 started_at ≠ 帧 regen_state_at）；
+        bg 被直接调用（未经路由）时补写 running。读不到可解析时间戳 → 空串（本地化退回固定文件名）。
+        """
+        try:
+            data = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
+            at = next((f.get("regen_state_at") for f in data.get("frames", []) if f.get("index") == frame_index), None)
+        except (OSError, json.JSONDecodeError):
+            at = None
+        if not at:
+            at = await self._set_regen_state(task_dir, frame_index, "running", visual_committed=False if covers_visual else None)
+        try:
+            return str(int(datetime.fromisoformat(str(at)).timestamp() * 1000)) if at else ""
+        except (TypeError, ValueError):
+            return ""
+
+    def _cleanup_regen_orphans(self, task_dir: Path, frame_index: int) -> list[str]:
+        """删除该镜不被 storyboard 引用的 AI 本地化文件（img_NNNN_* / shot_NNNN_* / extended_NNNN_* / ext_NNNN_*）。
+
+        版本化路径下，写回失败/放弃的新素材是孤儿；在该镜下次重生开始时与放弃时清理。
+        固定文件名（img_NNNN.png）与占位（placeholder_NNNN）不在匹配范围。
+        """
+        visuals_dir = task_dir / "visuals"
+        if not visuals_dir.is_dir():
+            return []
+        try:
+            data = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return []
+        referenced = {f.get("local_visual_path") for f in data.get("frames", []) if isinstance(f, dict)}
+        removed: list[str] = []
+        for prefix in _AI_VISUAL_PREFIXES:
+            for path in visuals_dir.glob(f"{prefix}{frame_index:04d}_*"):
+                rel = f"visuals/{path.name}"
+                if rel in referenced or not path.is_file():
+                    continue
+                try:
+                    path.unlink()
+                    removed.append(rel)
+                except OSError:
+                    logger.warning("unlink orphan visual failed: %s", path, exc_info=True)
+        return removed
+
+    def _verify_frame_regen_result(self, task_dir: Path, frame, *, expected_type: str) -> None:  # noqa: ANN001
+        """service 级后置验收（纵深防御）：视觉源"返回了"不等于目标镜有真实新画面。
+
+        占位 / 无 URL / 类型不符 / 回调未持久化（磁盘 storyboard 未提交 visual_committed=True
+        或仍指旧视觉）一律抛 TargetRegenError——不能只看 render 未抛。
+        """
+        local = getattr(frame, "local_visual_path", None)
+        if local and str(local).startswith("visuals/placeholder_"):
+            raise TargetRegenError(frame.index, "画面生成失败，仅得到静态占位画面")
+        if not getattr(frame, "visual_url", None):
+            raise TargetRegenError(frame.index, "未生成新画面（视觉源未返回 URL）")
+        if getattr(frame, "visual_type", None) != expected_type:
+            raise TargetRegenError(frame.index, f"视觉类型不符（期望 {expected_type}，得到 {getattr(frame, 'visual_type', None)}）")
+        try:
+            data = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            raise TargetRegenError(frame.index, "新画面未写入分镜（storyboard 不可读）") from None
+        disk = next((f for f in data.get("frames", []) if f.get("index") == frame.index), None)
+        if disk is None or disk.get("visual_committed") is not True or disk.get("visual_url") != frame.visual_url or disk.get("local_visual_path") != frame.local_visual_path:
+            raise TargetRegenError(frame.index, "新画面未写入分镜（写回失败）")
+
+    async def _restore_frame_visual(self, task_dir: Path, frame_index: int, visual_url, visual_type, local_visual_path) -> None:  # noqa: ANN001
+        """后置验收失败时把该帧画面引用恢复为重生前的值（visual_committed=False）。磁盘未动时等值重写，无副作用。"""
+
+        def _updater(data: dict) -> None:
+            for f in data.get("frames", []):
+                if f.get("index") == frame_index:
+                    f["visual_url"] = visual_url
+                    f["visual_type"] = visual_type
+                    f["local_visual_path"] = local_visual_path
+                    f["visual_committed"] = False
+                    break
+
+        await self._update_storyboard(task_dir, _updater)
+
+    async def _regenerate_frame_staged(
+        self,
+        task_id: str,
+        user_id: str,
+        frame_index: int,
+        task_dir: Path,
+        mode: str = "all",
+        *,
+        asset_tag: str | None = None,
+    ) -> dict:
+        """路由 bg 入口：调 ``_regenerate_frame`` 并给失败异常打上 ``regen_stage``（visual/tts/srt）。
+
+        阶段由 ``_regenerate_frame`` 在各段边界写入 ``_stage`` 盒子；异常类型不变，路由据此写
+        regen_failed_stage。直接调用 ``_regenerate_frame`` 的既有调用方/测试不受影响。
+        """
+        stage = ["visual"]
+        try:
+            return await self._regenerate_frame(task_id, user_id, frame_index, task_dir, mode, asset_tag=asset_tag, _stage=stage)
+        except Exception as exc:
+            if getattr(exc, "regen_stage", None) is None:
+                _mark_regen_stage(exc, stage[0])
+            raise
 
     async def _regenerate_frame(
         self,
@@ -4754,6 +4931,9 @@ class VideoGenService(BaseTaskService):
         frame_index: int,
         task_dir: Path,
         mode: str = "all",
+        *,
+        asset_tag: str | None = None,
+        _stage: list[str] | None = None,
     ) -> dict:
         """Regenerate visual for a single frame in a completed task.
 
@@ -4767,6 +4947,11 @@ class VideoGenService(BaseTaskService):
           - "all"（默认）：画面+音频都重生（现行为）。
           - "audio_only"：只跑 TTS 段——改讲解词后重配音，画面/复用帧同步完全不动。
           - "visual_only"：只跑画面段——audio.mp3/subtitle.srt 保持原样（字节不变）。
+
+        2026-11-29 单镜重生计划：画面段严格验收（目标镜失败/占位即抛 TargetRegenError，旧镜
+        不变）；``asset_tag`` = 本次操作标记（路由写 running 时的 regen_state_at 毫秒），本地化
+        文件用 ``img_NNNN_{tag}`` / ``shot_NNNN_{tag}``，不先覆盖旧镜；``_stage`` 由
+        ``_regenerate_frame_staged`` 传入，记录失败发生在哪一段。
         """
         import shutil
 
@@ -4829,9 +5014,15 @@ class VideoGenService(BaseTaskService):
                 _block_reason = residual_visual_regen_block_reason(getattr(task, "task_type", ""), frame)
                 if _block_reason:
                     raise ValueError(_block_reason)
+            # 本次操作标记：路由 bg 传入（= 写 running 时的 regen_state_at 毫秒）；直接调用时现取。
+            # 清理该镜上一轮写回失败/放弃遗留的孤儿文件（不被 storyboard 引用的 img_NNNN_* 等）。
+            op = asset_tag or str(int(datetime.now(UTC).timestamp() * 1000))
+            self._cleanup_regen_orphans(task_dir, frame_index)
             # Clear the frame's visual to force re-acquisition
             # H7: 捕获旧 local 路径——image_reuse 复用帧共享此文件，渲染成功后要同步它们。
             old_local_visual_path = frame.local_visual_path
+            # 重生前的画面引用三项：后置验收失败且视觉源已把无效结果写回时据此恢复（旧镜不变）
+            old_visual_url, old_visual_type = frame.visual_url, frame.visual_type
             frame.visual_url = None
             # P0-A1: 用户上传/替换的素材必须清除——否则 storyboard.json 里
             # local_visual_path 仍指旧文件，worker 合成 local 优先于 url，
@@ -4886,20 +5077,32 @@ class VideoGenService(BaseTaskService):
             if _char_roster or _prop_roster:
                 _roster_kwargs = {"character_roster": _char_roster, "prop_roster": _prop_roster}
             _warn_if_image_provider_not_i2i(self._config, payload, task_dir, anchor_path=_anchor)
+            # 严格模式：目标镜失败/占位即抛 TargetRegenError（整批覆盖率闸按全分镜计分，
+            # 其他镜旧 URL 会掩盖单帧失败）；asset_tag 让新素材先落操作专属路径。
             await visual.render(
                 storyboard,
                 only_frames=[frame_index],
                 on_frame_done=on_frame_done,
                 task_dir=task_dir,
                 reference_image_paths=_character_ref_paths_from_payload(payload),
+                require_all_targets=True,
+                asset_tag=op,
                 **_anchor_kwargs,
                 **_roster_kwargs,
             )
+            # service 级后置验收（纵深防御）：render 未抛 ≠ 目标镜有真实新画面且已写回。
+            # 期望类型与 _is_video_regen 同口径（任务级 ai_video / 课程 ai_video 帧 → video）。
+            try:
+                self._verify_frame_regen_result(task_dir, frame, expected_type="video" if _is_video_regen else "image")
+            except TargetRegenError:
+                # 视觉源已把无效结果（占位/无 URL/类型不符）经回调写回时，恢复重生前的画面引用——
+                # 磁盘不得留下"看起来没画面/占位"的帧；新文件留作孤儿，由下次重生/放弃清理。
+                await self._restore_frame_visual(task_dir, frame_index, old_visual_url, old_visual_type, old_local_visual_path)
+                raise
 
             # H7: image_reuse 复用帧跟随——它们共享本帧的 local 文件（ai_image 失败复用上帧，
-            # visual_sources/ai_image.py:146-158）。本帧重生后：同扩展名=共享文件内容已被
-            # 覆盖（复用帧缓存 segment 仍旧图 → 标 dirty 让增量 recompose 重建）；
-            # 扩展名变化=复用帧 local_visual_path 成孤儿（指向旧内容文件 → 改写为新路径）。
+            # visual_sources/ai_image.py:146-158）。本帧重生后：复用帧 local_visual_path 指向
+            # 旧内容文件 → 改写为新路径；复用帧缓存 segment 仍旧图 → 标 dirty 让增量 recompose 重建。
             if old_local_visual_path and frame.local_visual_path:
                 _new_local = frame.local_visual_path
                 _old_local = old_local_visual_path
@@ -4917,6 +5120,9 @@ class VideoGenService(BaseTaskService):
                         fr.local_visual_path = frame.local_visual_path
                 for _ri in reuse_indices:
                     await self.repo.add_dirty_frame(task_id, _ri)
+                # 跟随帧改写完再删旧路径文件（AI 本地化产物；用户上传/embedded 不删）——
+                # 新画面已提交，旧文件不再被任何帧引用。
+                _delete_unreferenced_ai_visual(task_dir, _old_local)
 
         # P1#2: 本段（TTS + concat + SRT）必须在该 task_dir 的合成锁保护下执行——
         # 与 recompose/草稿音频并发时曾撕裂 audio.mp3（2026-07-22 审计）。
@@ -4934,6 +5140,7 @@ class VideoGenService(BaseTaskService):
         # `_synth_lock_guard` 用 ContextVar 按协程登记，只在**本协程**已持锁时才复用。
         # 回归护栏见 tests/test_regenerate_frame_deadlock.py。
         if mode != "visual_only":
+            _set_regen_stage(_stage, "tts")
             async with _synth_lock_guard(str(task_dir)):
                 # TTS 仅在该帧 narration 内容变化时重跑（CAS 命中即复用）——P0-A2：
                 # 旧实现每次单帧重生都无条件重跑 TTS：浪费一次调用 + 慢 2-10s，且把 TTS
@@ -4978,6 +5185,7 @@ class VideoGenService(BaseTaskService):
                     await self._update_storyboard(task_dir, _cas_updater)
 
                     if audio_drifted:
+                        _set_regen_stage(_stage, "srt")
                         await run_ffmpeg(_concat_audio, [f.audio_path for f in storyboard.frames], audio_concat_path, expected_seconds=sum(f.duration for f in storyboard.frames))
                         _write_storyboard_srt(storyboard, subtitle_path)
                 else:
@@ -5061,6 +5269,7 @@ class VideoGenService(BaseTaskService):
                     # （评审 D-F1：锁+T14 改音色+重生配音 组合路径）。
                     storyboard.subtitle_locked = False
 
+                    _set_regen_stage(_stage, "srt")
                     await run_ffmpeg(_concat_audio, [f.audio_path for f in storyboard.frames], audio_concat_path, expected_seconds=sum(f.duration for f in storyboard.frames))
                     _write_storyboard_srt(storyboard, subtitle_path)
 

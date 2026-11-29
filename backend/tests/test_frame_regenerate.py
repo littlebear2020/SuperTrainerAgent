@@ -6,6 +6,7 @@ import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from _regen_helpers import GeneratingVisualSource
 
 from app.gateway.video_gen.storyboard import Storyboard, StoryboardConfig, StoryboardFrame
 
@@ -53,7 +54,7 @@ async def test_regenerate_frame_success(tmp_path, hermetic_tts):
     (tmp_path / "audio").mkdir()
 
     with patch.object(svc, "_synthesize_audio", new_callable=AsyncMock, return_value=(str(tmp_path / "audio.mp3"), str(tmp_path / "subtitle.srt"))), patch.object(svc, "_make_visual_source") as mock_vis:
-        mock_vis.return_value = AsyncMock()
+        mock_vis.return_value = GeneratingVisualSource()
 
         result = await svc._regenerate_frame("vg_test", "u1", 1, tmp_path)
 
@@ -140,7 +141,7 @@ async def test_regenerate_frame_clears_stale_local_visual(tmp_path):
     task.payload = json.dumps({})
     svc.repo.get = AsyncMock(return_value=task)
 
-    async def fake_render(storyboard, *, only_frames=None, on_frame_done=None, task_dir=None, reference_image_paths=None):
+    async def fake_render(storyboard, *, only_frames=None, on_frame_done=None, task_dir=None, reference_image_paths=None, **kwargs):
         f = storyboard.frames[1]
         f.visual_url = "http://cdn/new-1.png"
         f.visual_type = "image"
@@ -231,7 +232,7 @@ async def test_regenerate_frame_skips_tts_when_narration_unchanged(tmp_path):
     task.payload = json.dumps({})
     svc.repo.get = AsyncMock(return_value=task)
 
-    async def fake_render(storyboard, *, only_frames=None, on_frame_done=None, task_dir=None, reference_image_paths=None):
+    async def fake_render(storyboard, *, only_frames=None, on_frame_done=None, task_dir=None, reference_image_paths=None, **kwargs):
         f = storyboard.frames[1]
         f.visual_url = "http://cdn/new-1.png"
         f.visual_type = "image"
@@ -287,7 +288,7 @@ async def test_regenerate_frame_cas_hit_probe_ok_no_drift_persists_audio_path(tm
     task.payload = json.dumps({})
     svc.repo.get = AsyncMock(return_value=task)
 
-    async def fake_render(storyboard, *, only_frames=None, on_frame_done=None, task_dir=None, reference_image_paths=None):
+    async def fake_render(storyboard, *, only_frames=None, on_frame_done=None, task_dir=None, reference_image_paths=None, **kwargs):
         f = storyboard.frames[1]
         f.visual_url = "http://cdn/new-1.png"
         f.visual_type = "image"
@@ -352,7 +353,7 @@ async def test_regenerate_frame_cas_hit_with_duration_drift_recalibrates(tmp_pat
     task.payload = json.dumps({})
     svc.repo.get = AsyncMock(return_value=task)
 
-    async def fake_render(storyboard, *, only_frames=None, on_frame_done=None, task_dir=None, reference_image_paths=None):
+    async def fake_render(storyboard, *, only_frames=None, on_frame_done=None, task_dir=None, reference_image_paths=None, **kwargs):
         f = storyboard.frames[1]
         f.visual_url = "http://cdn/new-1.png"
         f.visual_type = "image"
@@ -404,7 +405,7 @@ async def test_regenerate_frame_reruns_tts_when_narration_changed(tmp_path):
     task.payload = json.dumps({})
     svc.repo.get = AsyncMock(return_value=task)
 
-    async def fake_render(storyboard, *, only_frames=None, on_frame_done=None, task_dir=None, reference_image_paths=None):
+    async def fake_render(storyboard, *, only_frames=None, on_frame_done=None, task_dir=None, reference_image_paths=None, **kwargs):
         f = storyboard.frames[1]
         f.visual_url = "http://cdn/new-1.png"
         f.visual_type = "image"
@@ -459,7 +460,7 @@ async def test_regenerate_frame_marks_dirty_when_tts_fails_after_visual_success(
     svc.repo.get = AsyncMock(return_value=task)
     svc.repo.add_dirty_frame = AsyncMock(return_value=None)
 
-    async def fake_render(storyboard, *, only_frames=None, on_frame_done=None, task_dir=None, reference_image_paths=None):
+    async def fake_render(storyboard, *, only_frames=None, on_frame_done=None, task_dir=None, reference_image_paths=None, **kwargs):
         f = storyboard.frames[1]
         f.visual_url = "http://cdn/new-1.png"
         f.visual_type = "image"
@@ -639,7 +640,7 @@ async def test_regen_bg_serializes_per_task_via_synth_lock(tmp_path):
     hold = asyncio.Event()
     overlap = []
 
-    async def fake_regen(task_id, user_id, frame_index, td, mode="all"):
+    async def fake_regen(task_id, user_id, frame_index, td, mode="all", **kwargs):
         # 注意（对 brief 的最小偏离）：brief 原版用 lock.locked() 判定"帧 0 仍持锁"，
         # 但 asyncio.Lock 无 owner API——bg 正确持锁调用本函数时 lock.locked() 恒为 True
         # （锁被帧 1 自己的 bg 持有），原探针只会误报正确实现、放过无锁实现。
@@ -688,9 +689,10 @@ async def test_regenerate_route_202_and_dedupe(tmp_path):
 
     try:
         r1 = await regenerate_frame(_make_route_request(svc), "vg_rt", 0)
-        assert r1 == {"status": "started", "mode": "all"}  # mode 缺省 all（2026-07-27 模式分离）
+        assert r1["status"] == "started" and r1["mode"] == "all"  # mode 缺省 all（2026-07-27 模式分离）
+        assert r1["started_at"] == json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))["frames"][0]["regen_state_at"]
         r2 = await regenerate_frame(_make_route_request(svc), "vg_rt", 0)
-        assert r2 == {"status": "already_running"}
+        assert r2 == {"status": "already_running", "started_at": r1["started_at"]}
         pending = _regen_inflight.get(("vg_rt", 0))
         if pending is not None and pending is not asyncio.current_task():
             await pending  # 等在途 bg 收尾，防跨测试泄漏
@@ -748,7 +750,7 @@ async def test_regenerate_frame_updates_reuse_frames(tmp_path):
     svc.repo.get = AsyncMock(return_value=task)
     svc.repo.add_dirty_frame = AsyncMock()
 
-    async def fake_render(storyboard, *, only_frames=None, on_frame_done=None, task_dir=None, reference_image_paths=None):
+    async def fake_render(storyboard, *, only_frames=None, on_frame_done=None, task_dir=None, reference_image_paths=None, **kwargs):
         f = storyboard.frames[0]
         f.visual_url = "http://cdn/new-0.png"
         f.visual_type = "image"
@@ -807,7 +809,7 @@ async def test_regenerate_frame_dispatches_per_frame_visual_source(tmp_path):
     task.payload = json.dumps({})
     svc.repo.get = AsyncMock(return_value=task)
 
-    mock_visual = AsyncMock()
+    mock_visual = GeneratingVisualSource(visual_type="video")  # ai_video override 帧：须产出 video 类型
 
     async def fake_tts(text, *, voice_id, speed, output_path, fallback_voice=None):
         from pathlib import Path as _P

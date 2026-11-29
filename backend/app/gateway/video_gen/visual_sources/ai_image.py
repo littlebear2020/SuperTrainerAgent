@@ -24,6 +24,7 @@ from ..style_presets import style_prefix_for
 from ._global_concurrency import get_ai_api_semaphore
 from ._progress_watchdog import DEFAULT_NO_PROGRESS_TIMEOUT as _NO_PROGRESS_TIMEOUT
 from ._progress_watchdog import gather_with_no_progress_watchdog
+from .base import check_strict_targets, tagged_visual_name
 from .budget import VisualBudgetExceeded
 from .graphic_text import _prompt_units, _trim_to_units
 
@@ -260,12 +261,13 @@ def _resolve_provider_kind(provider) -> str:
     return name
 
 
-async def _localize_image(url: str, frame, task_dir: Path) -> str | None:
+async def _localize_image(url: str, frame, task_dir: Path, *, asset_tag: str | None = None) -> str | None:
     """下载/解码远程图到 task_dir/visuals/img_NNNN.png，返回相对路径；失败返 None。
 
     - data:image/*;base64, URI（seedream b64_json 形态）：直接解码落盘
     - http(s)：UA + 重试 + ≥512B 校验（对齐 ai_video D1 的 _localize_video）
     失败时调用方保留远程 url，由 Worker _download_asset 兜底（现状行为不变）。
+    asset_tag（单镜重生）：文件名带本次操作标记 ``img_NNNN_{tag}``，不先覆盖旧文件。
     """
     visuals_dir = task_dir / "visuals"
     visuals_dir.mkdir(parents=True, exist_ok=True)
@@ -275,14 +277,14 @@ async def _localize_image(url: str, frame, task_dir: Path) -> str | None:
             header, b64 = url.split(",", 1)
             mime = header[5:].split(";")[0]
             ext = _MIME_EXT.get(mime, ".png")
-            rel = f"visuals/img_{frame.index:04d}{ext}"
+            rel = tagged_visual_name("img", frame.index, asset_tag, ext)
             (task_dir / rel).write_bytes(base64.b64decode(b64))
             return rel
         except Exception:
             logger.warning("localize data-uri image failed for frame %d", frame.index, exc_info=True)
             return None
 
-    rel = f"visuals/img_{frame.index:04d}.png"
+    rel = tagged_visual_name("img", frame.index, asset_tag, ".png")
     out = task_dir / rel
     last_err = None
     for delay in _LOCALIZE_RETRY_DELAYS:
@@ -337,6 +339,8 @@ class AIImageVisualSource:
         style_anchor_image_paths: list[str] | None = None,  # C4: 项目风格锚图（专用通道，决策 13）
         character_roster: dict | None = None,  # M3: name → {front_url, side_url, back_url}（roster 任务级下发）
         prop_roster: dict | None = None,  # M3: name → {main_image, extra_images}
+        require_all_targets: bool = False,  # 单镜重生严格模式：目标镜失败即抛 TargetRegenError（不走整批覆盖率）
+        asset_tag: str | None = None,  # 单镜重生：本地化文件带本次操作标记（img_NNNN_{tag}）
     ) -> None:
         # C4（决策 13/17）：锚图经专用参数通道并入（合并顺序 角色 >（二期：道具）> 锚图）。
         # M3 过渡关系：roster 生效（character_roster/prop_roster 任一非空）→ 任务级
@@ -362,6 +366,7 @@ class AIImageVisualSource:
                 )
         sem = get_ai_api_semaphore(self._global_limit)  # 闸1: process-wide, not per-instance
         errors: list[str] = []
+        frame_errors: dict[int, str] = {}  # 结构化逐镜错误（严格模式按镜取原因）
 
         target = storyboard.frames
         if only_frames is not None:
@@ -546,13 +551,14 @@ class AIImageVisualSource:
                             logger.warning("AI image frame %d transient error, retrying: %s", frame.index, e)
                             continue
                         errors.append(f"Frame {frame.index}: {e}")
+                        frame_errors[frame.index] = str(e) or type(e).__name__
                         # exc_info 对齐 ai_video 失败分支——审核耗尽链（raise...from）
                         # 只有带 traceback 才可见（审查 2026-08-19 问题2 配套）。
                         logger.warning("AI image frame %d failed: %s", frame.index, prompt[:60], exc_info=True)
                         break
             # P1-2: 本地化移出全局信号量（下载不占上游 API 配额，对齐 ai_video D1 / commit 5aea479a5）
             if frame.visual_url and task_dir is not None:
-                rel = await _localize_image(frame.visual_url, frame, task_dir)
+                rel = await _localize_image(frame.visual_url, frame, task_dir, **({"asset_tag": asset_tag} if asset_tag else {}))
                 if rel:
                     frame.local_visual_path = rel
             if frame.visual_url and on_frame_done:
@@ -567,7 +573,12 @@ class AIImageVisualSource:
             message="生图阶段 20 分钟无帧完成，可能上游 hang 或限流",
         )
 
-        # P0-4: coverage guard 在复用前算（基于原始成功数，不被复用抬高）
+        # 单镜重生严格模式：只验收本次目标镜（only_frames），不看整批覆盖率——
+        # 其他镜的旧 URL 会把覆盖率抬过 MIN_COVERAGE，掩盖目标镜失败（2026-11-29 计划 §2.1）。
+        if require_all_targets:
+            check_strict_targets(target, frame_errors, expected_type="image")
+            return
+
         # P0-4: coverage guard 在复用前算（基于原始成功数，不被复用抬高）
         # P0-3: 覆盖率口径只算本源帧，mixed 任务里 ai_video 帧不计入分母
         scope = self._coverage_scope(storyboard)

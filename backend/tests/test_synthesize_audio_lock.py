@@ -4,6 +4,7 @@ import asyncio
 from pathlib import Path
 
 import pytest
+from _regen_helpers import generating_render
 
 
 @pytest.fixture(autouse=True)
@@ -126,15 +127,13 @@ async def test_regenerate_frame_holds_synth_lock_during_concat(monkeypatch, tmp_
             return type("T", (), {"status": "ready", "task_type": "ai_image", "payload": "{}"})()
 
     class _Visual:
-        async def render(self, *a, **k):
-            return None
+        render = staticmethod(generating_render)  # 2026-11-29 严格验收：render 须真的产出新画面
 
     service.repo = _Repo()
     service._storage_dir = str(tmp_path)
     service._config = type("C", (), {"tts_fallback_voice": "preset:146"})()
     service._sb_write_lock = asyncio.Lock()  # __new__ 绕过 __init__，_update_storyboard 需要
     service._make_visual_source = lambda *a, **k: _Visual()
-    service._make_on_frame_done = lambda *a, **k: None
     monkeypatch.setattr(svc, "_inject_project_character_context", lambda *a, **k: None)
     monkeypatch.setattr(svc, "_warn_if_image_provider_not_i2i", lambda *a, **k: None)
     monkeypatch.setattr(svc, "_write_storyboard_srt", lambda *a, **k: None)
@@ -204,19 +203,16 @@ async def test_regenerate_frame_self_locks_when_called_unlocked(monkeypatch, tmp
             return type("T", (), {"status": "ready", "task_type": "ai_image", "payload": "{}"})()
 
     class _Visual:
-        async def render(self, *a, **k):
-            return None
+        render = staticmethod(generating_render)  # 2026-11-29 严格验收：render 须真的产出新画面
 
     service.repo = _Repo()
     service._storage_dir = str(tmp_path)
     service._config = type("C", (), {"tts_fallback_voice": "preset:146"})()
     service._sb_write_lock = asyncio.Lock()
     service._make_visual_source = lambda *a, **k: _Visual()
-    service._make_on_frame_done = lambda *a, **k: None
     monkeypatch.setattr(svc, "_inject_project_character_context", lambda *a, **k: None)
     monkeypatch.setattr(svc, "_warn_if_image_provider_not_i2i", lambda *a, **k: None)
 
-    service._make_on_frame_done = lambda *a, **k: None
     monkeypatch.setattr(svc, "_write_storyboard_srt", lambda *a, **k: None)
 
     async def fake_synthesize(text, *, voice_id, speed, output_path, fallback_voice=None, **kwargs):

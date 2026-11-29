@@ -2,6 +2,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from _regen_helpers import GeneratingVisualSource
 
 from app.gateway._shared.task_framework.schemas import DRAFT
 from app.gateway.video_gen.config import VideoGenConfig
@@ -358,7 +359,7 @@ async def test_render_from_draft_applies_frame_edits(tmp_path):
     audio_dir.mkdir()
 
     with patch.object(svc, "_synthesize_audio", new_callable=AsyncMock, return_value=(str(tmp_path / "audio.mp3"), str(tmp_path / "subtitle.srt"))), patch.object(svc, "_make_visual_source") as mock_vis:
-        mock_vis.return_value = AsyncMock()
+        mock_vis.return_value = GeneratingVisualSource()
 
         await svc._render_from_draft(
             task_id="vg_test",
@@ -526,7 +527,7 @@ async def test_regenerate_frame_only_reruns_tts_for_changed_frame(tmp_path):
         patch("app.gateway.video_gen.service.run_ffmpeg", new=AsyncMock()),
         patch("app.gateway.video_gen.service._write_storyboard_srt"),
     ):
-        mock_vis.return_value = AsyncMock()
+        mock_vis.return_value = GeneratingVisualSource()
         await svc._regenerate_frame("vg_test", "u1", 1, tmp_path)
 
     # Only frame 1's narration should have been synthesized
@@ -591,7 +592,7 @@ async def test_regenerate_frame_persists_audio_metadata_to_storyboard(tmp_path):
         patch("app.gateway.video_gen.service.run_ffmpeg", new=AsyncMock()),
         patch("app.gateway.video_gen.service._write_storyboard_srt"),
     ):
-        mock_vis.return_value = AsyncMock()
+        mock_vis.return_value = GeneratingVisualSource()
         await svc._regenerate_frame("vg_test", "u1", 1, tmp_path)
 
     # The on-disk storyboard must reflect the regenerated audio metadata for frame 1.

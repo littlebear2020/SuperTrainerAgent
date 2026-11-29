@@ -16,6 +16,7 @@ def _svc_with_task(status: str, task_type: str = "ai_image") -> MagicMock:
     svc.get_task = AsyncMock(return_value=MagicMock(status=status, task_type=task_type))
     # 条目 35：预览/重生 POST 入口新增失效重置调用（await 依赖须为 AsyncMock）
     svc._expire_stale_running_state = AsyncMock()
+    svc._set_regen_state = AsyncMock(return_value="2026-11-29T00:00:00+00:00")  # 路由派发前同步写 running（2026-11-29）
     return svc
 
 
@@ -85,7 +86,7 @@ async def test_regenerate_allowed_on_failed(monkeypatch, tmp_path):
     router_mod._regen_inflight.clear()
     resp = await router_mod.regenerate_frame(MagicMock(), "t1", 0)
     # 2026-07-27 起响应回显 mode（all/audio_only/visual_only，默认 all）
-    assert resp == {"status": "started", "mode": "all"}
+    assert resp["status"] == "started" and resp["mode"] == "all" and resp["started_at"]  # started_at = 写 running 的 regen_state_at（2026-11-29）
     router_mod._regen_inflight.clear()
 
 

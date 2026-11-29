@@ -187,7 +187,7 @@ async def test_regen_bg_keeps_pending_when_narration_changed_mid_flight(tmp_path
     sb_path.write_text(json.dumps(sb_dict, ensure_ascii=False), encoding="utf-8")
     svc.repo.add_dirty_frame = AsyncMock()
 
-    async def fake_regen(task_id, user_id, frame_index, td, mode="all"):  # mode: 2026-07-27 起随 bg 透传（all/audio_only/visual_only）
+    async def fake_regen(task_id, user_id, frame_index, td, mode="all", **kwargs):  # mode: 2026-07-27 起随 bg 透传（all/audio_only/visual_only）
         # 模拟 regen 途中用户 PUT 新旁白（真实路径：PUT 落盘 + updater 标 pending）
         data = json.loads(sb_path.read_text(encoding="utf-8"))
         data["frames"][0]["narration"] = "v2 新旁白"

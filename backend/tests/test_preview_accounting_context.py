@@ -77,8 +77,9 @@ async def test_regenerate_frame_bg_sets_accounting_context(tmp_path):
         repo = SimpleNamespace(add_dirty_frame=AsyncMock())
         _set_regen_state = AsyncMock()
         _update_storyboard = AsyncMock()
+        _regen_op_tag = AsyncMock(return_value="1700000000000")
 
-        async def _regenerate_frame(self, task_id, user_id, frame_index, task_dir, mode="all"):
+        async def _regenerate_frame_staged(self, task_id, user_id, frame_index, task_dir, mode="all", **kwargs):
             ctx = get_llm_accounting_context()
             seen["ctx"] = (ctx.task_id, ctx.user_id, ctx.domain) if ctx else None
 

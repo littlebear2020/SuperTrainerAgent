@@ -42,8 +42,11 @@ async def _run_regen(tmp_path, monkeypatch, sb: Storyboard, task_type: str = "ai
             fr = storyboard.frames[0]
             captured["visual_type"] = fr.visual_type
             captured["local_visual_path"] = fr.local_visual_path
+            # 2026-11-29 严格验收：render 须真的产出目标镜新画面并写回，否则 service 后置验收判失败
             fr.visual_url = "http://new"
-            fr.visual_type = "video"
+            fr.visual_type = "video" if storyboard.config.video_type == "ai_video" else "image"
+            if kwargs.get("on_frame_done"):
+                await kwargs["on_frame_done"](fr.index)
             return None
 
     svc = VideoGenService.__new__(VideoGenService)

@@ -416,6 +416,7 @@ def _regen_app(tmp_path, *, frames, task_type="remotion_course", task_status="re
     mock_svc._storage_dir = str(storage_root)
     mock_svc._active_tasks = {}
     mock_svc._expire_stale_running_state = AsyncMock()
+    mock_svc._set_regen_state = AsyncMock(return_value="2026-11-29T00:00:00+00:00")  # 路由派发前同步写 running（2026-11-29）
     app.state.video_gen_service = mock_svc
     return TestClient(app)
 

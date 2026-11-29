@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from _regen_helpers import GeneratingVisualSource
 
 from app.gateway.video_gen.storyboard import Storyboard, StoryboardConfig, StoryboardFrame
 
@@ -109,12 +110,12 @@ async def test_visual_only_does_not_touch_audio(tmp_path, monkeypatch):
 
     tts_calls = []
     monkeypatch.setattr("app.gateway.video_gen.orchestration.tts.synthesize", _fake_tts(tts_calls))
-    fake_visual = AsyncMock()
+    fake_visual = GeneratingVisualSource()  # 2026-11-29 严格验收：render 须真的产出新画面
     monkeypatch.setattr(svc, "_make_visual_source", MagicMock(return_value=fake_visual))
 
     await svc._regenerate_frame(task_id, "u1", 0, tmp_path, mode="visual_only")
 
-    fake_visual.render.assert_awaited_once()
+    assert fake_visual.awaited == 1
     assert tts_calls == [], "visual_only 不得触发 TTS"
     assert (tmp_path / "audio.mp3").read_bytes() == b"concat-mp3"
     assert (tmp_path / "subtitle.srt").read_text(encoding="utf-8") == "1\n00:00:00,000 --> 00:00:02,000\n原始旁白\n"
@@ -130,12 +131,12 @@ async def test_default_mode_all_regenerates_both(tmp_path, monkeypatch):
     tts_calls = []
     monkeypatch.setattr("app.gateway.video_gen.orchestration.tts.synthesize", _fake_tts(tts_calls))
     monkeypatch.setattr("app.gateway.video_gen.service.run_ffmpeg", AsyncMock())
-    fake_visual = AsyncMock()
+    fake_visual = GeneratingVisualSource()  # 2026-11-29 严格验收：render 须真的产出新画面
     monkeypatch.setattr(svc, "_make_visual_source", MagicMock(return_value=fake_visual))
 
     await svc._regenerate_frame(task_id, "u1", 0, tmp_path)
 
-    fake_visual.render.assert_awaited_once()
+    assert fake_visual.awaited == 1
     assert len(tts_calls) == 1, "all 模式必须画面+音频都重生"
 
 
