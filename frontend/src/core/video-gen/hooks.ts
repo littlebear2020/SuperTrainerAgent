@@ -331,8 +331,14 @@ export function useStoryboardWithAudioPolling(
   taskId: string | undefined,
   pollAudioReady: boolean,
   taskFailed = false, // B2：分镜页传入；detail.tsx 既有调用用默认值不受影响
-  hasPendingPreview = false, // 预览异步化：有在途预览时保持 3s 轮询
+  // 预览异步化：有在途预览时保持 3s 轮询。2026-11-29 PR3：可传 thunk——调用方需要读 ref 时
+  // 在 refetchInterval 回调里惰性求值，而不是在 render 期间读 ref（react-hooks/refs）
+  hasPendingPreview: boolean | (() => boolean) = false,
 ) {
+  const pendingNow = () =>
+    typeof hasPendingPreview === "function"
+      ? hasPendingPreview()
+      : hasPendingPreview;
   return useQuery({
     queryKey: [STORYBOARD_KEY, taskId],
     queryFn: () => getStoryboard(taskId!),
@@ -345,7 +351,7 @@ export function useStoryboardWithAudioPolling(
         query,
         pollAudioReady,
         taskFailed,
-        hasPendingPreview,
+        pendingNow(),
       ),
   });
 }
