@@ -16,6 +16,9 @@ async def generating_render(storyboard, *, only_frames=None, on_frame_done=None,
             continue
         frame.visual_url = NEW_VISUAL_URL
         frame.visual_type = visual_type
+        if visual_type == "video":
+            # 真实 ai_video 源成功后会覆写本地路径；残留的 i2v 预览 .png 会被 service 后置验收拒绝
+            frame.local_visual_path = None
         if on_frame_done:
             await on_frame_done(frame.index)
 

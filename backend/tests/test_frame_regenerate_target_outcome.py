@@ -376,7 +376,7 @@ async def test_bg_visual_success_then_tts_failure_keeps_dirty_and_stage_tts(tmp_
 
 
 @pytest.mark.asyncio
-async def test_bg_failure_after_commit_marks_dirty_with_stage_visual(tmp_path):
+async def test_bg_failure_after_commit_marks_dirty_and_relaxes_stage(tmp_path):
     """commit 之后的失败（复用镜更新写回抛错）：stage=visual、visual_committed=True、add_dirty。"""
     from app.gateway.routers.video_gen import _regen_inflight, _regenerate_frame_bg
 
@@ -397,8 +397,11 @@ async def test_bg_failure_after_commit_marks_dirty_with_stage_visual(tmp_path):
     await _regenerate_frame_bg(svc, "vg_post", 1, U, mode="visual_only")
 
     f = _frame(task_dir, 1)
-    assert f["regen_state"] == "error" and f["regen_failed_stage"] == "visual"
-    assert f["visual_committed"] is True
+    assert f["regen_state"] == "error" and f["visual_committed"] is True
+    # commit 之后画面段的失败：阶段字段按 _relax_committed_visual_stage 同口径落 tts（audio_only 可走、不再逼付费重试画面），
+    # 文案仍按真实失败段写"画面重生失败"
+    assert f["regen_failed_stage"] == "tts"
+    assert "画面重生失败" in f["regen_error"] and "storyboard write failed" in f["regen_error"]
     svc.repo.add_dirty_frame.assert_awaited_with("vg_post", 1)
 
 
@@ -1097,3 +1100,82 @@ async def test_remotion_strict_mode_with_no_slot_target_raises(tmp_path):
     with pytest.raises(TargetRegenError) as ei:
         await RemotionCourseVisualSource(image_source=MagicMock(), video_source=MagicMock()).render(sb, only_frames=[0], task_dir=tmp_path, require_all_targets=True)
     assert ei.value.frame_index == 0
+
+
+# ── OCR 第 3 轮：占位登记必须先于任何 await；commit 后画面段失败的可走出口 ─────────
+
+
+@pytest.mark.asyncio
+async def test_route_registers_placeholder_before_any_await(tmp_path, monkeypatch):
+    """在途检查之后、占位登记之前不得有 await（失效重置/重读盘面）：否则两个并发请求都通过检查、都派发 bg。"""
+    from app.gateway.routers.video_gen import _regen_inflight, regenerate_frame
+
+    svc = _make_service(tmp_path)
+    task_dir = _task_dir(tmp_path, "vg_race3", "ai_image")
+    _route_svc(svc, "ai_image")
+    svc.repo.add_dirty_frame = AsyncMock()
+
+    async def _slow_expire(*a, **k):
+        await asyncio.sleep(0.05)  # 失效重置要等 storyboard 锁
+        return None
+
+    monkeypatch.setattr(svc, "_expire_stale_running_state", _slow_expire)
+    gate = asyncio.Event()
+    calls = []
+
+    async def _blocked(*args, **kwargs):
+        calls.append(1)
+        await gate.wait()
+        return {"frame_index": 1}
+
+    svc._regenerate_frame = _blocked
+    try:
+        r1, r2 = await asyncio.gather(regenerate_frame(_make_route_request(svc), "vg_race3", 1), regenerate_frame(_make_route_request(svc), "vg_race3", 1))
+        statuses = sorted(r["status"] for r in (r1, r2))
+        assert statuses == ["already_running", "started"], statuses
+        assert all(r["started_at"] for r in (r1, r2))
+        started = next(r for r in (r1, r2) if r["status"] == "started")
+        assert _frame(task_dir, 1)["regen_state_at"] == started["started_at"], "只写了一次 running"
+        await asyncio.sleep(0.01)
+        assert calls == [1]
+        gate.set()
+        await _await_bg("vg_race3", 1)
+    finally:
+        gate.set()
+        _regen_inflight.pop(("vg_race3", 1), None)
+
+
+@pytest.mark.asyncio
+async def test_already_running_with_stale_snapshot_rereads_started_at(tmp_path, monkeypatch):
+    """函数开头的 storyboard 快照早于在途请求写 running：already_running 的 started_at 须按盘面现值，不得为 null。"""
+    from app.gateway.routers import video_gen as router_mod
+    from app.gateway.routers.video_gen import _regen_inflight, regenerate_frame
+
+    svc = _make_service(tmp_path)
+    task_dir = _task_dir(tmp_path, "vg_stale_snap", "ai_image")
+    _route_svc(svc, "ai_image")
+    svc.repo.add_dirty_frame = AsyncMock()
+    gate = asyncio.Event()
+    bg_task = asyncio.ensure_future(gate.wait())
+    _regen_inflight[("vg_stale_snap", 1)] = bg_task  # 在途：另一个请求已派发 bg
+    try:
+        sb = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
+        sb["frames"][1].update({"regen_state": "running", "regen_state_at": "2026-11-29T12:00:00.123456+00:00"})
+        (task_dir / "storyboard.json").write_text(json.dumps(sb, ensure_ascii=False), encoding="utf-8")
+        stale_text = json.dumps({**sb, "frames": [{**sb["frames"][0]}, {k: v for k, v in sb["frames"][1].items() if k not in ("regen_state", "regen_state_at")}, sb["frames"][2]]}, ensure_ascii=False)
+        real_loads = json.loads
+        calls = {"n": 0}
+
+        def _stale_first(text, *a, **k):  # 路由开头那次读到的是写 running 之前的盘面
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return real_loads(stale_text)
+            return real_loads(text, *a, **k)
+
+        monkeypatch.setattr(router_mod.json, "loads", _stale_first)
+        r = await regenerate_frame(_make_route_request(svc), "vg_stale_snap", 1)
+        assert r == {"status": "already_running", "started_at": "2026-11-29T12:00:00.123456+00:00"}
+    finally:
+        gate.set()
+        await bg_task
+        _regen_inflight.pop(("vg_stale_snap", 1), None)
