@@ -1111,13 +1111,17 @@ def _refresh_ass_from_existing_srt(storyboard: Storyboard, task_dir: Path) -> No
             srt_to_ass(str(srt_path), out_path=str(task_dir / "subtitle.ass"), video_w=w, video_h=h, style=style)
         except Exception as e:
             logger.warning("recompose: ASS derivation failed", exc_info=True)
-            raise ValueError(f"字幕生成失败，未重新合成：ASS 派生失败（{type(e).__name__}）") from e
+            raise SubtitleUpgradeError(f"字幕生成失败，未重新合成：ASS 派生失败（{type(e).__name__}）") from e
         return
     # 兜底：SRT 缺失（无字幕可保）→ 接受规则链重切的全量重建
     _write_storyboard_srt(storyboard, str(srt_path))
 
 
 SUBTITLE_POLICY_VERSION = 1  # 当前字幕策略版本：单行语义 + 字符级词对齐
+
+
+class SubtitleUpgradeError(ValueError):
+    """字幕升级/派生失败的可操作错误（面向用户文案已在消息里；任务框架按 ValueError 不可重试直接 failed）。"""
 
 
 def _legacy_llm_chunks_for_upgrade(task_dir: Path, storyboard: Storyboard) -> dict[int, list[str]]:
@@ -3473,7 +3477,7 @@ class VideoGenService(BaseTaskService):
         # 有 reconcile；pad 失败等缺口会让记录时长≠实测直达 worker）
         if _reconcile_durations_with_audio(storyboard, task_dir):
             logger.warning("Entry-1: frame durations drifted from audio files — reconciled")
-            _write_storyboard_srt(storyboard, subtitle_path)
+            await self._write_storyboard_srt_v1(task_dir, storyboard, subtitle_path)
             await self._merge_audio_into_storyboard(storyboard, task_dir)
 
         # remotion_course（2026-09-08 T4）：出 remotion props payload 交棒独立渲染池
@@ -4534,7 +4538,7 @@ class VideoGenService(BaseTaskService):
         # 出 payload 前校验（竞态兜底：本 run 合成期间音频文件若被另一代覆盖，按实测纠偏）
         if _reconcile_durations_with_audio(storyboard, task_dir):
             logger.warning("render: frame durations drifted from audio files — reconciled to probed values")
-            _write_storyboard_srt(storyboard, subtitle_path)
+            await self._write_storyboard_srt_v1(task_dir, storyboard, subtitle_path)
             await self._merge_audio_into_storyboard(storyboard, task_dir)
 
         # remotion_course（2026-09-08 T4 修正：E2E 抓到 draft→render 路径漏分支——
@@ -4871,7 +4875,7 @@ class VideoGenService(BaseTaskService):
 
         if storyboard.subtitle_locked:
             if not srt_path.exists():
-                raise ValueError("字幕升级失败：已锁定字幕的 subtitle.srt 缺失，请重新编辑字幕后合成")
+                raise SubtitleUpgradeError("字幕升级失败：已锁定字幕的 subtitle.srt 缺失，请重新编辑字幕后合成")
             try:
                 _raw_srt = srt_path.read_text(encoding="utf-8")
                 _parsed = _parse_srt(str(srt_path))
@@ -4879,22 +4883,19 @@ class VideoGenService(BaseTaskService):
                 _n_timeline = sum(1 for blk in re.split(r"\n\s*\n", _raw_srt.strip()) if len(blk.splitlines()) >= 2 and "-->" in blk.splitlines()[1])
                 if not _parsed or len(_parsed) != _n_timeline:
                     # _parse_srt 是有损解析（CRLF 分隔/短块会被丢）：条数对不上就不得拿它覆盖用户 SRT
-                    raise ValueError("字幕升级失败：已锁定字幕文件无法完整解析（请重新编辑字幕后合成）")
+                    raise SubtitleUpgradeError("字幕升级失败：已锁定字幕文件无法完整解析（请重新编辑字幕后合成）")
                 cues, splits = fold_locked_cues(_parsed, max_width)
                 # 先派生 ASS、成功后再改写用户锁定 SRT：派生失败时用户的 SRT 原样未动，
                 # 下次重试仍能折叠并记录拆分告知（先写 SRT 会让告知在重试时永久丢失）
                 if not none_style:
                     write_ass(cues, out_path=str(task_dir / "subtitle.ass"), video_w=w, video_h=h, style=style)
                 write_srt(cues, out_path=str(srt_path))
-            except ValueError as e:
-                if str(e).startswith(("字幕升级失败", "字幕生成失败")):
-                    raise  # 已是面向用户的可操作文案
-                logger.warning("subtitle policy upgrade (locked) failed", exc_info=True)
-                raise ValueError(f"字幕生成失败，未重新合成：锁定字幕单行升级失败（{type(e).__name__}）") from e
+            except SubtitleUpgradeError:
+                raise  # 已是面向用户的可操作文案
             except Exception as e:
                 # 用户文案只带异常类型（内部路径/堆栈不进 error_message），细节进日志
                 logger.warning("subtitle policy upgrade (locked) failed", exc_info=True)
-                raise ValueError(f"字幕生成失败，未重新合成：锁定字幕单行升级失败（{type(e).__name__}）") from e
+                raise SubtitleUpgradeError(f"字幕生成失败，未重新合成：锁定字幕单行升级失败（{type(e).__name__}）") from e
             if splits:
                 record_degradation(task_dir, kind=KIND_SUBTITLE_LOCKED_SPLIT, detail=f"{splits} 条已锁定字幕因单行超宽拆为两条，时间按字宽比例重排")
             await self._mark_subtitle_policy(task_dir, storyboard)
@@ -4902,7 +4903,7 @@ class VideoGenService(BaseTaskService):
 
         missing = [f.index for f in storyboard.frames if not f.speech_duration and not f.duration]
         if missing:
-            raise ValueError(f"字幕升级失败：第 {missing[0] + 1} 镜等 {len(missing)} 镜缺少音频时长，无法重排字幕；请重新生成配音后再合成")
+            raise SubtitleUpgradeError(f"字幕升级失败：第 {missing[0] + 1} 镜等 {len(missing)} 镜缺少音频时长，无法重排字幕；请重新生成配音后再合成")
         llm_chunks_map = _legacy_llm_chunks_for_upgrade(task_dir, storyboard)
         if llm_chunks_map:
             logger.info("subtitle policy upgrade: reusing %d legacy LLM chunk entr(ies), %d frame(s) via rules", len(llm_chunks_map), len(storyboard.frames) - len(llm_chunks_map))
@@ -4910,9 +4911,11 @@ class VideoGenService(BaseTaskService):
             # strict：ASS 派生失败必须上抛——否则 SRT 已重写、版本已落，盘上却留着旧两行 .ass；
             # none 样式 derive_ass=False：只重切 SRT（词级对齐等逻辑与正常路径同一条，不另写循环）
             _write_storyboard_srt(storyboard, str(srt_path), llm_chunks_map=llm_chunks_map or None, strict_ass=True, derive_ass=not none_style)
+        except SubtitleUpgradeError:
+            raise
         except Exception as e:
             logger.warning("subtitle policy upgrade (unlocked) failed", exc_info=True)
-            raise ValueError(f"字幕生成失败，未重新合成：字幕重切失败（{type(e).__name__}）") from e
+            raise SubtitleUpgradeError(f"字幕生成失败，未重新合成：字幕重切失败（{type(e).__name__}）") from e
         await self._mark_subtitle_policy(task_dir, storyboard)
 
     async def _set_preview_state(self, task_id: str, frame_index: int, user_id: str, state: str, error: str | None = None) -> None:
