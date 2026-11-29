@@ -48,6 +48,8 @@
 - OCR 第 2 轮（run 46275730846）2 条，均处理：medium——`_write_storyboard_srt_v1` 对已锁定 storyboard 只派生 ASS（两行原样）却落版本 1，之后重合成跳过锁定折叠/拆分 → 锁定时不落版本（交给升级路径）；medium——worker 独立套件遗留的 1 字节文件 `docker/production-worker/-` 被 `git add -A` 带进提交（backlog 2026-11-28 已登记）→ 已从索引与磁盘移除。
 - 整分支独立评审（fresh reviewer）1 Critical + 4 Important + 若干 minor，均成立并修复：**C1** 单行模式不规范化旁白/LLM 片里的换行——cue 内留下真实换行 → SRT 两行、ASS 续行被 libass 丢弃（比修前的 `\N` 折行还差）→ CRLF→LF、换行视为强制 cue 边界（规则链按行切、`_enforce_single_line_chunks`/`repair_llm_chunks` 按换行拆片、字面量 `\N` 剥除）、出口前最后一道换行→空格兜底；**I1** 尾段重平衡可能把 `），` 挪到下一条开头并拆开括号对 → 挪完校验（尾段不得避头开头、前段不得留未闭合开符号），不合格还原；**I2** 未闭合的开引号/开括号让整段后续标点切点全部失效、只剩硬切（两种模式都受影响）→ 按全文标记孤引号（`unmatched_opener`）当普通字符，配对闭符号在后面 token 里的不算孤；**I3** `_map_chunks_to_words` 钳制出的零时长 cue 被出口过滤丢正文（词时间非单调）→ 共用 `_collapse_zero_duration` 并入相邻片；**I4** 漂移分支绕过升级：已锁定 v0 只派生 ASS 就落版本、未锁定 v0 不查旧 LLM 缓存 → 漂移分支对锁定 v0 走 `_upgrade_subtitle_policy`，`_write_storyboard_srt_v1` 对 v0 自动复用旧缓存（R-3）。minor 顺手修：none 样式升级改用 `derive_ass=False`（不再复制一份无词级对齐的循环）；`normalize_word_cues` 的原文定位逐 token 前进；锁定升级的解析错误也包成可操作文案；用户文案只带异常类型（内部路径进日志）；再拆片段过 `clean`；全零时长子片兜底。**婉拒**：M1 缓存校验的宽松归一（去全部标点）——R-9 的"去首尾标点"在不知道原切块边界时只能如此收口，且仅被篡改缓存触达；M7 `llm_resegment` 缺省 `max_lines=1`——唯一调用方就是单行路径。
 
+- OCR 第 3 轮 1 条 medium：尾段重平衡的 `n_move` 数的是前段全部避头 token 而非末尾连续避头串，前段以闭标点结尾时只挪标点 → 永远校验失败、重平衡静默失效 → 改为「末尾连续避头串 + 其前一个 token」一并挪；顺带修掉纯空白 chunk（旁白首尾/连续换行）被当作过短尾段把前段正文拽过来的问题。
+
 ## 验收记录
 
 - 新测试 `tests/test_subtitle_single_line.py`（55 条）：Task 4 批次旧实现 `10 failed / 1 passed`（`每条字幕只能一行`、`单片超宽`、`合并上限`）；Task 7/8 批次对 Task 6 末态源码 `11 failed`（policy/升级/锁定拆分/派生阻断/原子写/同值重试/超长词矩阵）；终态 `56 passed`；OCR 第 1 轮修复后 `60 passed`；评审修复后 `68 passed`

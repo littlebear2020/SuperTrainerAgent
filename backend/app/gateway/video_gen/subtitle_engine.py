@@ -379,6 +379,8 @@ def cut_chunks(tokens: list[Token], *, max_width: float, rebalance_tails: bool =
 
     _flush()
 
+    # 纯空白 chunk（旁白首尾/连续换行）直接丢弃：它没有正文，留着会被当作"过短尾段"把前段正文拽过来
+    chunks = [c for c in chunks if any(t.text.strip() for t in c)]
     # kinsoku 后处理：确保避头/避尾规则
     chunks = _apply_kinsoku(chunks)
     if rebalance_tails:
@@ -407,9 +409,13 @@ def _rebalance_short_tails(chunks: list[list[Token]], max_width: float) -> list[
         # 挪完后：尾段不得以避头标点开头，前段不得留下未闭合的开括号/开引号（配对不得被拆开）
         return not (tail and tail[0].no_line_start) and (not prev or _depth_after(prev)[-1] == 0)
 
-    while _w(tail) < 2.0 and len(prev) > 1:
-        n_move = sum(1 for t in reversed(prev) if t.no_line_start)
-        n_move = max(n_move, 1)
+    while 0 < _w(tail) < 2.0 and len(prev) > 1:  # 纯标点/空白尾段（_w==0）不重平衡
+        # 前段末尾若是避头标点串（kinsoku 并入的闭标点），必须连同其前一个 token 一起挪——只挪标点会让
+        # 尾段以闭标点开头（永远校验失败、重平衡静默失效）
+        k = 0
+        while k < len(prev) and prev[-1 - k].no_line_start:
+            k += 1
+        n_move = k + 1
         if len(prev) <= n_move:
             break
         candidates: list[Token] = []
