@@ -1040,3 +1040,48 @@ def test_locked_split_detail_says_multiple_when_line_is_further_split():
 
     out, splits = fold_locked_cues([Cue("一" * 20 + "\n" + "二" * 20, 0.0, 2.0)], 13.0)
     assert splits == 1 and len(out) == 4  # 两行各 20 宽，各自再拆成 13+7
+
+
+# ── OCR 第 13 轮（PR #72）：0 cue 早退清旧字幕、floor_end 不外扩、原子碎片不落标点后 ──────────
+
+
+def test_vimax_write_srt_zero_cue_removes_stale_subtitles(tmp_path):
+    from app.gateway.video_gen.engines.vimax import narration_generator as ng
+
+    srt = tmp_path / "subtitle.srt"
+    ass = tmp_path / "subtitle.ass"
+    srt.write_text("STALE SRT", encoding="utf-8")
+    ass.write_text("STALE ASS", encoding="utf-8")
+    ng._write_srt([], srt, orientation="portrait", video_w=1080, video_h=1920)
+    assert not srt.exists() and not ass.exists(), "0 条 cue = 无字幕：上一版 .srt/.ass 不得留盘被 worker 烧进成片"
+    srt.write_text("STALE SRT", encoding="utf-8")
+    ass.write_text("STALE ASS", encoding="utf-8")
+    ng._write_srt([("。。。", 0.0, 2.0)], srt, orientation="portrait", video_w=1080, video_h=1920)  # 纯标点 → 切分后 0 cue
+    assert not srt.exists() and not ass.exists()
+
+
+def test_collapse_never_extends_past_floor_end():
+    """末条 10ms 跨在窗口末尾上时整体退回窗口内（不越过去与下一条 cue 重叠）；窗口装不下碎片时维持碎片自带的 10ms、不外扩。"""
+    from app.gateway.video_gen.subtitle_engine import _collapse_zero_duration
+
+    # 零时长片并入后面的正常 cue 后，该 cue 只剩 3ms 且跨在 floor_end 上 → 退回 [floor_end-10ms, floor_end]
+    out = _collapse_zero_duration([Cue("一" * 4, 0.0, 0.0), Cue("二" * 6, 0.012, 0.015)], max_width=13.0, floor_start=0.0, floor_end=0.015)
+    assert "".join(c.text for c in out) == "一" * 4 + "二" * 6
+    assert out[-1].end <= 0.015 + 1e-9 and out[-1].end - out[-1].start >= 0.01 - 1e-9, out
+    # 碎片把末条推到窗口外：不外扩（维持 10ms）
+    pushed = _collapse_zero_duration([Cue("一" * 13, 0.0, 0.0), Cue("二" * 13, 0.0, 0.0), Cue("三" * 4, 0.0, 0.015)], max_width=13.0, floor_start=0.0, floor_end=0.015)
+    assert "".join(c.text for c in pushed) == "一" * 13 + "二" * 13 + "三" * 4
+    assert pushed[-1].end == pushed[-1].start + 0.01, pushed
+    for a, b in zip(pushed, pushed[1:], strict=False):
+        assert b.start >= a.end - 1e-9, pushed
+
+
+def test_overwide_atom_fragments_do_not_end_on_punct_that_clean_would_strip():
+    from app.gateway.video_gen.subtitle_engine import segment
+
+    atom = "www." + "a" * 11 + "." + "b" * 24  # 40 字符：landscape 16 宽的切点会落在 '.' 之后
+    text = atom + " 然后继续。"
+    cues = segment(text, audio_duration=6.0, orientation="landscape", max_lines=1)
+    joined = "".join(c.text for c in cues).replace(" ", "")
+    assert _strip(joined) == _strip(text.replace(" ", "")), f"原子被硬切开后不得因 clean 丢掉 '.'：{joined!r}"
+    assert atom in joined and all(_text_display_width(c.text) <= 16.0 for c in cues), cues

@@ -331,8 +331,13 @@ def cut_chunks(tokens: list[Token], *, max_width: float, rebalance_tails: bool =
             for ch in tok.text:
                 ch_w = _display_width(ch)
                 if piece and piece_w + ch_w > max_width:
-                    expanded.append(Token(piece, kind="latin_frag", unbreakable=True))
-                    piece, piece_w = "", 0.0
+                    # 碎片不得以会被 clean() 剥掉的首尾标点收尾（如域名里的 '.'）——否则下游清洗 = 丢字
+                    carry = ""
+                    if piece[-1] in _TRAILING_PUNCT or piece[-1] in _LEADING_PUNCT:
+                        carry, piece = piece[-1], piece[:-1]
+                    if piece:
+                        expanded.append(Token(piece, kind="latin_frag", unbreakable=True))
+                    piece, piece_w = carry, (_display_width(carry) if carry else 0.0)
                 piece += ch
                 piece_w += ch_w
             if piece:
@@ -780,7 +785,13 @@ def _collapse_zero_duration(cues: list[Cue], *, floor_start: float | None = None
         if floor_start is not None:
             out[0].start = floor_start
         if floor_end is not None:
-            out[-1].end = max(floor_end, out[-1].start + 0.01)
+            last = out[-1]
+            if last.start < floor_end < last.start + 0.01:
+                # 末条 10ms 跨在窗口末尾上：整体退回窗口内（不得越过去与下一条 cue 重叠）
+                last.start, last.end = floor_end - 0.01, floor_end
+            elif last.start < floor_end:
+                last.end = max(floor_end, last.start + 0.01)
+            # 末条起点已被 10ms 碎片推到窗口外（窗口装不下）：维持碎片自带的 10ms，不再外扩
     return out
 
 
