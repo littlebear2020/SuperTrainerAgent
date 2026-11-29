@@ -53,6 +53,17 @@ describe("storyboardRefetchInterval", () => {
     ).toBe(false);
   });
 
+  it("task 已失败且分镜拉取出错（404 未落盘 / 409）→ 退避 10s，不随 pending 3s 空转（OCR r4）", () => {
+    expect(
+      storyboardRefetchInterval(
+        q(undefined, new Error("404")),
+        false,
+        true,
+        true,
+      ),
+    ).toBe(10000);
+  });
+
   it("task 已失败 + 分镜里有帧 running（他标签页/刷新页面，本地无 pending）→ 仍 3s 轮询（OCR r3）", () => {
     expect(
       storyboardRefetchInterval(

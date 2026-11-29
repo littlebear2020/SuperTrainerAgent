@@ -796,11 +796,15 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         if (!covers) {
           return json(route, 422, { detail: `Invalid mode: ${mode}` });
         }
+        // 与后端同序：在途检查先于入口规则（覆盖操作运行中再点 → already_running，不 409）
+        if (current?.regen_state === "running" && current.regen_state_at) {
+          return json(route, 202, {
+            status: "already_running",
+            started_at: current.regen_state_at,
+          });
+        }
         const unresolved =
-          current &&
-          (current.regen_state === "error" ||
-            current.regen_state === "running") &&
-          current.regen_failed_stage
+          current?.regen_state === "error" && current.regen_failed_stage
             ? current.regen_failed_stage
             : null;
         if (unresolved && !covers.includes(unresolved)) {
@@ -811,33 +815,25 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
                 : `第 ${frameIndex + 1} 镜配音/字幕重生失败未解决，请先重配配音`,
           });
         }
-        if (current?.regen_state === "running" && current.regen_state_at) {
-          return json(route, 202, {
-            status: "already_running",
-            started_at: current.regen_state_at,
-          });
-        }
         // 新请求开启新一轮：该帧上一轮尚未被消费的排队终态作废（否则首次 GET 会把旧终态落到新 running 上）
         regenQueue.delete(`${taskId}:${frameIndex}`);
         const startedAt = now();
+        // 与后端 _set_regen_state(running) 同口径：刷新 regen_state_at、写 visual_committed，
+        // **不清** regen_error / regen_failed_stage（覆盖操作运行中旧错误原样保留，done 时才清）
         storyboard.frames = storyboard.frames.map((frame) =>
           frame.index === frameIndex
             ? {
                 ...frame,
                 regen_state: "running" as const,
                 regen_state_at: startedAt,
-                regen_error: null,
-                regen_failed_stage: null,
                 visual_committed:
-                  (body?.mode ?? "all") === "audio_only"
-                    ? frame.visual_committed
-                    : false,
+                  mode === "audio_only" ? frame.visual_committed : false,
               }
             : frame,
         );
         return json(route, 202, {
           status: "started",
-          mode: body?.mode ?? "all",
+          mode,
           started_at: startedAt,
         });
       }

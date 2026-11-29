@@ -446,6 +446,8 @@ function AssetArea({
   /** PR3：202 受理回传（started_at / mode），页面级跟踪器据此判代——不靠「首见 running」猜。 */
   onRegenAccepted?: (frameIndex: number, accepted: RegenAccepted) => void;
 }) {
+  // 在途态直接看帧数据（刷新页面 / 他标签页发起的重生也禁用按钮），与轮询条件同源
+  const regenPending = frame.regen_state === "running";
   // 2026-10-06 素材区合并批：主体收敛到 RemotionCourseAssetArea（与详情页
   // frame-ops 共用），此处只保留分镜页专属的描述编辑（PromptField）。
   const isVideoSlot = frame.layout === VIDEO_CLIP_LAYOUT;
@@ -454,6 +456,7 @@ function AssetArea({
       taskId={taskId}
       frame={frame}
       canRegenerate={canRegenerate}
+      regenPending={regenPending}
       onRegenAccepted={onRegenAccepted}
     >
       {/* 配图描述（image_prompt）——AI 生成的前置条件之一 */}
@@ -789,6 +792,11 @@ export function RemotionCourseStoryboard({ taskId }: { taskId: string }) {
             startedAt: f.regen_state_at ?? undefined,
           });
         }
+        continue;
+      }
+      // 帧回到无状态（取消 AI 生成 / 放弃重生把状态清空）：条目作废，避免下一轮别的模式终态被误判
+      if (!f.regen_state) {
+        regenTrackedRef.current.delete(f.index);
         continue;
       }
       const tracked = regenTrackedRef.current.get(f.index);
