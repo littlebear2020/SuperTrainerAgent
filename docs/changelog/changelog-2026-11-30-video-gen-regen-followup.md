@@ -1,0 +1,27 @@
+# Video-gen 单镜重生计划合入后跟进：详情页「画面已更新」守卫失效、在途帧上传替换（2026-11-30）
+
+> **状态**：已执行（2026-11-30；PR #74 https://github.com/littlebear2020/SuperTrainerAgent/pull/74；未部署，未调用付费 API）。来源：Trae 对 `3da5544e` 的审查反馈（1 个 P2 真实缺陷 + 2 个 P3 边界）；对应计划 `docs/plans/2026-11-29-video-gen-frame-regeneration-subtitle-repair-plan.md`（已执行，本批为合入后跟进，不另开 plan）。
+> **TL;DR**：PR3 声称「未知模式轮次只认 visual_committed 翻转」的修复在详情页无效——释放 effect 先 `delete` 再 `get` 起始值（恒 undefined → 守卫恒真），且 `already_running` 的起始值在 onMutate 清缓存之后才读（必为 undefined）。本批：起始值先取后删；改为在首次从服务端看到该帧 running 时记录（覆盖 started / already_running）；新增详情页 dom 用例（起始 true → done 仍 true → 「重新生成完成」、不冒「画面已更新」）与 e2e 用例。顺带：`upload-visual` 对在途重生帧同步 409（与 dismiss 同口径，避免后置验收回滚覆盖上传引用），前端上传按钮随 `regenPending` 禁用；两条 P3 设计取舍登记 findings backlog。影响面 = `frontend/src/components/workspace/video-gen/{video-gen-detail,video-gen-frame-ops-panel,remotion-course-asset-area}.tsx`、`backend/app/gateway/routers/video_gen.py`（`upload_frame_visual` 一处状态门）、对应测试与 backlog；不改数据库、部署。
+
+## 发现 1（P2）：详情页「本轮是否提交画面」守卫失效 — 已修
+
+- 根因两处叠加：① `video-gen-detail.tsx` 释放 effect 里 `regenCommittedStartRef.current.delete(idx)` 在 `get(idx)` 之前执行，读到的永远是 `undefined`，`!== true` 恒成立 → 退化成只看 `f.visual_committed === true`；② `already_running` 的起始值在 `trackRegenAccepted` 里从缓存读，但 `trackRegen`（onMutate）已先经 `clearFrameRegenState` 把该帧的 `visual_committed` 清空 → 必为 `undefined`。
+- 复现：某帧此前成功重生过画面（`visual_committed=true` 持久保留）→ 别处发起该帧「重生配音」或刷新后首见 running → 完成后误报「帧 N 画面已更新」、bump 缩略图版本、误清冲突高亮。
+- 修复：释放 effect 先取 `committedStart` 再删；删除 `trackRegenAccepted` 里注定读到 undefined 的缓存读取，改由「首见 effect」在**首次从服务端看到该帧 running** 时记录 `visual_committed`（`started` / `already_running` 都走这条路；画面轮次此时服务端已写 false，audio_only 轮次原样保留）。
+- 测试：新增 `tests/unit/components/workspace/video-gen/video-gen-detail-regen-release.dom.test.tsx`（真实 `usePreviewTracker`）：起始 true → done true → `toast.success("帧 1 重新生成完成")`、不出现「画面已更新」（修前 RED）；起始 false → done true → 「画面已更新」；迟到上一轮终态不结案。e2e 新增「首见 running 且起始 committed=true → 重新生成完成、帧条不刷新」。
+
+## 发现 2（P3）：同一帧「重生画面 + 上传替换」并发 — 已收口
+
+- `upload_frame_visual` 此前不检查 `_regen_inflight`：重生后置验收失败时 `_restore_frame_visual` 的回滚会把上传引用覆盖回重生前画面。→ 与 `dismiss_frame_regen` 同口径：在途帧同步 409「该镜正在重新生成，请等待完成后再操作」，不写文件、不改 storyboard（新增 `test_upload_visual_rejects_frame_in_regen_inflight`，修前 RED）。前端两处上传按钮随 `regenPending` 禁用（面板 dom 用例）。
+- 未做：回滚前「磁盘仍是本次写入值」的比对——409 已关闭并发入口，不再扩大改动面。
+
+## 发现 3（P3）：设计取舍 — 登记 backlog
+
+- 旧任务某帧既无 `speech_duration` 又无 `duration` 时字幕升级按设计失败（需先重生成配音）；锁定字幕 SRT 为 CRLF 时 `_parse_srt` 判「无法完整解析」拒绝升级。两条已登记 `docs/findings-backlog.md`（2026-11-30）。
+
+## 验收记录
+
+- 新 dom 用例 `video-gen-detail-regen-release.dom.test.tsx`（真实 `usePreviewTracker`）：修前「起始 true → done 仍 true」用例 `AssertionError: expected "vi.fn()" to be called with arguments: ['帧 1 重新生成完成']`（实际弹的是「画面已更新」）→ 修复后 3/3 通过；`npx vitest run tests/unit/core/video-gen tests/unit/components/workspace/video-gen src/core/video-gen src/components/workspace/video-gen` → `Test Files 93 passed`、`Tests 667 passed`。
+- 后端：`uv run pytest tests/test_frame_regenerate_target_outcome.py tests/test_e2e_recompose.py tests/test_frame_upload.py tests/test_preview_preserves_upload.py -q` → `87 passed`（`test_upload_visual_rejects_frame_in_regen_inflight` 修前 `DID NOT RAISE` → 修后通过）；全量 `cd backend && uv run pytest tests/ -q` → `10609 passed, 95 skipped, 458 warnings in 360.00s`。
+- Playwright（复用 `.next` 构建、单 worker）：`video-gen-frame-regen.spec.ts` `22 passed`（含新增「首见 running 且起始 committed=true → 重新生成完成、帧条不刷新」）；`video-gen-edit-safety.spec.ts` + `video-gen-storyboard-edit.spec.ts` → `9 passed`。
+- `cd frontend && pnpm check && pnpm test` → eslint `0 errors, 119 warnings`（均存量）、vitest `Test Files 308 passed`、`Tests 2228 passed`；`make check` → `All checks passed!`；`python3 scripts/check_docs_convention.py` → `OK 仓库治理约定全过`；`pre-commit run --files <改动文件>` → ruff / eslint / prettier / gitleaks / docs 全 Passed。
