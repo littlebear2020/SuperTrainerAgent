@@ -813,3 +813,12 @@ async def test_none_style_upgrade_keeps_word_level_timing(tmp_path, monkeypatch)
     assert [b[2] for b in blocks] == ["你好世界啊呀第一句台词", "继续说下去哦"], blocks
     assert blocks[0][1].startswith("00:00:00,000 --> 00:00:01,520"), "词级时间：末词所属词终点（让出 80ms 间隙）"
     assert not (task_dir / "subtitle.ass").exists(), "none 样式不派生 .ass"
+
+
+def test_rebalance_moves_closing_punct_run_together_with_the_token_before_it():
+    """前段以避头标点结尾（kinsoku 并入的闭标点）时：连同其前一个 token 一起挪给尾段，尾段不得以标点开头。"""
+    from app.gateway.video_gen.subtitle_engine import cut_chunks, tokenize
+
+    pieces = cut_chunks(tokenize("一二三四五六七八九十甲乙，一"), max_width=13.0, rebalance_tails=True)
+    assert "".join(pieces) == "一二三四五六七八九十甲乙，一"
+    assert pieces == ["一二三四五六七八九十甲", "乙，一"], pieces
