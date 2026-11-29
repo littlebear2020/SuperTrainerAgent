@@ -508,11 +508,39 @@ test("双击重生：只受理一次，成功提示只出现一次", async ({ pa
   expect(accepted).toBeLessThanOrEqual(2);
 });
 
-test("本地等待超时：300s 内无终态 → 明确提示可重试，不永久停在 running", async ({
+test("本地等待超时：300s 内无终态 → 明确提示可重试、轮询自停；手动重试可恢复", async ({
   page,
 }) => {
   await page.clock.install();
+  // 超时 toast 会自动消失，按 DOM 插入计数（sonner 的 <li> 条目）而不是查当前可见数
+  await page.addInitScript(() => {
+    const w = window as unknown as { timeoutToasts: number };
+    w.timeoutToasts = 0;
+    document.addEventListener("DOMContentLoaded", () => {
+      new MutationObserver((muts) => {
+        for (const m of muts) {
+          for (const n of m.addedNodes) {
+            if (
+              n instanceof HTMLElement &&
+              n.tagName === "LI" &&
+              (n.textContent ?? "").includes("等待超时，可重试")
+            )
+              w.timeoutToasts += 1;
+          }
+        }
+      }).observe(document.documentElement, { childList: true, subtree: true });
+    });
+  });
+  const timeoutToasts = () =>
+    page.evaluate(
+      () => (window as unknown as { timeoutToasts: number }).timeoutToasts,
+    );
   const mock = mockVideoAPI(page);
+  let storyboardGets = 0;
+  page.on("request", (r) => {
+    if (r.method() === "GET" && r.url().endsWith("/storyboard"))
+      storyboardGets += 1;
+  });
   seedReadyTask(mock);
   mock.upsertStoryboard(
     TASK_ID,
@@ -527,10 +555,30 @@ test("本地等待超时：300s 内无终态 → 明确提示可重试，不永�
   await page.clock.fastForward("05:10");
   await expect(
     page.getByText(`帧 ${FRAME_LABEL} 等待超时，可重试`),
-  ).toBeVisible({
-    timeout: 15_000,
-  });
+  ).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText(UPDATED)).toHaveCount(0);
+  expect(await timeoutToasts()).toBe(1);
+  // 超时后轮询必须自停（不因服务端仍 running 被重新跟踪）：逐刻推进 60s（仍在轮询会有 ~20 次请求），
+  // 请求数不增、超时提示不再重复
+  const getsAtTimeout = storyboardGets;
+  await page.clock.runFor(60_000);
+  await page.waitForTimeout(500);
+  expect(storyboardGets - getsAtTimeout).toBeLessThanOrEqual(1);
+  expect(await timeoutToasts()).toBe(1);
+  // 手动重试：服务端仍在跑 → already_running（按其 started_at 判代）→ 本轮 done 结案
+  mock.queueRegenOutcome(TASK_ID, FRAME, { state: "done", afterPolls: 1 });
+  await page.getByTestId("frame-regen-visual").click();
+  await expect(
+    page.getByText(`第 ${FRAME_LABEL} 帧正在重新生成，等待完成`),
+  ).toBeVisible({ timeout: 5_000 });
+  // 逐 500ms 推进假时钟直到本轮 done 到达：toast 自动消失也走假时钟，一次推进 10s 会让
+  // 「画面已更新」在同一次推进内弹出又被收回
+  for (let waited = 0; waited < 12_000; waited += 500) {
+    await page.clock.runFor(500);
+    if (await page.getByText(UPDATED).count()) break;
+  }
+  await expect(page.getByText(UPDATED)).toBeVisible();
+  expect(await timeoutToasts()).toBe(1);
 });
 
 test("failed 任务直开页面：分镜条与操作面板仍可用", async ({ page }) => {

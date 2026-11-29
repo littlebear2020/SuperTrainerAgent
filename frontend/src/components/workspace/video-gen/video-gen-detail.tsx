@@ -242,9 +242,13 @@ export function VideoGenDetailPage() {
   // 2026-11-29 PR3：本轮身份 = 服务端 started_at（202 响应 / 帧 regen_state_at），不再用本地点击时间判代
   const regenStartedAtRef = useRef(new Map<number, string>());
   const regenSeenAtRef = useRef(new Map<number, number>());
+  // 本地 300s 超时放弃跟踪的帧：服务端仍 running 也不再驱动轮询 / 不被「首见 running」重新跟踪，
+  // 直到用户对本帧再次发起重生（新一轮）
+  const regenTimedOutRef = useRef(new Set<number>());
   const trackRegen = useCallback(
     (i: number) => {
       regenSeenAtRef.current.set(i, Date.now());
+      regenTimedOutRef.current.delete(i);
       qc.setQueryData<StoryboardData>([STORYBOARD_KEY, params.taskId], (old) =>
         clearFrameRegenState(old, i),
       );
@@ -254,6 +258,7 @@ export function VideoGenDetailPage() {
   );
   const trackRegenAccepted = useCallback((i: number, startedAt: string) => {
     regenStartedAtRef.current.set(i, startedAt);
+    regenTimedOutRef.current.delete(i);
   }, []);
   // FP1-10: draft 任务音频在后台生成——audioGenerating=false 时也要轮询到就绪，
   // 否则详情页 AudioPreviewBar 永远显示「旁白音频未准备」。
@@ -266,8 +271,11 @@ export function VideoGenDetailPage() {
     showTimeline ? params.taskId : undefined,
     audioGenerating || task?.status === "draft",
     false,
-    // 轮询条件：本地有 pending regen，或分镜里任一帧仍在 running（他标签页已 running / 运行中刷新页面）
-    regenPending.size > 0 || hasRunningRegen(storyboardCache),
+    // 轮询条件：本地有 pending regen，或分镜里任一帧仍在 running（他标签页已 running / 运行中刷新页面）；
+    // 本地已超时放弃的帧不算（300s 上限自停）
+    () =>
+      regenPending.size > 0 ||
+      hasRunningRegen(storyboardCache, regenTimedOutRef.current),
   );
   // 2026-10-20 Task 4：帧数走服务端摘要（盘面 storyboard），镜头数来自渲染 manifest。
   const storyboardCounts = resolveStoryboardCounts(task, storyboard);
@@ -369,6 +377,8 @@ export function VideoGenDetailPage() {
     const frames = storyboard?.frames ?? [];
     for (const f of frames) {
       if (f.regen_state !== "running" || regenPending.has(f.index)) continue;
+      // 本地已超时放弃的帧不重新跟踪（否则每 300s 循环一次「超时→重跟→轮询」）
+      if (regenTimedOutRef.current.has(f.index)) continue;
       regenStartedAtRef.current.set(
         f.index,
         f.regen_state_at ?? new Date().toISOString(),
@@ -421,8 +431,10 @@ export function VideoGenDetailPage() {
       if (isRegenTimedOut(seenAt, regenClock)) {
         regenStartedAtRef.current.delete(idx);
         regenSeenAtRef.current.delete(idx);
+        regenTimedOutRef.current.add(idx);
         releaseRegen(idx);
-        // 本地等待超时：明确提示可重试，不得永久停在 running（后端 stale 折算为 10 分钟）
+        // 本地等待超时：明确提示可重试，不得永久停在 running（后端 stale 折算为 10 分钟）；
+        // 该帧不再驱动轮询，直到用户对它再次发起重生
         toast.warning(`帧 ${idx + 1} 等待超时，可重试`);
       }
     }

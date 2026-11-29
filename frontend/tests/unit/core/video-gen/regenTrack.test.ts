@@ -114,6 +114,20 @@ test("hasRunningRegen detects frames still running without local pending", () =>
   expect(hasRunningRegen(undefined)).toBe(false);
 });
 
+test("hasRunningRegen ignores locally timed-out frames so polling can stop", () => {
+  const running = {
+    frames: [
+      { index: 0, regen_state: "running" },
+      { index: 1, regen_state: "running" },
+    ],
+  } as unknown as StoryboardData;
+  // 本地 300s 超时的帧不再驱动轮询；其余 running 帧仍要轮询
+  expect(hasRunningRegen(running, new Set([0]))).toBe(true);
+  expect(hasRunningRegen(running, new Set([0, 1]))).toBe(false);
+  // 非法的排除集合参数不影响判断
+  expect(hasRunningRegen(running, undefined)).toBe(true);
+});
+
 test("regenBlockReasonFor routes by stage (visual → retry/dismiss, tts → re-dub)", () => {
   expect(
     regenBlockReasonFor({
