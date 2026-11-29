@@ -157,6 +157,16 @@ def _enforce_sequential(cues: list, orientation: str = "portrait", *, max_lines:
     return out
 
 
+def _drop_stale_subtitles(output_path: Path) -> None:
+    """0 条 cue = 无字幕：上一版 .srt/.ass 不得留盘（worker「ASS 优先」会把上一版字幕烧进成片）。"""
+    ass_path = str(output_path).rsplit(".", 1)[0] + ".ass"
+    for p in (output_path, Path(ass_path)):
+        try:
+            p.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("ViMax: failed to remove stale subtitle file %s", p)
+
+
 def _write_srt(entries: list[tuple], output_path: Path, *, orientation: str = "portrait", video_w: int = 1080, video_h: int = 1920) -> None:
     """Write SRT (canonical) + derived ASS from cue entries.
 
@@ -175,6 +185,7 @@ def _write_srt(entries: list[tuple], output_path: Path, *, orientation: str = "p
     """
     if not entries:
         logger.warning("ViMax narration: 0 个字幕 cue（所有镜头无对白文本）→ 不写 subtitle.srt；成品视频将无配音无字幕。检查 storyboard audio_desc 是否含 [Speaker] 对白标记。")
+        _drop_stale_subtitles(output_path)
         return
 
     from app.gateway.video_gen.subtitle_engine import Cue, segment, write_ass, write_srt
@@ -204,6 +215,7 @@ def _write_srt(entries: list[tuple], output_path: Path, *, orientation: str = "p
 
     if not all_cues:
         logger.warning("ViMax narration: 切分后 0 个有效 cue（台词全为标点/空白）→ 不写 subtitle.srt，避免空 SRT 让 libass 崩。")
+        _drop_stale_subtitles(output_path)
         return
 
     # Write SRT (canonical)
