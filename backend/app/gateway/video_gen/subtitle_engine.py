@@ -956,16 +956,34 @@ def _split_long_cue(cue: Cue, max_width: float, max_cps: float, min_dur: float, 
             return [cue]
 
     if word_cues:
-        window = [w for w in word_cues if w[2] > cue.start + 1e-6 and w[1] < cue.end - 1e-6]
+        window = _win or [w for w in word_cues if w[2] > cue.start + 1e-6 and w[1] < cue.end - 1e-6]
         if window:
             mapped = _map_chunks_to_words(chunks, window)
             if mapped is not None:
                 for c in mapped:
                     c.start = max(cue.start, min(c.start, cue.end))
                     c.end = max(cue.start, min(c.end, cue.end))
-                mapped[0].start = cue.start
-                mapped[-1].end = cue.end
-                return mapped
+                # 词时间超出本 cue 窗口时钳制会产出零时长子片：并入相邻片（文本合并、绝不丢字），
+                # 不能交给下游的零时长过滤（那会把正文直接丢掉）
+                merged: list[Cue] = []
+                prefix = ""  # 零时长的开头子片：文本带入下一片
+                for c in mapped:
+                    if c.end - max(c.start, (merged[-1].end if merged else cue.start)) < 0.01:
+                        if merged:
+                            merged[-1].text = join_tokens(tokenize(merged[-1].text) + tokenize(c.text))
+                            merged[-1].end = max(merged[-1].end, c.end)
+                        else:
+                            prefix = join_tokens(tokenize(prefix) + tokenize(c.text)) if prefix else c.text
+                        continue
+                    if prefix:
+                        c.text = join_tokens(tokenize(prefix) + tokenize(c.text))
+                        prefix = ""
+                    merged.append(c)
+                if prefix and merged:  # 理论边界：全部子片都零时长
+                    merged[-1].text = join_tokens(tokenize(merged[-1].text) + tokenize(prefix))
+                merged[0].start = cue.start
+                merged[-1].end = cue.end
+                return merged
 
     dur = cue.end - cue.start
     widths = [_text_display_width(ch) for ch in chunks]
