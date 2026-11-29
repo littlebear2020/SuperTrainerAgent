@@ -214,7 +214,12 @@ def _write_srt(entries: list[tuple], output_path: Path, *, orientation: str = "p
     try:
         write_ass(all_cues, out_path=ass_path, video_w=video_w, video_h=video_h)
     except Exception:
-        logger.warning("ViMax subtitle ASS generation failed, falling back to SRT-only", exc_info=True)
+        # 与 service._drop_stale_ass 同口径：worker「ASS 优先」，上一版 .ass 不删会被优先烧录成假成功
+        try:
+            Path(ass_path).unlink(missing_ok=True)
+        except OSError:
+            pass
+        logger.warning("ViMax subtitle ASS generation failed; stale .ass removed, falling back to SRT-only", exc_info=True)
 
 
 def _get_shot_duration(video_path: Path) -> float:
