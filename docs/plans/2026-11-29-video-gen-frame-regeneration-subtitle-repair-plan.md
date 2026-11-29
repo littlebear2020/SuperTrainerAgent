@@ -146,40 +146,40 @@ VIDEO regen_state=done，dirty_marked=1，disk_visual_url=旧 URL，disk_local_p
 
 ### Task 1：先固定失败场景
 
-- [ ] 新增 `backend/tests/test_frame_regenerate_target_outcome.py`，参数化 `ai_image` / `ai_video`：三镜任务仅重生镜 1，Provider 桩强制该镜失败，其余镜保留旧 URL。
-- [ ] 断言旧实现 RED 的准确表现：当前为 `regen_state=done + dirty=1 + 磁盘旧 URL`；目标行为为 `regen_state=error`、含镜号与可读原因、旧镜不变、无新增 dirty。
-- [ ] 增加成功对照：新 URL/本地路径与 `visual_type` 均落盘，dirty **含**目标镜（若该镜有 `image_reuse` 跟随帧，`service.py:4899-4919` 会把复用镜一并标 dirty——断言用 ⊇ 而非 ==），音频和 SRT 在 `visual_only` 下字节不变。
-- [ ] 增加 AI 视频“生成失败 → 静态占位”的显式分支：占位绝不能被判为重生成功；旧镜和旧成片均保留。
-- [ ] 增加分轨**完整序列**测试（走真实 `_set_regen_state` + 路由入口 + `_regenerate_frame_bg` / `regenerate_all_audio`，不是只测静态守卫）：A. 画面失败（error + stage=visual + `visual_committed=False`）→ 发起 `audio_only` → 入口 409、状态与 `_regen_inflight` 不变 → 显式放弃 → 清除 → `audio_only` 成功 → done；B. 画面失败 → `all` 重试、画面再失败 → 仍 error/visual（覆盖同 stage）→ `all` 再试成功 → done 且清除；C. 画面失败 → `all`、画面成功（`visual_committed=True`）但 TTS 失败 → stage=tts、dirty 已标、放弃端点 409 → `audio_only` 成功 → done；D. 批量重生配音：任务含 visual-error 帧与 tts-error 帧 → 前者被跳过且状态不变、后者正常覆盖并清除、其余帧 done；E. 覆盖操作运行中 `regen_state=running` 但 error/stage 原样保留、recompose 仍被拦。
-- [ ] 增加路由函数级测试（直接调 `_regenerate_frame_bg`，先例 `test_regenerate_frame_tts_error.py`）：画面失败时路由写 error + stage、不 add_dirty、错误文案经 `to_user_message`；画面成功 + TTS 失败时 add_dirty 并写 stage=tts；复用镜更新在 `visual_committed=True` 后抛错时 stage=visual、`visual_committed=True`、add_dirty。
-- [ ] 增加 service 后置验收：视觉源空 target、无 URL、类型不符、回调未持久化、只有占位都必须失败；不能只看“render 返回了”。占位识别谓词 = `local_visual_path` 以 `visuals/placeholder_` 开头（`ai_video.py:301` 的命名约定），不用“无 URL 且有本地路径”这种把合法本地化视频也算进去的模糊口径。
-- [ ] 增加「放弃重生」用例：仅 `regen_failed_stage=visual` **且** `visual_committed=False` 的 error 帧可放弃；放弃后 `regen_state/regen_error/regen_failed_stage/regen_state_at` 清空、dirty 不变、磁盘旧镜不变；此后重合成只因 regen error 的 409 消失，`pending_regen_frames`（旁白待重配）等其他守卫照常拦截；非 error 帧、stage≠visual、或 `visual_committed=True` 的帧调用放弃端点返回 409；该帧在途（`_regen_inflight`）或有 active pipeline 时返回 409。
-- [ ] 增加文件层保护用例：桩让 `on_frame_done` 的 storyboard 写回抛错（本地化已成功）→ storyboard 仍指旧路径、`visual_committed=False`、旧路径文件内容哈希不变、`op` 路径下的新文件为孤儿；随后放弃成功且孤儿被清理；下一次该镜重生开始时也会清理残留孤儿。
+- [x] 新增 `backend/tests/test_frame_regenerate_target_outcome.py`，参数化 `ai_image` / `ai_video`：三镜任务仅重生镜 1，Provider 桩强制该镜失败，其余镜保留旧 URL。
+- [x] 断言旧实现 RED 的准确表现：当前为 `regen_state=done + dirty=1 + 磁盘旧 URL`；目标行为为 `regen_state=error`、含镜号与可读原因、旧镜不变、无新增 dirty。
+- [x] 增加成功对照：新 URL/本地路径与 `visual_type` 均落盘，dirty **含**目标镜（若该镜有 `image_reuse` 跟随帧，`service.py:4899-4919` 会把复用镜一并标 dirty——断言用 ⊇ 而非 ==），音频和 SRT 在 `visual_only` 下字节不变。
+- [x] 增加 AI 视频“生成失败 → 静态占位”的显式分支：占位绝不能被判为重生成功；旧镜和旧成片均保留。
+- [x] 增加分轨**完整序列**测试（走真实 `_set_regen_state` + 路由入口 + `_regenerate_frame_bg` / `regenerate_all_audio`，不是只测静态守卫）：A. 画面失败（error + stage=visual + `visual_committed=False`）→ 发起 `audio_only` → 入口 409、状态与 `_regen_inflight` 不变 → 显式放弃 → 清除 → `audio_only` 成功 → done；B. 画面失败 → `all` 重试、画面再失败 → 仍 error/visual（覆盖同 stage）→ `all` 再试成功 → done 且清除；C. 画面失败 → `all`、画面成功（`visual_committed=True`）但 TTS 失败 → stage=tts、dirty 已标、放弃端点 409 → `audio_only` 成功 → done；D. 批量重生配音：任务含 visual-error 帧与 tts-error 帧 → 前者被跳过且状态不变、后者正常覆盖并清除、其余帧 done；E. 覆盖操作运行中 `regen_state=running` 但 error/stage 原样保留、recompose 仍被拦。
+- [x] 增加路由函数级测试（直接调 `_regenerate_frame_bg`，先例 `test_regenerate_frame_tts_error.py`）：画面失败时路由写 error + stage、不 add_dirty、错误文案经 `to_user_message`；画面成功 + TTS 失败时 add_dirty 并写 stage=tts；复用镜更新在 `visual_committed=True` 后抛错时 stage=visual、`visual_committed=True`、add_dirty。
+- [x] 增加 service 后置验收：视觉源空 target、无 URL、类型不符、回调未持久化、只有占位都必须失败；不能只看“render 返回了”。占位识别谓词 = `local_visual_path` 以 `visuals/placeholder_` 开头（`ai_video.py:301` 的命名约定），不用“无 URL 且有本地路径”这种把合法本地化视频也算进去的模糊口径。
+- [x] 增加「放弃重生」用例：仅 `regen_failed_stage=visual` **且** `visual_committed=False` 的 error 帧可放弃；放弃后 `regen_state/regen_error/regen_failed_stage/regen_state_at` 清空、dirty 不变、磁盘旧镜不变；此后重合成只因 regen error 的 409 消失，`pending_regen_frames`（旁白待重配）等其他守卫照常拦截；非 error 帧、stage≠visual、或 `visual_committed=True` 的帧调用放弃端点返回 409；该帧在途（`_regen_inflight`）或有 active pipeline 时返回 409。
+- [x] 增加文件层保护用例：桩让 `on_frame_done` 的 storyboard 写回抛错（本地化已成功）→ storyboard 仍指旧路径、`visual_committed=False`、旧路径文件内容哈希不变、`op` 路径下的新文件为孤儿；随后放弃成功且孤儿被清理；下一次该镜重生开始时也会清理残留孤儿。
 
 ### Task 2：实现目标镜硬结果，保留整批覆盖率语义
 
-- [ ] 在视觉源内部接口增加可选 `require_all_targets: bool = False`，仅 `_regenerate_frame` 传 `True`；普通全量/批量渲染保持现有覆盖率（`MIN_COVERAGE`：ai_image 0.6、ai_video 0.5）与占位降级。
-- [ ] AIImage/AIVideo 记录结构化逐镜错误；严格模式逐镜检查“无异常 + 新视觉 URL + 期望类型 + 必要持久化”，目标失败时抛 `TargetRegenError(frame_index, reason)`（定义在 `visual_sources/base.py`，PR1 allow 已含；`RuntimeError` 子类，属性 `frame_index`/`reason`，Task 1 按属性断言；`RuntimeError` 基类使现有路由 `except` 与日志路径不变）。
-- [ ] 入口规则（产品规则，替代多错误集合）：帧存在未解决错误（`regen_failed_stage` 非空）时，只接受覆盖该 stage 的操作——`covers`：`all`={visual,tts,srt}，`visual_only`={visual}，`audio_only`/批量配音={tts,srt}。非覆盖操作：单帧端点在同步校验段返回 409，文案指明下一步（“第 N 镜画面重生失败未解决，请先重试画面或放弃重生”），不登记 `_regen_inflight`、不改状态；批量重生配音（`regenerate_all_audio`）跳过该帧并记录原因，不改其状态、不影响其他帧。这样任一时刻最多只有一个未解决错误，不会被非覆盖操作的失败覆盖。
-- [ ] `_set_regen_state` 状态模型（集中实现，所有写路径共用）：① 写 `running` → `regen_state=running` + 刷新 `regen_state_at`，**不清**`regen_error`/`regen_failed_stage`（改掉 `:4746` 的无条件 pop）；② 写 `error` → state/at + `regen_error` + `regen_failed_stage`（`visual`/`tts`/`srt`），`_regenerate_frame` 在画面段、TTS 段、SRT 段的 except 分别带 stage——由入口规则保证只有覆盖操作能走到这里，所以覆盖旧值是对的（`all` 重试过了画面段才可能落到 tts，说明画面错误已被新画面解决）；③ 写 `done` → 清 error/stage。只有覆盖该 stage 的成功或显式放弃才清除。
-- [ ] `frames_in_regen_error`（`visual_availability.py:182`）扩展：`regen_state == "error"` **或** `regen_failed_stage` 非空的帧都拦——关闭非覆盖操作 `running` 窗口内 recompose 被放行的口子。
-- [ ] 单镜重生的本地化文件使用本次操作专属路径，不先覆盖旧文件：`visuals/img_{index:04d}_{op}{ext}` / `visuals/shot_{index:04d}_{op}.mp4`（`op` = 本次 `started_at` 的 epoch 毫秒；保留 `img_`/`shot_` 前缀以维持既有前缀判定；AI 视频续写/延伸文件同样带 `op`，复用 `_localize_video` 已有的 `dest_name` 参数）。下载/解码/ffprobe 都针对新文件；`on_frame_done` 成功写回 storyboard（新路径 + `visual_committed=True`）才算提交；写回失败 → storyboard 与旧文件完全不变，新文件为孤儿。孤儿清理：该镜下次重生开始时与放弃时删除 `img_NNNN_*`/`shot_NNNN_*` 中不被 storyboard 引用的文件；成功后在复用镜更新（`:4899-4919`）改写完所有跟随帧后删除旧路径文件。全量/批量渲染不走此规则（没有旧镜要保护，维持固定文件名）。
-- [ ] `visual_committed` 标志：`regenerate_frame` 同步写 `running` 时，若 mode 覆盖画面（`all`/`visual_only`）同次写该帧 `visual_committed=False`；`_make_on_frame_done` 的 updater 在写新 `visual_url`/`local_visual_path`（上条的 `op` 路径）的**同一次** `_update_storyboard` 里写 `visual_committed=True`（原子）。commit 之后的任何失败（复用镜更新 `:4899-4919`、覆盖率、service 后置验收）→ stage=visual、`visual_committed=True`，并 `add_dirty_frame`（新画面已在盘）。
-- [ ] Mixed/Remotion 编排层按本次实际 target 转发严格标志，不把其他源或其他镜纳入本次成功判定。
-- [ ] `_regenerate_frame` 再做一次 service 级后置验收，形成纵深防御；失败时不用静态占位替代用户要求的新画面。
-- [ ] 保持“清理内存旧值以强制生成”与“磁盘旧值直到成功才替换”分离；不新增先清磁盘素材的行为。
-- [ ] 路由（`routers/video_gen.py:regenerate_frame`）在派发前**同步**写 `running`（含 `regen_state_at`；mode 覆盖画面时同次写 `visual_committed=False`）并把该服务端时间作为 `started_at` 随 202 返回；`already_running` 分支也返回该帧当前 `regen_state_at` 作为 `started_at`（供他标签页/刷新场景判代）；`_regen_inflight` 登记不变，bg 函数内不再重复写 running。
-- [ ] 路由（`_regenerate_frame_bg`）在异常时通过现有 `to_user_message` 映射用户文案（替换 :2939 的 `type(e).__name__` 直拼）；仅成功路径执行 `add_dirty_frame → 清 pending → regen_state=done`。
-- [ ] 新增显式「放弃本次重生、沿用旧画面」端点（`routers/video_gen.py`，PR1 allow 已含）。前置校验：任务归属（`get_task(task_id, user_id)`）、`status ∈ {ready, failed}`、`frame_index` 在范围、`(task_id, frame_index)` 不在 `_regen_inflight`、无 active pipeline、该帧 `regen_state == "error"` 且 `regen_failed_stage == "visual"` 且 `visual_committed is False`（新视觉从未提交到 storyboard，旧路径文件未被覆盖——版本化路径保证）。动作：清 `regen_state/regen_error/regen_failed_stage/regen_state_at`；dirty 与 `pending_regen_frames` 不动；旧镜与旧成片不动；清理该镜 `op` 孤儿文件。`visual_committed=True` 的任何失败（含 visual stage 在 commit 之后的失败）以及 `stage ∈ {tts, srt}` 都不提供放弃——没有前代快照，不承诺回退；前者的下一步是重试画面，后者是 `audio_only` 重配（Task 10）。只响应前端用户点击，不做任何自动放弃。
-- [ ] 已存在 dirty 不得因新一轮失败被清掉；已成功写入但后续配音失败的 `all` 模式须保留真实 dirty，并将失败阶段写清，禁止报整项成功。
+- [x] 在视觉源内部接口增加可选 `require_all_targets: bool = False`，仅 `_regenerate_frame` 传 `True`；普通全量/批量渲染保持现有覆盖率（`MIN_COVERAGE`：ai_image 0.6、ai_video 0.5）与占位降级。
+- [x] AIImage/AIVideo 记录结构化逐镜错误；严格模式逐镜检查“无异常 + 新视觉 URL + 期望类型 + 必要持久化”，目标失败时抛 `TargetRegenError(frame_index, reason)`（定义在 `visual_sources/base.py`，PR1 allow 已含；`RuntimeError` 子类，属性 `frame_index`/`reason`，Task 1 按属性断言；`RuntimeError` 基类使现有路由 `except` 与日志路径不变）。
+- [x] 入口规则（产品规则，替代多错误集合）：帧存在未解决错误（`regen_failed_stage` 非空）时，只接受覆盖该 stage 的操作——`covers`：`all`={visual,tts,srt}，`visual_only`={visual}，`audio_only`/批量配音={tts,srt}。非覆盖操作：单帧端点在同步校验段返回 409，文案指明下一步（“第 N 镜画面重生失败未解决，请先重试画面或放弃重生”），不登记 `_regen_inflight`、不改状态；批量重生配音（`regenerate_all_audio`）跳过该帧并记录原因，不改其状态、不影响其他帧。这样任一时刻最多只有一个未解决错误，不会被非覆盖操作的失败覆盖。
+- [x] `_set_regen_state` 状态模型（集中实现，所有写路径共用）：① 写 `running` → `regen_state=running` + 刷新 `regen_state_at`，**不清**`regen_error`/`regen_failed_stage`（改掉 `:4746` 的无条件 pop）；② 写 `error` → state/at + `regen_error` + `regen_failed_stage`（`visual`/`tts`/`srt`），`_regenerate_frame` 在画面段、TTS 段、SRT 段的 except 分别带 stage——由入口规则保证只有覆盖操作能走到这里，所以覆盖旧值是对的（`all` 重试过了画面段才可能落到 tts，说明画面错误已被新画面解决）；③ 写 `done` → 清 error/stage。只有覆盖该 stage 的成功或显式放弃才清除。
+- [x] `frames_in_regen_error`（`visual_availability.py:182`）扩展：`regen_state == "error"` **或** `regen_failed_stage` 非空的帧都拦——关闭非覆盖操作 `running` 窗口内 recompose 被放行的口子。
+- [x] 单镜重生的本地化文件使用本次操作专属路径，不先覆盖旧文件：`visuals/img_{index:04d}_{op}{ext}` / `visuals/shot_{index:04d}_{op}.mp4`（`op` = 本次 `started_at` 的 epoch 毫秒；保留 `img_`/`shot_` 前缀以维持既有前缀判定；AI 视频续写/延伸文件同样带 `op`，复用 `_localize_video` 已有的 `dest_name` 参数）。下载/解码/ffprobe 都针对新文件；`on_frame_done` 成功写回 storyboard（新路径 + `visual_committed=True`）才算提交；写回失败 → storyboard 与旧文件完全不变，新文件为孤儿。孤儿清理：该镜下次重生开始时与放弃时删除 `img_NNNN_*`/`shot_NNNN_*` 中不被 storyboard 引用的文件；成功后在复用镜更新（`:4899-4919`）改写完所有跟随帧后删除旧路径文件。全量/批量渲染不走此规则（没有旧镜要保护，维持固定文件名）。
+- [x] `visual_committed` 标志：`regenerate_frame` 同步写 `running` 时，若 mode 覆盖画面（`all`/`visual_only`）同次写该帧 `visual_committed=False`；`_make_on_frame_done` 的 updater 在写新 `visual_url`/`local_visual_path`（上条的 `op` 路径）的**同一次** `_update_storyboard` 里写 `visual_committed=True`（原子）。commit 之后的任何失败（复用镜更新 `:4899-4919`、覆盖率、service 后置验收）→ stage=visual、`visual_committed=True`，并 `add_dirty_frame`（新画面已在盘）。
+- [x] Mixed/Remotion 编排层按本次实际 target 转发严格标志，不把其他源或其他镜纳入本次成功判定。
+- [x] `_regenerate_frame` 再做一次 service 级后置验收，形成纵深防御；失败时不用静态占位替代用户要求的新画面。
+- [x] 保持“清理内存旧值以强制生成”与“磁盘旧值直到成功才替换”分离；不新增先清磁盘素材的行为。
+- [x] 路由（`routers/video_gen.py:regenerate_frame`）在派发前**同步**写 `running`（含 `regen_state_at`；mode 覆盖画面时同次写 `visual_committed=False`）并把该服务端时间作为 `started_at` 随 202 返回；`already_running` 分支也返回该帧当前 `regen_state_at` 作为 `started_at`（供他标签页/刷新场景判代）；`_regen_inflight` 登记不变，bg 函数内不再重复写 running。
+- [x] 路由（`_regenerate_frame_bg`）在异常时通过现有 `to_user_message` 映射用户文案（替换 :2939 的 `type(e).__name__` 直拼）；仅成功路径执行 `add_dirty_frame → 清 pending → regen_state=done`。
+- [x] 新增显式「放弃本次重生、沿用旧画面」端点（`routers/video_gen.py`，PR1 allow 已含）。前置校验：任务归属（`get_task(task_id, user_id)`）、`status ∈ {ready, failed}`、`frame_index` 在范围、`(task_id, frame_index)` 不在 `_regen_inflight`、无 active pipeline、该帧 `regen_state == "error"` 且 `regen_failed_stage == "visual"` 且 `visual_committed is False`（新视觉从未提交到 storyboard，旧路径文件未被覆盖——版本化路径保证）。动作：清 `regen_state/regen_error/regen_failed_stage/regen_state_at`；dirty 与 `pending_regen_frames` 不动；旧镜与旧成片不动；清理该镜 `op` 孤儿文件。`visual_committed=True` 的任何失败（含 visual stage 在 commit 之后的失败）以及 `stage ∈ {tts, srt}` 都不提供放弃——没有前代快照，不承诺回退；前者的下一步是重试画面，后者是 `audio_only` 重配（Task 10）。只响应前端用户点击，不做任何自动放弃。
+- [x] 已存在 dirty 不得因新一轮失败被清掉；已成功写入但后续配音失败的 `all` 模式须保留真实 dirty，并将失败阶段写清，禁止报整项成功。
 
 ### Task 3：用真实 Worker 行为证明重合成不是假成功
 
-- [ ] 在 `docker/production-worker/tests/` 新增小型真实 FFmpeg 测试：两个可区分颜色的本地图像生成初版，再将镜 1 换成另一颜色，按 `changed_frames=[1]` 重合成。
-- [ ] 断言只有镜 1 segment 被重建；旧 output 保留到最终原子替换；最终 output 与初版哈希不同，并在各镜中点抽帧验证颜色属于新输入。
-- [ ] 失败注入点统一用拼接阶段（`_ffmpeg_concat` 抛异常，`_ffmpeg_helpers.py:611`）；**不用**交付校验接缝——`_validate_deliverable`（`worker.py:562`）在 pipeline 返回后才调用，此时 `_finalize_output`（`video_gen_ai_visual.py:787`）已原子替换 output，校验失败时旧片已被新产物覆盖，“旧 output 保留”会假红。断言任务 failed、旧 output 失败前后哈希一致且仍可解码、dirty 未清、错误原因可读。损坏素材 → 黑场占位继续、字幕烧录失败 → `subtitle_status=failed` 继续出片是现行 E2 降级设计（§1.3），不在本批改为整任务失败；可加一条对照断言“字幕烧录失败时任务仍完成且 `subtitle_status=failed` 可见”。
-- [ ] 保留并运行现有 dirty 清锁、输出原子覆盖、缓存回退测试，不改弱断言。
-- [ ] 运行 PR1 定向与相关回归，记录 RED→GREEN 证据；完成后写 PR1 changelog（含「验收记录」），走分支 + PR + OCR。
+- [x] 在 `docker/production-worker/tests/` 新增小型真实 FFmpeg 测试：两个可区分颜色的本地图像生成初版，再将镜 1 换成另一颜色，按 `changed_frames=[1]` 重合成。
+- [x] 断言只有镜 1 segment 被重建；旧 output 保留到最终原子替换；最终 output 与初版哈希不同，并在各镜中点抽帧验证颜色属于新输入。
+- [x] 失败注入点统一用拼接阶段（`_ffmpeg_concat` 抛异常，`_ffmpeg_helpers.py:611`）；**不用**交付校验接缝——`_validate_deliverable`（`worker.py:562`）在 pipeline 返回后才调用，此时 `_finalize_output`（`video_gen_ai_visual.py:787`）已原子替换 output，校验失败时旧片已被新产物覆盖，“旧 output 保留”会假红。断言任务 failed、旧 output 失败前后哈希一致且仍可解码、dirty 未清、错误原因可读。损坏素材 → 黑场占位继续、字幕烧录失败 → `subtitle_status=failed` 继续出片是现行 E2 降级设计（§1.3），不在本批改为整任务失败；可加一条对照断言“字幕烧录失败时任务仍完成且 `subtitle_status=failed` 可见”。
+- [x] 保留并运行现有 dirty 清锁、输出原子覆盖、缓存回退测试，不改弱断言。
+- [x] 运行 PR1 定向与相关回归，记录 RED→GREEN 证据；完成后写 PR1 changelog（含「验收记录」），走分支 + PR + OCR。
 
 ## 6. PR2：单行语义断句、真实词对齐与旧任务升级
 
