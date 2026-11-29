@@ -10,7 +10,12 @@ test("failed + 无编辑 → 可点「重试合成」（豁免 dirty_frames 门�
     task_type: "ai_image",
     dirty_frames: [],
   });
-  expect(a).toEqual({ visible: true, disabled: false, label: "重试合成" });
+  expect(a).toEqual({
+    visible: true,
+    disabled: false,
+    label: "重试合成",
+    blockedReason: null,
+  });
 });
 
 test("failed + dirty_frames 缺省(undefined)→ 仍可点", () => {
@@ -25,7 +30,12 @@ test("ready + 无编辑 → 展示但 disabled（旧行为不变）", () => {
     task_type: "ai_image",
     dirty_frames: [],
   });
-  expect(a).toEqual({ visible: true, disabled: true, label: "重新合成" });
+  expect(a).toEqual({
+    visible: true,
+    disabled: true,
+    label: "重新合成",
+    blockedReason: null,
+  });
 });
 
 test("ready + 有编辑 → 可点「重新合成」（旧行为不变）", () => {
@@ -34,7 +44,12 @@ test("ready + 有编辑 → 可点「重新合成」（旧行为不变）", () =
     task_type: "ai_image",
     dirty_frames: [1, 3],
   });
-  expect(a).toEqual({ visible: true, disabled: false, label: "重新合成" });
+  expect(a).toEqual({
+    visible: true,
+    disabled: false,
+    label: "重新合成",
+    blockedReason: null,
+  });
 });
 
 test("vimax/remotion 的 failed → 不展示（recompose 仅支持 segments 管线）", () => {
@@ -55,7 +70,12 @@ test("ai_visual 属 segments 管线：failed → visible（防未来误判为非
     task_type: "ai_visual",
     dirty_frames: [],
   });
-  expect(a).toEqual({ visible: true, disabled: false, label: "重试合成" });
+  expect(a).toEqual({
+    visible: true,
+    disabled: false,
+    label: "重试合成",
+    blockedReason: null,
+  });
 });
 
 test("draft/running/composing/pending → 不展示", () => {

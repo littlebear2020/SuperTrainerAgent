@@ -29,6 +29,8 @@ const h = vi.hoisted(() => ({
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock("@/core/video-gen/hooks", () => ({
   useRegenerateFrame: () => h.regenMut,
+  // PR3：放弃重生 hook——mock 缺它会整体炸
+  useDismissFrameRegen: () => ({ mutate: vi.fn(), isPending: false }),
   useUpdateStoryboardFrame: () => h.updateMut,
   useUploadFrameVisual: () => h.uploadMut,
 }));

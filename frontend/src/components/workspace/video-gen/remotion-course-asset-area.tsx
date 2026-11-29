@@ -54,10 +54,8 @@ export interface RemotionCourseAssetAreaProps {
   aiEnablePrompt?: string;
   /** 「取消 AI 生成」入口（分镜页 true；详情页不提供）。 */
   enableAiCancel?: boolean;
-  /** 重生成功 toast（默认「已重新生成，完成后自动刷新」）。 */
-  regenSuccessToast?: (isVideoSlot: boolean) => string;
-  /** 重生成功回调（详情页 onVisualChanged）。 */
-  onVisualRegenerated?: () => void;
+  /** PR3：202 受理回调（本轮服务端 started_at）。成功文案与预览刷新由详情页在本轮 done 时统一处理。 */
+  onRegenAccepted?: (frameIndex: number, startedAt: string) => void;
   /** 上传成功回调（详情页 onVisualChanged）。 */
   onUploaded?: () => void;
   /** 预览与操作排之间插入的内容（分镜页的 PromptField）。 */
@@ -73,8 +71,7 @@ export function RemotionCourseAssetArea({
   showMaterialPreview = true,
   aiEnablePrompt,
   enableAiCancel = true,
-  regenSuccessToast,
-  onVisualRegenerated,
+  onRegenAccepted,
   onUploaded,
   children,
 }: RemotionCourseAssetAreaProps) {
@@ -82,7 +79,9 @@ export function RemotionCourseAssetArea({
   const uploadVisual = useUploadFrameVisual(taskId);
   // 重生统一走 useRegenerateFrame——直调 API 无失效逻辑，重生完成不自动刷新
   // （ready/failed 态 storyboard 不轮询）；hook 自带 invalidateQueries + 同步错误 toast。
-  const regenMut = useRegenerateFrame(taskId);
+  const regenMut = useRegenerateFrame(taskId, {
+    onAccepted: (i, accepted) => onRegenAccepted?.(i, accepted.started_at),
+  });
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   if (!hasAssetArea(frame.layout)) return null;
@@ -100,18 +99,10 @@ export function RemotionCourseAssetArea({
     ? `/api/video/tasks/${taskId}/frames/${frame.index}/visual`
     : (frame.visual_url ?? null);
 
+  // PR3（2026-11-29）：202 只是受理，不再当成功——成功文案与预览刷新改由本轮 done 驱动
+  // （详情页 regen 释放 effect：toast「画面已更新」+ bump thumbVersion）；202 的「已受理」提示由 hook 统一发。
   const doRegenerate = () => {
-    regenMut.mutate(
-      { frameIndex: frame.index, mode: "visual_only" },
-      {
-        onSuccess: () => {
-          toast.success(
-            regenSuccessToast?.(isVideoSlot) ?? "已重新生成，完成后自动刷新",
-          );
-          onVisualRegenerated?.();
-        },
-      },
-    );
+    regenMut.mutate({ frameIndex: frame.index, mode: "visual_only" });
   };
 
   // AI 开启：详情页模式描述随 visual_source 一并提交；两种模式都按各自描述源门控

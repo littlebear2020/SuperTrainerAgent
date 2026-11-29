@@ -161,6 +161,10 @@ export interface StoryboardFrameData {
   regen_error?: string | null;
   /** 重生状态时间戳（条目 35，ISO UTC）——批量重生监看用它判代（防复用上一轮旧 done）。 */
   regen_state_at?: string;
+  /** 失败阶段（2026-11-29 PR1）：画面 / 配音 / 字幕——前端据此分流「重试画面 / 放弃」与「重配配音」。 */
+  regen_failed_stage?: "visual" | "tts" | "srt" | null;
+  /** 新视觉是否已提交到 storyboard（null/缺省 = 未知；仅 false 时「放弃重生、沿用旧画面」可用）。 */
+  visual_committed?: boolean | null;
 }
 
 /** graphic spec 最小展示形状（只读摘要用；完整 schema 在后端 graphic_spec.py）。 */

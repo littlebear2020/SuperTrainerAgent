@@ -34,6 +34,8 @@ import {
   deleteFrame,
   regenerateFrame,
   regenerateFramePrompt,
+  dismissFrameRegen,
+  type RegenAccepted,
   regenerateAllAudio,
   recomposeTask,
   reRenderTask,
@@ -55,6 +57,7 @@ import {
   uploadBGM,
   uploadFrameVisual,
 } from "./api";
+import { clearFrameRegenState } from "./regenTrack";
 import { MAX_SSE_RETRIES, nextBackoffMs } from "./sse-backoff";
 import type {
   CourseProjectInput,
@@ -429,7 +432,12 @@ export function useUpdateStory(taskId: string) {
 
 export function useRegenerateFrame(
   taskId: string,
-  opts?: { onMutate?: (i: number) => void; onSyncError?: (i: number) => void },
+  opts?: {
+    onMutate?: (i: number) => void;
+    onSyncError?: (i: number) => void;
+    /** 202 受理回调：拿到本轮服务端 started_at（started / already_running 都带），父组件据此判代。 */
+    onAccepted?: (i: number, accepted: RegenAccepted) => void;
+  },
 ) {
   const qc = useQueryClient();
   return useMutation({
@@ -438,9 +446,16 @@ export function useRegenerateFrame(
       mode: "all" | "audio_only" | "visual_only";
     }) => regenerateFrame(taskId, args.frameIndex, args.mode),
     onMutate: (args) => opts?.onMutate?.(args.frameIndex),
-    onSuccess: () => {
+    onSuccess: (accepted, args) => {
       // 202 已受理——终态经 storyboard 轮询（帧上 regen_state）到达；
       // 这里只做轻量失效触发第一次轮询，不标 dirty（后台成功才标）。
+      // 2026-11-29 PR3：202 只是受理，不提示成功；成功/失败只由本轮 done/error 触发。
+      opts?.onAccepted?.(args.frameIndex, accepted);
+      if (accepted.status === "already_running") {
+        toast.info(`第 ${args.frameIndex + 1} 帧正在重新生成，等待完成`);
+      } else {
+        toast.info(REGEN_ACCEPTED_TEXT[args.mode]);
+      }
       void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
     },
     onError: (err, args) => {
@@ -463,9 +478,11 @@ export function useUpdateStoryboardConfig(taskId: string) {
       bgm_volume?: number;
       subtitle_style?: string;
     }) => updateStoryboardConfig(taskId, patch),
-    onSuccess: () => {
+    onSuccess: (data) => {
       void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
       void qc.invalidateQueries({ queryKey: [VIDEO_KEY, taskId] });
+      // 2026-11-29 PR3：样式已保存但 ASS 派生失败——分开描述，不冒纯成功
+      if (data?.ass_warning) toast.warning(data.ass_warning);
     },
     onError: (err) => {
       // 显式 toast——写 mutation 缺 onError 会吞错（记忆 csrf_cookie_only_on_auth_post）
@@ -516,7 +533,10 @@ export function useUpdateSubtitle(taskId: string) {
       void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
       // 2026-07-29：该任务原设「无字幕」，手改字幕已自动恢复字幕显示
       // （修前 subtitle_style="none" 让 worker 永不烧录，改了也白改）
-      if (data?.subtitle_style_restored) {
+      // 2026-11-29 PR3：SRT 已保存与 ASS 待重试分开描述——ass_warning 不冒纯成功
+      if (data?.ass_warning) {
+        toast.warning(data.ass_warning);
+      } else if (data?.subtitle_style_restored) {
         toast.success(
           "字幕已保存，并已自动恢复字幕显示（该任务原设为「无字幕」），点「重新合成」烧入新字幕",
         );
@@ -527,6 +547,34 @@ export function useUpdateSubtitle(taskId: string) {
     onError: (err) => {
       toast.error(
         `字幕保存失败：${err instanceof Error ? err.message : "未知错误"}`,
+      );
+    },
+  });
+}
+
+const REGEN_ACCEPTED_TEXT = {
+  all: "已受理，正在重新生成画面与配音",
+  visual_only: "已受理，正在重新生成画面",
+  audio_only: "已受理，正在重新生成配音",
+} as const;
+
+// 2026-11-29 PR3：放弃本次重生、沿用旧画面（仅画面阶段失败且新视觉未提交的帧）
+export function useDismissFrameRegen(taskId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (frameIndex: number) => dismissFrameRegen(taskId, frameIndex),
+    onSuccess: (_data, frameIndex) => {
+      // 清缓存里该帧的 regen 字段（与后端动作一致），帧条继续显示旧镜，不弹「画面已更新」
+      qc.setQueryData<StoryboardData>([STORYBOARD_KEY, taskId], (old) =>
+        clearFrameRegenState(old, frameIndex),
+      );
+      void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
+      void qc.invalidateQueries({ queryKey: [VIDEO_KEY, taskId] });
+      toast.success(`已放弃第 ${frameIndex + 1} 帧本次重生，沿用旧画面`);
+    },
+    onError: (err) => {
+      toast.error(
+        `放弃重生失败：${err instanceof Error ? err.message : "未知错误"}`,
       );
     },
   });

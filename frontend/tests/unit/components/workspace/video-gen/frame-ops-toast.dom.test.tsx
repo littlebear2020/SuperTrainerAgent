@@ -25,6 +25,8 @@ vi.mock("@/core/video-gen/hooks", () => ({
     variables: undefined,
   }),
   useUpdateStoryboardFrame: () => updateMock,
+  // PR3：放弃重生 hook——mock 缺它会整体炸
+  useDismissFrameRegen: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 
 import { FrameOpsPanel } from "@/components/workspace/video-gen/video-gen-frame-ops-panel";

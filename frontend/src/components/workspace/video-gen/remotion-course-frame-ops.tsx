@@ -37,6 +37,7 @@ export interface RemotionCourseFrameOpsProps {
   regenPending?: boolean;
   onRegenStart?: (frameIndex: number) => void;
   onRegenSyncError?: (frameIndex: number) => void;
+  onRegenAccepted?: (frameIndex: number, startedAt: string) => void;
   onVisualChanged?: () => void;
 }
 
@@ -48,6 +49,7 @@ export function RemotionCourseFrameOps({
   regenPending,
   onRegenStart,
   onRegenSyncError,
+  onRegenAccepted,
   onVisualChanged,
 }: RemotionCourseFrameOpsProps) {
   const updateMut = useUpdateStoryboardFrame(taskId);
@@ -158,10 +160,7 @@ export function RemotionCourseFrameOps({
               showMaterialPreview={false}
               aiEnablePrompt={prompt}
               enableAiCancel={false}
-              regenSuccessToast={(isVideo) =>
-                isVideo ? "已重新生成视频" : "已重新生成配图"
-              }
-              onVisualRegenerated={onVisualChanged}
+              onRegenAccepted={onRegenAccepted}
               onUploaded={() => {
                 updateMut.reset();
                 onVisualChanged?.();

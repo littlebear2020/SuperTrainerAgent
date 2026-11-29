@@ -7,10 +7,12 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { getFrameVisualUrl } from "@/core/video-gen/api";
 import {
+  useDismissFrameRegen,
   useRegenerateFrame,
   useUpdateStoryboardFrame,
   useUploadFrameVisual,
 } from "@/core/video-gen/hooks";
+import { canDismissRegen } from "@/core/video-gen/regenTrack";
 import type {
   RefInjectionRecord,
   StoryboardFrameData,
@@ -37,6 +39,8 @@ export interface FrameOpsPanelProps {
   onRegenStart?: (frameIndex: number) => void;
   /** H4: 同步校验错误回调（立即释放 pending）。 */
   onRegenSyncError?: (frameIndex: number) => void;
+  /** PR3：202 受理回调（本轮服务端 started_at，父组件据此判代）。 */
+  onRegenAccepted?: (frameIndex: number, startedAt: string) => void;
   /**
    * T13（2026-09-10 独立管线计划，决策 14）：任务类型——remotion_course 换专属形态
    * （版式切换 + 静帧预览 + 素材区，替换「重生画面」三件套）。缺省走 AI 管线形态
@@ -94,12 +98,18 @@ export function FrameOpsPanel({
   regenPending,
   onRegenStart,
   onRegenSyncError,
+  onRegenAccepted,
   videoType,
 }: FrameOpsPanelProps) {
   const regenMut = useRegenerateFrame(taskId, {
     onMutate: (i) => onRegenStart?.(i),
     onSyncError: (i) => onRegenSyncError?.(i),
+    onAccepted: (i, accepted) => onRegenAccepted?.(i, accepted.started_at),
   });
+  const dismissMut = useDismissFrameRegen(taskId);
+  // PR3：放弃重生二次确认（文案明确“沿用重生前的画面”）
+  const [confirmDismiss, setConfirmDismiss] = useState(false);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const uploadMut = useUploadFrameVisual(taskId);
   const updateMut = useUpdateStoryboardFrame(taskId);
   const uploadRef = useRef<HTMLInputElement | null>(null);
@@ -118,6 +128,7 @@ export function FrameOpsPanel({
   const src = frame.local_visual_path
     ? getFrameVisualUrl(taskId, frame.index, thumbVersion)
     : frame.visual_url;
+  const mediaFailed = src !== null && failedSrc === src; // 新 src（版本号变化）自动复位：裂图不是终态
   // F6（2026-09-28 edits 修复批）：单拆 narration 维度——旁白未保存时「重生配音」
   // 会拿旧旁白配音，用户误以为修改已生效。
   const narrationDirty = narration !== (frame.narration ?? "");
@@ -147,6 +158,7 @@ export function FrameOpsPanel({
         regenPending={regenPending}
         onRegenStart={onRegenStart}
         onRegenSyncError={onRegenSyncError}
+        onRegenAccepted={onRegenAccepted}
         onVisualChanged={onVisualChanged}
       />
     );
@@ -184,7 +196,14 @@ export function FrameOpsPanel({
 
       <div className="flex gap-4">
         <div className="w-48 shrink-0">
-          {src ? (
+          {src && mediaFailed ? (
+            <div
+              className="bg-muted text-muted-foreground flex h-24 items-center justify-center rounded-md border border-dashed text-xs"
+              data-testid="frame-media-failed"
+            >
+              画面加载失败（文件缺失或已过期），可重新生成
+            </div>
+          ) : src ? (
             frame.visual_type === "video" ? (
               <video
                 src={src}
@@ -192,12 +211,14 @@ export function FrameOpsPanel({
                 muted
                 playsInline
                 controls
+                onError={() => setFailedSrc(src)}
               />
             ) : (
               <img
                 loading="lazy"
                 src={src}
                 alt={`帧 ${frame.index + 1}`}
+                onError={() => setFailedSrc(src)}
                 className="w-full rounded-md border"
               />
             )
@@ -299,6 +320,65 @@ export function FrameOpsPanel({
               </Button>
             </span>
           </div>
+          {/* PR3：失败按阶段分流——画面阶段可重试/放弃（仅新视觉未提交），配音阶段重配配音 */}
+          {frame.regen_state === "error" && (
+            <div
+              className="mt-2 space-y-2 rounded-md border border-red-200 bg-red-50 p-2 text-xs dark:border-red-900 dark:bg-red-950"
+              data-testid="frame-regen-error"
+            >
+              <p className="text-red-700 dark:text-red-300">
+                {frame.regen_error ?? "重新生成失败"}
+              </p>
+              <p className="text-muted-foreground">
+                {frame.regen_failed_stage === "visual"
+                  ? frame.visual_committed === false
+                    ? "可重试画面；或放弃本次重生、沿用旧画面后再合成"
+                    : "新画面已保存，请重试画面"
+                  : frame.regen_failed_stage === "tts" ||
+                      frame.regen_failed_stage === "srt"
+                    ? "画面未受影响，请点「重生配音」重新配音"
+                    : "请重新生成"}
+              </p>
+              {canDismissRegen(frame) &&
+                (confirmDismiss ? (
+                  <div className="flex items-center gap-2">
+                    <span>确认沿用重生前的画面？（本次未生成新画面）</span>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-6 text-xs"
+                      disabled={dismissMut.isPending}
+                      data-testid="frame-regen-dismiss-confirm"
+                      onClick={() =>
+                        dismissMut.mutate(frame.index, {
+                          onSuccess: () => setConfirmDismiss(false),
+                        })
+                      }
+                    >
+                      {dismissMut.isPending ? "处理中…" : "确认放弃"}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 text-xs"
+                      onClick={() => setConfirmDismiss(false)}
+                    >
+                      取消
+                    </Button>
+                  </div>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-6 text-xs"
+                    data-testid="frame-regen-dismiss"
+                    onClick={() => setConfirmDismiss(true)}
+                  >
+                    放弃重生、沿用旧画面
+                  </Button>
+                ))}
+            </div>
+          )}
           {blockRegenVisual && (
             <p
               data-testid="frame-regen-visual-hint"

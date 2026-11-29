@@ -260,6 +260,7 @@ function ThumbClip({
               className="h-full w-full object-cover"
               muted
               playsInline
+              onError={() => setImgFailed(true)}
             />
           ) : (
             <img

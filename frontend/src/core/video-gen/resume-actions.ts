@@ -12,6 +12,8 @@
  */
 
 export interface RecomposeAction {
+  /** 被帧重生（在途 / 失败未解决）挡住时的具体下一步；无阻断为 null（2026-11-29 PR3）。 */
+  blockedReason: string | null;
   /** 是否展示按钮 */
   visible: boolean;
   /** 是否禁用 */
@@ -26,14 +28,29 @@ export function recomposeActionFor(
     task_type: string;
     dirty_frames?: number[] | null;
   },
-  opts?: { subtitleLocked?: boolean },
+  opts?: { subtitleLocked?: boolean; blockedReason?: string | null },
 ): RecomposeAction {
   const segments = task.task_type !== "vimax" && task.task_type !== "remotion";
   if (!segments || (task.status !== "failed" && task.status !== "ready")) {
-    return { visible: false, disabled: true, label: "" };
+    return { visible: false, disabled: true, label: "", blockedReason: null };
+  }
+  // 2026-11-29 PR3：帧重生在途 / 失败未解决时后端会 409，这里提前禁用并给出具体下一步
+  // （文案来自 storyboard 帧状态，与后端入口规则同口径），不为提升点击率绕开服务端保护。
+  if (opts?.blockedReason) {
+    return {
+      visible: true,
+      disabled: true,
+      label: task.status === "failed" ? "重试合成" : "重新合成",
+      blockedReason: opts.blockedReason,
+    };
   }
   if (task.status === "failed") {
-    return { visible: true, disabled: false, label: "重试合成" };
+    return {
+      visible: true,
+      disabled: false,
+      label: "重试合成",
+      blockedReason: null,
+    };
   }
   const dirty = (task.dirty_frames ?? []).length;
   // 2026-07-28：字幕手改置 subtitle_locked 不产 dirty_frames——
@@ -42,5 +59,6 @@ export function recomposeActionFor(
     visible: true,
     disabled: dirty === 0 && !opts?.subtitleLocked,
     label: "重新合成",
+    blockedReason: null,
   };
 }

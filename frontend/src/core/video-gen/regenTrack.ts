@@ -16,18 +16,89 @@ export function clearFrameRegenState(
   return {
     ...old,
     frames: old.frames.map((f) =>
-      f.index === index && (f.regen_state || f.regen_error)
-        ? { ...f, regen_state: undefined, regen_error: undefined }
+      f.index === index &&
+      (f.regen_state || f.regen_error || f.regen_failed_stage)
+        ? {
+            ...f,
+            regen_state: undefined,
+            regen_error: undefined,
+            // 2026-11-29 PR3：与后端「放弃重生」清理的键集一致（阶段 / 时间戳 / 提交标志）
+            regen_failed_stage: undefined,
+            regen_state_at: undefined,
+            visual_committed: undefined,
+          }
         : f,
     ),
   };
 }
 
-/** 释放判定：后端写入终态（done/error）即结案；running/缺失 → 继续等。 */
+/**
+ * 释放判定：后端写入终态（done/error）即结案；running/缺失 → 继续等。
+ *
+ * 2026-11-29（PR3）：传入本轮 `startedAt`（202 响应里的服务端时间戳）时按代际判——
+ * 只有 `regen_state_at ≥ started_at` 的终态才属于本轮；迟到的上一轮 done/error 忽略。
+ * 帧缺 `regen_state_at`（旧后端）维持旧语义。
+ */
 export function isRegenResolved(
-  frame: { regen_state?: string | null } | undefined,
+  frame:
+    | { regen_state?: string | null; regen_state_at?: string | null }
+    | undefined,
+  startedAt?: string | null,
 ): boolean {
-  return frame?.regen_state === "done" || frame?.regen_state === "error";
+  if (frame?.regen_state !== "done" && frame?.regen_state !== "error") {
+    return false;
+  }
+  if (!startedAt || !frame.regen_state_at) return true;
+  const terminal = Date.parse(frame.regen_state_at);
+  const started = Date.parse(startedAt);
+  if (Number.isNaN(terminal) || Number.isNaN(started)) return true;
+  return terminal >= started;
+}
+
+/** 分镜里是否有帧仍在重生 running（他标签页 / 刷新页面场景：本地 pending 为空也要轮询）。 */
+export function hasRunningRegen(
+  storyboard: { frames?: Array<{ regen_state?: string | null }> } | undefined,
+): boolean {
+  return Boolean(storyboard?.frames?.some((f) => f.regen_state === "running"));
+}
+
+/** 可放弃重生、沿用旧画面：仅画面阶段失败且新视觉从未提交（visual_committed === false）。 */
+export function canDismissRegen(frame: {
+  regen_state?: string | null;
+  regen_failed_stage?: string | null;
+  visual_committed?: boolean | null;
+}): boolean {
+  return (
+    frame.regen_state === "error" &&
+    frame.regen_failed_stage === "visual" &&
+    frame.visual_committed === false
+  );
+}
+
+/** 重合成被帧重生挡住时的具体下一步（按阶段分流；无阻断返回 null）。 */
+export function regenBlockReasonFor(frame: {
+  index: number;
+  regen_state?: string | null;
+  regen_failed_stage?: string | null;
+  visual_committed?: boolean | null;
+}): string | null {
+  const n = frame.index + 1;
+  if (frame.regen_state === "running") {
+    return `第 ${n} 镜正在重新生成，完成后再合成`;
+  }
+  if (frame.regen_state !== "error") return null;
+  if (frame.regen_failed_stage === "visual") {
+    return frame.visual_committed === false
+      ? `第 ${n} 镜画面重生失败未解决：重试画面，或放弃重生、沿用旧画面后再合成`
+      : `第 ${n} 镜画面重生失败未解决：请重试画面`;
+  }
+  if (
+    frame.regen_failed_stage === "tts" ||
+    frame.regen_failed_stage === "srt"
+  ) {
+    return `第 ${n} 镜配音失败未解决：请重配配音`;
+  }
+  return `第 ${n} 镜重新生成失败未解决：请重试`;
 }
 
 export function isRegenTimedOut(startedAt: number, now: number): boolean {

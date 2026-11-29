@@ -220,13 +220,26 @@ export async function updateStory(
   return res.json();
 }
 
+/**
+ * 单镜重生 202 响应（2026-11-29 PR3：与路由实际返回对齐，不再虚构同步返回 storyboard）。
+ * `started_at` = 服务端写 running 时的 `regen_state_at`，前端据此判代（只接受不早于它的终态）；
+ * `already_running` 也带该帧当前的 `started_at`（他标签页在跑 / 刷新页面场景）。
+ */
+export type RegenAccepted =
+  | {
+      status: "started";
+      mode: "all" | "audio_only" | "visual_only";
+      started_at: string;
+    }
+  | { status: "already_running"; started_at: string };
+
 /** Regenerate visual for a single frame in a completed task.
  * mode（2026-07-27 音视频分离）：all（默认，画面+音频）/ audio_only（只重配音）/ visual_only（只重画面）。 */
 export async function regenerateFrame(
   taskId: string,
   frameIndex: number,
   mode: "all" | "audio_only" | "visual_only" = "all",
-): Promise<{ frame_index: number; storyboard: StoryboardData }> {
+): Promise<RegenAccepted> {
   const res = await fetch(
     `${BASE}/tasks/${encodeURIComponent(taskId)}/frames/${frameIndex}/regenerate`,
     {
@@ -245,7 +258,29 @@ export async function regenerateFrame(
   return res.json();
 }
 
-/** Update user-tunable storyboard config fields（2026-07-27：voice/speed/bgm_volume/subtitle_style）。
+/**
+ * 放弃本次重生、沿用旧画面（2026-11-29 PR3）：仅画面阶段失败且新视觉从未提交的帧可用；
+ * 后端 409 时 err.message 即服务端文案，前端直接展示。
+ */
+export async function dismissFrameRegen(
+  taskId: string,
+  frameIndex: number,
+): Promise<{ status: "dismissed"; frame_index: number }> {
+  const res = await fetch(
+    `${BASE}/tasks/${encodeURIComponent(taskId)}/frames/${frameIndex}/regenerate/dismiss`,
+    { method: "POST", headers: { "Content-Type": "application/json" } },
+  );
+  if (!res.ok) {
+    const detail = await readFastApiErrorDetail(
+      res,
+      "Failed to dismiss frame regeneration",
+    );
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+/** Update user-tunable storyboard fields（2026-07-27：voice/speed/bgm_volume/subtitle_style）。
  * 生效路径：voice_id/tts_speed → 逐帧「重生配音」或整片 re-render；bgm_volume/subtitle_style → 「重新合成」即生效。 */
 export async function updateStoryboardConfig(
   taskId: string,
@@ -259,6 +294,8 @@ export async function updateStoryboardConfig(
 ): Promise<{
   updated: Record<string, unknown>;
   config: Record<string, unknown>;
+  /** SRT 已保存但 ASS 派生失败时的用户可见提示（同值重试可重试派生）。 */
+  ass_warning?: string;
 }> {
   const res = await fetch(
     `${BASE}/tasks/${encodeURIComponent(taskId)}/storyboard/config`,
@@ -310,6 +347,8 @@ export async function updateSubtitle(
   cues: SubtitleCueData[];
   /** 该任务原设「无字幕」时，手改字幕会自动恢复为此样式（2026-07-29 死锁修复）。 */
   subtitle_style_restored?: string | null;
+  /** 字幕本体已保存，但 ASS 派生失败（重新保存一次即可重试）——不得提示纯成功。 */
+  ass_warning?: string;
 }> {
   const res = await fetch(
     `${BASE}/tasks/${encodeURIComponent(taskId)}/subtitle`,
