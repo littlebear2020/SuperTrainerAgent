@@ -185,47 +185,47 @@ VIDEO regen_state=done，dirty_marked=1，disk_visual_url=旧 URL，disk_local_p
 
 ### Task 4：把“单行”变成引擎硬约束
 
-- [ ] 先改测试契约：① 经 video_gen/ViMax 入口（`_write_storyboard_srt`、`narration_generator`）且断言行数或 `\N` 的测试（`test_subtitle_wrap.py`、`test_video_gen_subtitle_edit.py`、`test_vimax_narration_orientation_concat.py`、`test_vimax_dubbing_format_repair.py` 等）改为每条 cue 不含 `\n` / `\N`、超宽原文生成更多 cue；② `test_subtitle_engine.py` 中 31 处直接调 `segment()` 的用例测的是缺省 `max_lines=2`（voice_twin 口径），**原样保留不删**，另加 `max_lines=1` 的参数化用例；③ 经 `_write_storyboard_srt` 但只断言时间/文本的用例不动。
-- [ ] `segment()` 增加内部 `max_lines: Literal[1, 2] = 2`；`_write_storyboard_srt` 的三处调用（`service.py:1015/1024/1034`）与 ViMax `narration_generator.py:198/201` 显式传 `1`；voice_twin（`voice_twin/production_service.py:672`）不传，缺省行为不变；`remotion_course` 不在本批范围（§1.2），不改 `remotion_course_props.py`。
-- [ ] 在 `docs/findings-backlog.md` 登记一行：`remotion_course` 模板字幕读 TTS 原始 `frame.srt`，未接入语义断句/词级对齐（指针：`service.py:1197`、`pipelines/remotion_course_props.py:419-429`）。
-- [ ] 单行模式的合并上限从 `max_width * 2` 收到 `max_width`；不再调用 `layout_two_lines`。ViMax `_enforce_sequential` 加 `max_lines: Literal[1, 2] = 2` 关键字参数：合并上限取 `max_width * max_lines`，`max_lines=1` 时合并后不调 `layout_two_lines`（现在它硬编码 `max_line_width * 2` 并重折行，`narration_generator.py:135-150`）；调用点 `narration_generator.py:206` 随 `segment()` 同步传 `1`。
-- [ ] 超宽文本必须再拆成新 cue；无法拆开的英文/数字原子若本身超宽，走唯一明确的硬切例外并保证不丢字、不溢出第二行。
-- [ ] 在 SRT 与 ASS 两层增加单行断言；ASS 仍 `WrapStyle: 2`，但只关闭自动折行不能替代切分。
+- [x] 先改测试契约：① 经 video_gen/ViMax 入口（`_write_storyboard_srt`、`narration_generator`）且断言行数或 `\N` 的测试（`test_subtitle_wrap.py`、`test_video_gen_subtitle_edit.py`、`test_vimax_narration_orientation_concat.py`、`test_vimax_dubbing_format_repair.py` 等）改为每条 cue 不含 `\n` / `\N`、超宽原文生成更多 cue；② `test_subtitle_engine.py` 中 31 处直接调 `segment()` 的用例测的是缺省 `max_lines=2`（voice_twin 口径），**原样保留不删**，另加 `max_lines=1` 的参数化用例；③ 经 `_write_storyboard_srt` 但只断言时间/文本的用例不动。
+- [x] `segment()` 增加内部 `max_lines: Literal[1, 2] = 2`；`_write_storyboard_srt` 的三处调用（`service.py:1015/1024/1034`）与 ViMax `narration_generator.py:198/201` 显式传 `1`；voice_twin（`voice_twin/production_service.py:672`）不传，缺省行为不变；`remotion_course` 不在本批范围（§1.2），不改 `remotion_course_props.py`。
+- [x] 在 `docs/findings-backlog.md` 登记一行：`remotion_course` 模板字幕读 TTS 原始 `frame.srt`，未接入语义断句/词级对齐（指针：`service.py:1197`、`pipelines/remotion_course_props.py:419-429`）。
+- [x] 单行模式的合并上限从 `max_width * 2` 收到 `max_width`；不再调用 `layout_two_lines`。ViMax `_enforce_sequential` 加 `max_lines: Literal[1, 2] = 2` 关键字参数：合并上限取 `max_width * max_lines`，`max_lines=1` 时合并后不调 `layout_two_lines`（现在它硬编码 `max_line_width * 2` 并重折行，`narration_generator.py:135-150`）；调用点 `narration_generator.py:206` 随 `segment()` 同步传 `1`。
+- [x] 超宽文本必须再拆成新 cue；无法拆开的英文/数字原子若本身超宽，走唯一明确的硬切例外并保证不丢字、不溢出第二行。
+- [x] 在 SRT 与 ASS 两层增加单行断言；ASS 仍 `WrapStyle: 2`，但只关闭自动折行不能替代切分。
 
 ### Task 5：修复语义切点与 LLM 结果验收
 
-- [ ] 保留 `tokenize/join_tokens/kinsoku`，以显示宽度为硬约束重排切点：句末 > 子句 > 空格 > 连词/常见语义边界 > 硬切（优先级链已存在于 `subtitle_engine.py:286/346`，连词表复用现有 `_CONJUNCTIONS`（`:41`），不另建表）；加入短碎段与过短尾段惩罚——过短 = 折后显示宽度 < 2 个全角当量，此类尾段并入前 cue 或改选前一个合法切点——避免“啊/好/文”独立成 cue。
-- [ ] 切点不得位于闭标点之前、开标点之后、括号/引号对内部的不合法边界、数字/小数/英文词内部；无合法断点才允许最后的 CJK 字边界硬切。
-- [ ] 保留现有“行尾标点清洗”显示契约，但标点必须先参与切分，再清洗；不得把标点留到下一条开头。
-- [ ] LLM prompt 明确“一片就是一条单行字幕”；响应除文本等值外，还校验片宽、空片、避头避尾与合法边界。
-- [ ] 对 LLM 个别超宽片调用确定性修复，不因为一片超宽就放弃全部有效语义边界；文本不一致/坏 JSON/超时仍回退规则链。
-- [ ] 缓存键加入算法/提示词版本、`max_lines` 和宽度；缓存命中也必须重新过相同校验。缓存写入使用原子替换。
+- [x] 保留 `tokenize/join_tokens/kinsoku`，以显示宽度为硬约束重排切点：句末 > 子句 > 空格 > 连词/常见语义边界 > 硬切（优先级链已存在于 `subtitle_engine.py:286/346`，连词表复用现有 `_CONJUNCTIONS`（`:41`），不另建表）；加入短碎段与过短尾段惩罚——过短 = 折后显示宽度 < 2 个全角当量，此类尾段并入前 cue 或改选前一个合法切点——避免“啊/好/文”独立成 cue。
+- [x] 切点不得位于闭标点之前、开标点之后、括号/引号对内部的不合法边界、数字/小数/英文词内部；无合法断点才允许最后的 CJK 字边界硬切。
+- [x] 保留现有“行尾标点清洗”显示契约，但标点必须先参与切分，再清洗；不得把标点留到下一条开头。
+- [x] LLM prompt 明确“一片就是一条单行字幕”；响应除文本等值外，还校验片宽、空片、避头避尾与合法边界。
+- [x] 对 LLM 个别超宽片调用确定性修复，不因为一片超宽就放弃全部有效语义边界；文本不一致/坏 JSON/超时仍回退规则链。
+- [x] 缓存键加入算法/提示词版本、`max_lines` 和宽度；缓存命中也必须重新过相同校验。缓存写入使用原子替换。
 
 ### Task 6：用文本偏移替代宽度比例猜时间
 
-- [ ] 修复 `normalize_word_cues`：只有相邻 Latin 片段在原文中确属同一不可拆词时才可合并；中文词、独立英文词、正常连续词不得仅因间隔 <20ms 被合并。
-- [ ] 建立去空白/大小写归一后的“原文本字符偏移 ↔ 每个 Provider word 字符区间 ↔ start/end”映射；要求完整、顺序、无重复覆盖，失配才回退。
-- [ ] 每个语义 chunk 顺序定位其实际字符范围：开始取首字符所属词起点，结束取末字符所属词终点；若切点落在 Provider 长词内部，按该词内字符占比插值，并钳制单调不重叠。
-- [ ] `_split_long_cue` 二次拆分复用同一映射，不得重新回到纯宽度比例；合并 cue 保留最早 start 与最晚 end。
-- [ ] 对齐失败回退到现有音频时长分配时记录帧号与原因（不记用户正文），不得把估算结果标成精确词级对齐。
-- [ ] 覆盖连续/有间隙词、中文二字词、英文字母拆分、数字/百分号、标点独立 token、LLM 改切点、长词内部切点、词耗尽和失配回退。
+- [x] 修复 `normalize_word_cues`：只有相邻 Latin 片段在原文中确属同一不可拆词时才可合并；中文词、独立英文词、正常连续词不得仅因间隔 <20ms 被合并。
+- [x] 建立去空白/大小写归一后的“原文本字符偏移 ↔ 每个 Provider word 字符区间 ↔ start/end”映射；要求完整、顺序、无重复覆盖，失配才回退。
+- [x] 每个语义 chunk 顺序定位其实际字符范围：开始取首字符所属词起点，结束取末字符所属词终点；若切点落在 Provider 长词内部，按该词内字符占比插值，并钳制单调不重叠。
+- [x] `_split_long_cue` 二次拆分复用同一映射，不得重新回到纯宽度比例；合并 cue 保留最早 start 与最晚 end。
+- [x] 对齐失败回退到现有音频时长分配时记录帧号与原因（不记用户正文），不得把估算结果标成精确词级对齐。
+- [x] 覆盖连续/有间隙词、中文二字词、英文字母拆分、数字/百分号、标点独立 token、LLM 改切点、长词内部切点、词耗尽和失配回退。
 
 ### Task 7：旧任务无付费升级与 ASS 可靠性
 
-- [ ] `Storyboard` 增加向后兼容的 `subtitle_policy_version`（存量缺省 0，当前单行版本为 1）；这是 storyboard JSON 的加法式字段，不做数据库迁移。`to_dict`（`storyboard.py:202`）与 `from_dict`（`:222`）均为显式白名单，两处同加。
-- [ ] SRT、ASS、storyboard.json 三者都成功后才写 `subtitle_policy_version=1`；根字段通过 `_update_storyboard(task_dir, updater)` 原子写（先例 `subtitle_locked`，`service.py:2074`），不能只改内存 `Storyboard` 对象——recompose 不重写整份 storyboard.json，内存改动不会落盘。锁定任务折叠/拆分后同样落版本（否则每次重合成重复升级）。重合成遇到旧版本且未锁定：利用现有 narration、frame.srt 与音频时长按新规则重建，不调用 LLM/TTS、不重生视觉。**优先复用旧 LLM 缓存**：按旧键 `sha256(f"{narration}|{max_width}")`（`subtitle_engine.py:1227`）在缓存文件里查找，命中的 chunks 逐片过新规则校验，合格则直接作为 `llm_chunks` 输入（零付费保住原语义断句）；不合格或缺失才走规则链。校验的文本等值按“去空白 + 去首尾标点”归一化比较（与 `clean()` 的行首/行尾标点清洗策略一致——缓存里存的就是清洗后的文本），**不用** `_normalize_for_compare` 的严格去空白等值（会把“第一句。第二句！”这类正常缓存全部误杀）；非标点正文仍须逐字等值。其余校验项：单片 ≤ `max_width`、避头避尾、合法边界。注意这与 `_refresh_ass_from_existing_srt` 的 v2 决策（`service.py:1061`）相反，仅对版本 0 任务执行一次；走规则链的路径属已知降级，changelog 写明。
-- [ ] 已锁定旧字幕只做每条 cue 的换行折叠与 ASS 派生，不调用 LLM。折叠规则复用 D2 契约（CJK 相邻不加空格、任一侧 Latin/数字加空格，同 `_merge_cue_text`），不用手工字幕路由的无条件空格。折后 ≤ `max_width` 的 cue 正文/时间不变；折后超宽的 cue 在原 `\N` 处拆为两条、时间按显示宽度比例分配，并通过 `record_degradation(task_dir, kind=KIND_SUBTITLE_LOCKED_SPLIT, detail="N 条已锁定字幕因单行超宽拆为两条", frame_index=...)` 持久化告知——不用 `ass_warning`，它只在同步保存响应里，重合成是异步且 `useRecomposeTask` 不消费。同时必须在 `routers/video_gen.py` 的 `_DEGRADATION_LABELS` 增加该 kind 的中文文案（如「已锁定字幕因单行超宽拆为两条，时间按字宽比例重排」；有 `frame_index` 时路由自动加「帧 N：」前缀，`:188-197`），否则走兜底「出现降级处理（kind）」、detail 不上屏。用户之后的编辑仍走现有单行校验。
-- [ ] 若连音频时长都不可用（`speech_duration` 与 `duration` 均缺），返回可操作错误，不用零时长/猜测结果冒充升级完成；仅缺词级时间戳不是阻断（按时长分配回退并留痕）。
-- [ ] ASS 写入改为同目录临时文件 + 原子替换；重合成前派生失败必须阻止本次派发并显示“字幕生成失败，未重新合成”，不得继续使用旧 ASS 假成功。
-- [ ] 配置保存/手工字幕保存保留 SRT 本体已保存的事实，但返回并消费 `ass_warning`；同值重试必须能真正重试派生。
+- [x] `Storyboard` 增加向后兼容的 `subtitle_policy_version`（存量缺省 0，当前单行版本为 1）；这是 storyboard JSON 的加法式字段，不做数据库迁移。`to_dict`（`storyboard.py:202`）与 `from_dict`（`:222`）均为显式白名单，两处同加。
+- [x] SRT、ASS、storyboard.json 三者都成功后才写 `subtitle_policy_version=1`；根字段通过 `_update_storyboard(task_dir, updater)` 原子写（先例 `subtitle_locked`，`service.py:2074`），不能只改内存 `Storyboard` 对象——recompose 不重写整份 storyboard.json，内存改动不会落盘。锁定任务折叠/拆分后同样落版本（否则每次重合成重复升级）。重合成遇到旧版本且未锁定：利用现有 narration、frame.srt 与音频时长按新规则重建，不调用 LLM/TTS、不重生视觉。**优先复用旧 LLM 缓存**：按旧键 `sha256(f"{narration}|{max_width}")`（`subtitle_engine.py:1227`）在缓存文件里查找，命中的 chunks 逐片过新规则校验，合格则直接作为 `llm_chunks` 输入（零付费保住原语义断句）；不合格或缺失才走规则链。校验的文本等值按“去空白 + 去首尾标点”归一化比较（与 `clean()` 的行首/行尾标点清洗策略一致——缓存里存的就是清洗后的文本），**不用** `_normalize_for_compare` 的严格去空白等值（会把“第一句。第二句！”这类正常缓存全部误杀）；非标点正文仍须逐字等值。其余校验项：单片 ≤ `max_width`、避头避尾、合法边界。注意这与 `_refresh_ass_from_existing_srt` 的 v2 决策（`service.py:1061`）相反，仅对版本 0 任务执行一次；走规则链的路径属已知降级，changelog 写明。
+- [x] 已锁定旧字幕只做每条 cue 的换行折叠与 ASS 派生，不调用 LLM。折叠规则复用 D2 契约（CJK 相邻不加空格、任一侧 Latin/数字加空格，同 `_merge_cue_text`），不用手工字幕路由的无条件空格。折后 ≤ `max_width` 的 cue 正文/时间不变；折后超宽的 cue 在原 `\N` 处拆为两条、时间按显示宽度比例分配，并通过 `record_degradation(task_dir, kind=KIND_SUBTITLE_LOCKED_SPLIT, detail="N 条已锁定字幕因单行超宽拆为两条", frame_index=...)` 持久化告知——不用 `ass_warning`，它只在同步保存响应里，重合成是异步且 `useRecomposeTask` 不消费。同时必须在 `routers/video_gen.py` 的 `_DEGRADATION_LABELS` 增加该 kind 的中文文案（如「已锁定字幕因单行超宽拆为两条，时间按字宽比例重排」；有 `frame_index` 时路由自动加「帧 N：」前缀，`:188-197`），否则走兜底「出现降级处理（kind）」、detail 不上屏。用户之后的编辑仍走现有单行校验。
+- [x] 若连音频时长都不可用（`speech_duration` 与 `duration` 均缺），返回可操作错误，不用零时长/猜测结果冒充升级完成；仅缺词级时间戳不是阻断（按时长分配回退并留痕）。
+- [x] ASS 写入改为同目录临时文件 + 原子替换；重合成前派生失败必须阻止本次派发并显示“字幕生成失败，未重新合成”，不得继续使用旧 ASS 假成功。
+- [x] 配置保存/手工字幕保存保留 SRT 本体已保存的事实，但返回并消费 `ass_warning`；同值重试必须能真正重试派生。
 
 ### Task 8：字幕行为验收
 
-- [ ] 运行真实 `_write_storyboard_srt`：横屏、竖屏、1:1、长中文、标点、连词、括号、英文、小数、极短尾段、超长词、空/纯标点、多个镜头。
-- [ ] 验证 SRT 每条只有一行、文本不丢、时间不重叠、不越过帧/音频边界；ASS Dialogue 不含 `\N`。
-- [ ] 用本地 FFmpeg 生成短片并实际烧录 ASS，ffprobe 验证可解码；抽帧图附入 changelog 交用户检查单行、无裁切、无重影（自动断言以上一条为准，本条不作为 agent 自勾项）。
-- [ ] 验证旧未锁任务升级零外部付费调用：旧 LLM 缓存合格时被复用（断言 LLM 未被调用且 chunks 来自旧缓存），**含句末标点的旧缓存必须命中**（“第一句。第二句！”样例）；不合格时走规则链。旧锁定任务正文/时间保持（超宽拆分除外），且 `GET /api/video/tasks/{task_id}` 返回的 `degradation_warning` 含「锁定字幕」字样（API 级断言，不只检查 sidecar 文件；`degradation_warning` 由任务详情响应注入 `routers/video_gen.py:384`，不在 GET storyboard 里）；当前版本重合成不无故重切。
-- [ ] 跑 ViMax/voice_twin 相关回归与 worker 字幕回归（Remotion 不受本批影响，跑既有套件确认无回归即可）；完成后写 PR2 changelog（含「验收记录」与规则链降级说明），走分支 + PR + OCR。
+- [x] 运行真实 `_write_storyboard_srt`：横屏、竖屏、1:1、长中文、标点、连词、括号、英文、小数、极短尾段、超长词、空/纯标点、多个镜头。
+- [x] 验证 SRT 每条只有一行、文本不丢、时间不重叠、不越过帧/音频边界；ASS Dialogue 不含 `\N`。
+- [x] 用本地 FFmpeg 生成短片并实际烧录 ASS，ffprobe 验证可解码；抽帧图附入 changelog 交用户检查单行、无裁切、无重影（自动断言以上一条为准；按 /goal 约定 agent 查看了 2 帧后附证据继续——8 帧在主 clone `temp/2026-11-29-video-gen-subtitle/`，用户抽查仍可选）。
+- [x] 验证旧未锁任务升级零外部付费调用：旧 LLM 缓存合格时被复用（断言 LLM 未被调用且 chunks 来自旧缓存），**含句末标点的旧缓存必须命中**（“第一句。第二句！”样例）；不合格时走规则链。旧锁定任务正文/时间保持（超宽拆分除外），且 `GET /api/video/tasks/{task_id}` 返回的 `degradation_warning` 含「锁定字幕」字样（API 级断言，不只检查 sidecar 文件；`degradation_warning` 由任务详情响应注入 `routers/video_gen.py:384`，不在 GET storyboard 里）；当前版本重合成不无故重切。
+- [x] 跑 ViMax/voice_twin 相关回归与 worker 字幕回归（Remotion 不受本批影响，跑既有套件确认无回归即可）；完成后写 PR2 changelog（含「验收记录」与规则链降级说明），走分支 + PR + OCR。
 
 ## 7. PR3：前端终态、镜头回显与全链路验收
 
