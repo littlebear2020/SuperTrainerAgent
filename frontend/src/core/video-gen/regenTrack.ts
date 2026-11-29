@@ -65,7 +65,8 @@ export function isRegenResolved(
  * 定义的 3 位毫秒——先归一到毫秒再 `Date.parse`，不依赖引擎的宽容解析（解析失败会静默退化成
  * 「任一终态即释放」，正是 PR3 要修的迟到终态误判）。无法解析返回 NaN。
  */
-export function parseServerIso(value: string): number {
+export function parseServerIso(value: string | null | undefined): number {
+  if (typeof value !== "string" || !value) return Number.NaN;
   return Date.parse(value.replace(/(\.\d{3})\d+/, "$1"));
 }
 
