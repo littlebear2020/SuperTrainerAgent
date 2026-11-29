@@ -137,7 +137,7 @@
   },
   "src/components/workspace/video-gen/video-gen-detail.tsx": {
     "react-hooks/set-state-in-effect": {
-      "count": 2
+      "count": 1
     }
   },
   "src/components/workspace/video-gen/video-gen-frame-strip.tsx": {
