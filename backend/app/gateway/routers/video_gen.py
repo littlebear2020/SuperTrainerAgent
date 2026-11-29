@@ -2904,7 +2904,28 @@ async def regenerate_frame(
     if existing is not None and not existing.done():
         raise HTTPException(status_code=409, detail="任务正在合成中，请等待完成后再重新生成帧")
 
-    # 条目 35（2026-09-12）：写入口失效重置（regen_state 同 preview 机制）。
+    key = (task_id, frame_index)
+    entry = _regen_inflight.get(key)
+    if entry is not None:
+        # 在途帧不做过期重置：合法的长生视频重生最坏约 13.5min > 10min 阈值，第二次点击不得把在途
+        # running 折成 error（否则 already_running 的 started_at 变成折算时间、前端判代失配）。
+        # 入口规则按在途帧的快照判：在途的是覆盖操作而本请求不覆盖 → 409（先等它结束）。
+        _unresolved = frame_unresolved_regen_stage(_sb["frames"][frame_index])
+        if _unresolved and _unresolved not in _REGEN_STAGE_COVERS[mode]:
+            raise HTTPException(status_code=409, detail=_regen_entry_block_message(frame_index, _unresolved))
+        # 他标签页/刷新场景：返回该帧当前 regen_state_at 作为 started_at，供前端按代际判终态。
+        # entry 若是占位 Future，说明先到的请求还在写 running——等它写完拿真实 started_at；
+        # 它写失败会撤掉登记，本请求改走正常路径。
+        _f0 = _sb["frames"][frame_index]
+        started_at = _f0.get("regen_state_at") if _f0.get("regen_state") == "running" else None
+        if isinstance(entry, _RegenStarting) and not entry.done():
+            started_at = await entry
+            if started_at is None:
+                entry = None  # 先到的请求写 running 失败并撤掉了登记：本请求改走正常路径
+        if entry is not None:
+            return {"status": "already_running", "started_at": started_at}
+
+    # 条目 35（2026-09-12）：写入口失效重置（regen_state 同 preview 机制）——只对不在途的帧做。
     await svc._expire_stale_running_state(task_id, frame_index, user_id, state_key="regen_state", error_key="regen_error", message=STALE_REGEN_RESET_MESSAGE)
     # 失效重置可能已把 running 折算成 error——入口规则与 started_at 都必须按重置后的盘面判，不能用过期快照
     try:
@@ -2920,19 +2941,6 @@ async def regenerate_frame(
     if _unresolved and _unresolved not in _REGEN_STAGE_COVERS[mode]:
         raise HTTPException(status_code=409, detail=_regen_entry_block_message(frame_index, _unresolved))
 
-    key = (task_id, frame_index)
-    entry = _regen_inflight.get(key)
-    if entry is not None:
-        # 他标签页/刷新场景：返回该帧当前 regen_state_at 作为 started_at，供前端按代际判终态。
-        # entry 若是占位 Future，说明先到的请求还在写 running——等它写完拿真实 started_at；
-        # 它写失败会撤掉登记，本请求改走正常路径。
-        started_at = _frame_now.get("regen_state_at") if _frame_now.get("regen_state") == "running" else None
-        if isinstance(entry, _RegenStarting) and not entry.done():
-            started_at = await entry
-            if started_at is None:
-                entry = None  # 先到的请求写 running 失败并撤掉了登记：本请求改走正常路径
-        if entry is not None:
-            return {"status": "already_running", "started_at": started_at}
     # 先占位登记再 await：写 running 要等 storyboard 锁，检查与登记之间若有 await，两个并发
     # 请求会各自写一次 running（regen_state_at 被覆盖、started_at 与帧不符）并派发两个 bg。
     placeholder = _RegenStarting()

@@ -9,7 +9,7 @@ import asyncio
 import base64
 import hashlib
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -757,6 +757,7 @@ async def test_dismiss_clears_error_keeps_old_visual_and_dirty(tmp_path):
         ("done", None, None, 409),
         ("error", "tts", False, 409),
         ("error", "visual", True, 409),
+        ("error", "visual", None, 409),  # visual_committed 缺失 = 不能证明旧画面未动
         ("error", None, False, 409),
     ],
 )
@@ -969,3 +970,130 @@ async def test_regen_op_tag_does_not_reuse_previous_round_timestamp(tmp_path):
     assert f["regen_state"] == "running" and f["visual_committed"] is False
     assert op and op != str(int(datetime.fromisoformat("2026-11-28T00:00:00+00:00").timestamp() * 1000))
     assert op == str(int(datetime.fromisoformat(f["regen_state_at"]).timestamp() * 1000))
+
+
+# ── 整分支评审修复（PR #71）：i2v 预览残留、stale 后的阶段 ───────────────────
+
+
+@pytest.mark.asyncio
+async def test_ai_video_localize_failure_does_not_leave_stale_preview_as_local(tmp_path, monkeypatch):
+    """i2v 预览图保留作首帧 + 新视频本地化失败：local_visual_path 不得仍指旧预览图——
+    worker 本地优先，会把静态旧图合成进成片却报 done。"""
+    from app.gateway.routers.video_gen import _regen_inflight, _regenerate_frame_bg
+    from app.gateway.video_gen.visual_sources import ai_video as ai_video_mod
+
+    svc = _make_service(tmp_path)
+    task_dir = _task_dir(tmp_path, "vg_i2v", "ai_video")
+    sb = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
+    (task_dir / "visuals" / "img_0001.png").write_bytes(_old_bytes(1))  # 残留 AI 预览图（_keep_preview_for_i2v 条件）
+    sb["frames"][1].update({"visual_type": "image", "local_visual_path": "visuals/img_0001.png"})
+    (task_dir / "storyboard.json").write_text(json.dumps(sb, ensure_ascii=False), encoding="utf-8")
+    svc.repo.get = AsyncMock(return_value=_ready_task("ai_video"))
+    svc.repo.add_dirty_frame = AsyncMock()
+    _use_real_source(svc, "ai_video", _OkVideoProvider())
+    monkeypatch.setattr(ai_video_mod, "_localize_video", AsyncMock(return_value=None))  # 下载失败，保留 remote url
+    monkeypatch.setattr(ai_video_mod, "_scan_low_quality", lambda path, duration: None)
+
+    _regen_inflight[("vg_i2v", 1)] = asyncio.current_task()
+    await _regenerate_frame_bg(svc, "vg_i2v", 1, U, mode="visual_only")
+
+    f = _frame(task_dir, 1)
+    assert f["regen_state"] == "done"
+    assert f["visual_type"] == "video" and f["visual_url"] == "http://cdn/new-shot.mp4"
+    assert f.get("local_visual_path") is None, "本地化失败时不得让旧预览图冒充本地新视频"
+
+
+@pytest.mark.asyncio
+async def test_stale_running_after_visual_commit_relaxes_stage_to_tts(tmp_path):
+    """画面已提交（visual_committed=True）后进程重启：滞留 running 失效折算时 stage 改为 tts——
+    画面其实已成功，audio_only 可走、不再以"画面重生失败"逼用户付费重试画面。"""
+    from datetime import timedelta
+
+    from app.gateway.video_gen.service import fold_stale_running_states
+    from app.gateway.video_gen.visual_availability import frame_unresolved_regen_stage
+
+    svc = _make_service(tmp_path)
+    task_dir = _task_dir(tmp_path, "vg_stale", "ai_image")
+    stale_at = (datetime.now(UTC) - timedelta(minutes=11)).isoformat()
+    sb = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
+    sb["frames"][1].update({"regen_state": "running", "regen_state_at": stale_at, "regen_error": "第 2 镜画面重生失败：x", "regen_failed_stage": "visual", "visual_committed": True})
+    (task_dir / "storyboard.json").write_text(json.dumps(sb, ensure_ascii=False), encoding="utf-8")
+
+    folded = {"frames": [dict(sb["frames"][1])]}
+    fold_stale_running_states(folded)
+    assert folded["frames"][0]["regen_state"] == "error" and folded["frames"][0]["regen_failed_stage"] == "tts"
+
+    await svc._expire_stale_running_state("vg_stale", 1, U, state_key="regen_state", error_key="regen_error", message="重新生成中断，请重试")
+    f = _frame(task_dir, 1)
+    assert f["regen_state"] == "error" and f["regen_failed_stage"] == "tts" and f["visual_committed"] is True
+    assert frame_unresolved_regen_stage(f) == "tts"
+
+    _route_svc(svc, "ai_image")
+    svc.repo.add_dirty_frame = AsyncMock()
+    svc._regenerate_frame = AsyncMock(return_value={"frame_index": 1})
+    r = await _regen(svc, "vg_stale", mode="audio_only")
+    await _await_bg("vg_stale", 1)
+    assert r["status"] == "started" and _frame(task_dir, 1)["regen_state"] == "done"
+
+
+def test_stale_running_without_commit_keeps_visual_stage(tmp_path):
+    """对照：画面未提交（visual_committed=False）的滞留 running 折算后 stage 仍是 visual。"""
+    from datetime import timedelta
+
+    from app.gateway.video_gen.service import fold_stale_running_states
+
+    frame = {"index": 0, "regen_state": "running", "regen_state_at": (datetime.now(UTC) - timedelta(minutes=11)).isoformat(), "regen_failed_stage": "visual", "visual_committed": False}
+    folded = {"frames": [dict(frame)]}
+    fold_stale_running_states(folded)
+    assert folded["frames"][0]["regen_failed_stage"] == "visual"
+
+
+# ── Mixed / Remotion 编排层转发严格标志 ─────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_mixed_forwards_strict_flag_only_in_strict_mode(tmp_path):
+    """非严格模式不传新 kwargs（既有子源窄签名兼容）；严格模式转给命中本帧的子源，原样上抛 TargetRegenError。"""
+    from app.gateway.video_gen.storyboard import Storyboard, StoryboardConfig, StoryboardFrame
+    from app.gateway.video_gen.visual_sources.base import TargetRegenError
+    from app.gateway.video_gen.visual_sources.mixed import MixedVisualSource
+
+    sb = Storyboard(
+        title="t",
+        config=StoryboardConfig(video_type="ai_image", width=1080, height=1920),
+        frames=[StoryboardFrame(index=0, narration="n", image_prompt="p"), StoryboardFrame(index=1, narration="n", image_prompt="p", visual_source="ai_video")],
+    )
+    seen: list[dict] = []
+
+    class _Sub:
+        async def render(self, storyboard, **kwargs):
+            seen.append(dict(kwargs))
+
+    await MixedVisualSource({"ai_image": _Sub(), "ai_video": _Sub()}).render(sb, only_frames=[1], task_dir=tmp_path)
+    assert "require_all_targets" not in seen[0] and "asset_tag" not in seen[0]
+
+    class _StrictSub:
+        async def render(self, storyboard, **kwargs):
+            seen.append(dict(kwargs))
+            raise TargetRegenError(1, "video provider down")
+
+    with pytest.raises(TargetRegenError) as ei:
+        await MixedVisualSource({"ai_image": _Sub(), "ai_video": _StrictSub()}).render(sb, only_frames=[1], task_dir=tmp_path, require_all_targets=True, asset_tag="42")
+    assert ei.value.frame_index == 1 and ei.value.reason == "video provider down"
+    assert seen[-1]["require_all_targets"] is True and seen[-1]["asset_tag"] == "42"
+
+    # 严格模式下目标镜的源未注册 → 不得静默成功
+    with pytest.raises(TargetRegenError):
+        await MixedVisualSource({}).render(sb, only_frames=[1], task_dir=tmp_path, require_all_targets=True)
+
+
+@pytest.mark.asyncio
+async def test_remotion_strict_mode_with_no_slot_target_raises(tmp_path):
+    from app.gateway.video_gen.storyboard import Storyboard, StoryboardConfig, StoryboardFrame
+    from app.gateway.video_gen.visual_sources.base import TargetRegenError
+    from app.gateway.video_gen.visual_sources.remotion_course_visuals import RemotionCourseVisualSource
+
+    sb = Storyboard(title="t", config=StoryboardConfig(video_type="remotion_course", width=1920, height=1080), frames=[StoryboardFrame(index=0, narration="n", layout="ConceptPage")])
+    with pytest.raises(TargetRegenError) as ei:
+        await RemotionCourseVisualSource(image_source=MagicMock(), video_source=MagicMock()).render(sb, only_frames=[0], task_dir=tmp_path, require_all_targets=True)
+    assert ei.value.frame_index == 0

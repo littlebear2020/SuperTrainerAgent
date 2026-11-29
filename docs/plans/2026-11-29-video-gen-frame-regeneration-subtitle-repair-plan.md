@@ -25,7 +25,7 @@
 
 ### 1.3 明确不做
 
-- 不重复重写 `_finalize_output`；当前实现已经原子覆盖旧 MP4，定向实测通过。
+- 不重复重写 `_finalize_output` / `_ffmpeg_convert_format`。**PR1 实测订正（2026-11-29）**：`_finalize_output` 的原子替换只覆盖非 mp4 路径；mp4→mp4 的最终步（`_ffmpeg_convert_format` stream copy + faststart）是同 inode 原地重写 `output.mp4`，该窗口内崩溃/磁盘满会损坏上一份成片（拼接/调色/淡入淡出阶段失败不受影响）。已登记 findings backlog，是否另批修由用户决定；worker 生产实现在 PR1 ban 内，本批不改。
 - 不把 Provider 重试、内容审核、模型选型、参考图策略纳入本批；真实上游错误若仍存在，另行按实际日志立项。
 - 不实现 BGM 换曲、成片改画幅、历史视频批量迁移；字幕编辑器不开放手工新增/删除 cue，但升级锁定字幕时允许规则化拆分超宽 cue（§12 R-2）。
 - 不改 Worker 的两条既有降级策略：损坏素材 → 黑场占位继续、字幕烧录失败 → `subtitle_status=failed` 继续出片（E2 设计，`video_gen_ai_visual.py:490-497/608-616`、`_ffmpeg_helpers.py:546-556`）；本批“失败保留旧成片”只在拼接/交付校验等真正走任务失败路径的接缝上断言。
@@ -59,7 +59,7 @@ VIDEO regen_state=done，dirty_marked=1，disk_visual_url=旧 URL，disk_local_p
 - 画面与配音共用同一个 `regen_state`：批量重生配音在 `service.py:2053-2066` 对 TTS 成功帧无条件写 `done`，路由单帧成功路径（`routers/video_gen.py:2935`）也不分 mode——画面阶段的 error 会被一次无关的配音成功清掉，随后旧画面静默合成。`_set_regen_state` 在非 error 时还会删除 `regen_error`（`:4746`），所以只保留失败阶段不够，错误正文也要在非覆盖操作期间保留。`regen_state_at`（`:4742`）每次状态变化都写，可作本轮判代与版本参数。`frames_in_regen_error`（`visual_availability.py:182`）只认 `regen_state == "error"`——若非覆盖操作把帧写成 `running`，这个窗口内 recompose 不会被该帧拦住。
 - `service.py:4996-5003`：`all` 模式下视觉已落盘（`on_frame_done` 已执行）后 TTS 失败 → 标 dirty 并抛出 → 路由写 error。此时磁盘已是**新**画面。而且“画面阶段失败”不等于“磁盘未变”：`on_frame_done`（`:4874-4897`）在新视觉生成后立即写盘，随后的复用镜更新（`:4899-4919`）、覆盖率检查、service 后置验收仍可能失败——仍是 visual stage，磁盘却已是新画面。只有“画面段失败 **且** 新视觉未提交”才能承诺沿用旧画面。
 - 本地化在回调之前写**固定路径**：`_localize_image` → `visuals/img_{index:04d}.png`（`ai_image.py:553-559`、`:285`）、`_localize_video` → `visuals/shot_{index:04d}.mp4`（`ai_video.py:606-613`、`:182`），然后才调 `on_frame_done`。storyboard 层的“未提交”不等于文件层“未覆盖”：回调失败时 storyboard 仍指旧路径、文件内容却已是新素材。真正的旧镜保护必须落到文件路径上。
-- `backend/app/gateway/video_gen/service.py:2414-2435` 真实派发 Worker；`docker/production-worker/pipelines/_ffmpeg_helpers.py:955-975` 当前已无条件原子覆盖旧输出。
+- `backend/app/gateway/video_gen/service.py:2414-2435` 真实派发 Worker；`docker/production-worker/pipelines/_ffmpeg_helpers.py:955-975` 的 `_finalize_output` 对非 mp4 路径原子替换旧输出（mp4→mp4 最终步为原地重写，见 §1.3 订正）。
 - `docker/production-worker/worker.py:584-588` 只在成功后清 dirty；这是正确语义，保留。
 - 旧 E2E 文档中“output.mp4 不覆盖”的历史缺陷已被 `_finalize_output` 修复；本批需增加内容级回归，防止再次只凭状态判断成功。
 - 当前本机没有运行 gateway/frontend/worker，也没有可复查的历史任务产物或相关错误日志；因此“每次失败的上游 Provider 原因”仍未证实，不能宣称本计划能修复所有外部生成失败。

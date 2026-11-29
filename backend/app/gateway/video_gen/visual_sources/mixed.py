@@ -122,4 +122,6 @@ class MixedVisualSource:
             if failures:
                 src_types = ", ".join(s for s, _ in failures)
                 first = failures[0][1]
+                if isinstance(first, TargetRegenError):
+                    raise first  # 严格模式的目标镜错误原样上抛（保留 frame_index/reason/regen_stage）
                 raise RuntimeError(f"mixed 视觉源渲染失败 [{src_types}]：{first}") from first

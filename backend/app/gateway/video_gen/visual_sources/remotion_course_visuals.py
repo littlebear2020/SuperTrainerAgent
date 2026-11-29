@@ -157,4 +157,6 @@ class RemotionCourseVisualSource:
         results = await asyncio.gather(*tasks, return_exceptions=True)
         failures = [r for r in results if isinstance(r, Exception)]
         if failures:
+            if isinstance(failures[0], TargetRegenError):
+                raise failures[0]  # 严格模式的目标镜错误原样上抛
             raise RuntimeError(f"remotion_course 视觉源渲染失败：{failures[0]}") from failures[0]

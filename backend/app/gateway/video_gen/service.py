@@ -1505,6 +1505,17 @@ def _frame_state_is_stale(frame: dict, state_key: str, at_key: str) -> bool:
     return (datetime.now(UTC) - ts).total_seconds() > RUNNING_STATE_STALE_SECONDS
 
 
+def _relax_committed_visual_stage(frame: dict) -> None:
+    """滞留 running 折算为 error 时：画面其实已提交（visual_committed=True）的 visual 阶段错误改为 tts。
+
+    场景：画面失败 → all 重试 → 画面提交成功 → TTS 期间进程重启 → 10min 后折算 error。此时画面没有
+    问题，若 stage 仍是 visual，入口规则会以"画面重生失败"拦掉 audio_only（放弃也因已提交不可用），
+    用户只剩付费重试画面一条路。画面已提交 ⇒ 未解决的是后续配音/字幕，audio_only 覆盖之。
+    """
+    if frame.get("regen_failed_stage") == "visual" and frame.get("visual_committed") is True:
+        frame["regen_failed_stage"] = "tts"
+
+
 def fold_stale_running_states(data: dict) -> None:
     """GET storyboard 读出折算：>10min 的 running 视为失效（error + 可重试文案），
     只改响应 dict、不落盘（写入口由 _expire_stale_running_state 负责）。"""
@@ -1518,6 +1529,7 @@ def fold_stale_running_states(data: dict) -> None:
         if _frame_state_is_stale(f, "regen_state", "regen_state_at"):
             f["regen_state"] = "error"
             f["regen_error"] = STALE_REGEN_RESET_MESSAGE
+            _relax_committed_visual_stage(f)
 
 
 def frame_has_user_visual(frame) -> bool:
@@ -2131,8 +2143,8 @@ class VideoGenService(BaseTaskService):
                 data["subtitle_locked"] = False
                 for f in data.get("frames", []):
                     new = by_index.get(f.get("index"))
-                    if new is None or new.index in failed_frames:
-                        continue  # 失败帧保留旧音/旧元数据兜底
+                    if new is None or new.index in failed_frames or new.index in skipped_frames:
+                        continue  # 失败/跳过帧保留旧音/旧元数据兜底
                     f["audio_path"] = new.audio_path
                     f["duration"] = new.duration
                     f["srt"] = new.srt
@@ -4783,6 +4795,8 @@ class VideoGenService(BaseTaskService):
                         f[state_key] = "error"
                         f[error_key] = message
                         f[f"{state_key}_at"] = datetime.now(UTC).isoformat()
+                        if state_key == "regen_state":
+                            _relax_committed_visual_stage(f)
 
             await self._update_storyboard(task_dir, _updater)
         except Exception:  # noqa: BLE001
@@ -4827,7 +4841,7 @@ class VideoGenService(BaseTaskService):
         路由在派发前同步写 running，这里只读不刷新（刷新会让 started_at ≠ 帧 regen_state_at）；
         bg 被直接调用（未经路由）、或帧上残留的是上一轮 done/error 的时间戳时，补写 running 取新标记——
         复用旧标记会让本次 render 写进上一轮已提交的同名文件，成功前就覆盖旧镜。读不到可解析时间戳 →
-        空串（本地化退回固定文件名）。
+        空串（此时 _regenerate_frame 会现取毫秒时间戳作标记，不会退回固定文件名）。
         """
         try:
             data = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
@@ -4882,6 +4896,9 @@ class VideoGenService(BaseTaskService):
             raise TargetRegenError(frame.index, "未生成新画面（视觉源未返回 URL）")
         if getattr(frame, "visual_type", None) != expected_type:
             raise TargetRegenError(frame.index, f"视觉类型不符（期望 {expected_type}，得到 {getattr(frame, 'visual_type', None)}）")
+        if expected_type == "video" and local and str(local).lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+            # 视频帧的本地引用是图片 = i2v 预览图残留（本地化失败时 worker 本地优先会合成静态旧图）
+            raise TargetRegenError(frame.index, "新视频未落盘，本地仍引用旧预览图")
         try:
             data = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
