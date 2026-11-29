@@ -1,6 +1,6 @@
 # Video-gen 单镜重生、真实重合成与单行语义字幕修复实施计划
 
-> **状态**：执行中（尚未全部已执行；定稿 2026-11-29，同日用户 `/goal` 确认执行；调研基准 commit `5b8fd0fb`；同日按代码核验评审修订，决策见 §12；三个 PR 严格串行 PR1→PR2→PR3；未授权部署或付费 API 调用；执行进度以各任务 checkbox 为准，完成后改为「已执行」并链接 changelog）。
+> **状态**：已执行（2026-11-30 全部合入 main：PR1 #71 https://github.com/littlebear2020/SuperTrainerAgent/pull/71 → `ff614585`、PR2 #72 https://github.com/littlebear2020/SuperTrainerAgent/pull/72 → `03a95501`、PR3 #73 https://github.com/littlebear2020/SuperTrainerAgent/pull/73 → `32363df2`，三个 PR 严格串行、各自通过 CI 与 AI 评审；changelog：`docs/changelog/changelog-2026-11-29-video-gen-frame-regeneration-subtitle-repair-pr1.md`、`docs/changelog/changelog-2026-11-29-video-gen-frame-regeneration-subtitle-repair-pr2.md`、`docs/changelog/changelog-2026-11-30-video-gen-frame-regeneration-subtitle-repair-pr3.md`；终态 origin/main `32363df2` 门禁：backend `10605 passed, 98 skipped`、worker `362 passed`、frontend `pnpm check` 0 errors + vitest `2224 passed`、`make check` 通过、docs convention 通过；未部署、未调用付费 API；§9 真实 Provider 验收未执行。定稿 2026-11-29，同日用户 `/goal` 确认执行；调研基准 commit `5b8fd0fb`；同日按代码核验评审修订，决策见 §12。）
 > **TL;DR**：离线复现已证明 AI 生图/生视频的目标镜失败会被整批覆盖率掩盖，外层仍写 `done`，重合成继续使用旧镜头；字幕则被现行代码主动折成两行，且连续词时间戳被错误合并、切点按宽度比例猜测。方案 = 目标镜硬结果与旧片保护 → 单行语义切分与字符级词对齐 → 前端终态/缓存/失败回显闭环。影响 backend、worker 测试和 frontend，不改数据库结构、Provider 配置或 Remotion 模板。
 > **For agentic workers：** 使用 `executing-plans` 单执行者串行实施；每个 PR 先用独立 worktree（从 `origin/main` 开分支）隔离工作区。本计划已随执行确认入库 main，各 PR worktree 自带本文件。每个修复先写会失败的测试、确认 RED，再写最小实现；PR1 → PR2 → PR3 不得并行，不得在多个 worktree 同时改共享文件。
 
@@ -256,19 +256,19 @@ VIDEO regen_state=done，dirty_marked=1，disk_visual_url=旧 URL，disk_local_p
 - [x] 覆盖部分成功、重复点击、迟到上一轮 done（`regen_state_at < started_at`，必须被忽略）、进程重启式 stale running、运行中刷新页面后到达终态、`already_running`（他标签页在跑，按其 `started_at` 判代）、本地轮询超时后显示“等待超时，可重试”、failed 直开页面、移动端无横向溢出。
 - [x] 覆盖 error 帧「放弃重生、沿用旧画面」：二次确认 → 状态清空 → 重合成按钮可用 → 成片仍为旧镜；`stage=tts` 的 error 帧不显示放弃按钮、显示「重配配音」；`stage=visual` 但 `visual_committed=true` 的帧同样不显示放弃；`mock-video-api.ts` 补 `started_at`/`regen_state_at`/`regen_failed_stage`/`visual_committed` 字段与乱序终态，以及“刷新后首见 running → 以其 `regen_state_at` 为基线 → 终态到达”的序列。
 - [x] 覆盖字幕编辑器旧双行数据打开/保存后变单行，以及 `ass_warning` 不冒纯成功。
-- [ ] 完成 PR3 changelog（含「验收记录」），走分支 + PR + OCR。
+- [x] 完成 PR3 changelog（含「验收记录」），走分支 + PR + OCR。
 
 ## 8. 总体验证与交付门禁
 
-- [ ] PR 间严格串行；每次 rebase 后重跑受影响测试。任一新测试在旧实现上通过，先修测试，不得直接宣称覆盖。
-- [ ] 后端最终：`cd backend && uv run pytest tests/ -q` 全绿。
-- [ ] Worker 最终：`cd docker/production-worker && python -m pytest tests/ -q` 全绿；若出现 backlog 已登记的 1 字节文件 `-`（2026-11-28 条目），单独核实并清理测试产物，不顺手改无关测试。
-- [ ] 前端最终：`cd frontend && pnpm check && pnpm test` 全绿。
-- [ ] 行为最终：目标 Playwright 单 worker 运行，再对单镜重生/重合成核心场景 `--repeat-each=3`；不使用已知不稳定的 `networkidle` 充当异步完成条件。
-- [ ] 根门禁：`make check` 与 `python3 scripts/check_docs_convention.py` 全绿。
-- [ ] 所有长测试/构建后台运行，运行期间冻结被测代码、数据库与端口；不与其他批共享可变输入。
-- [ ] 检查 `git status`，删除本批生成的临时日志/媒体/测试输出，不触碰当前工作区已有的用户改动。
-- [ ] 三个 PR 均通过 CI 与 OCR，无未解决 Critical/Important；按实际勾选更新本计划唯一状态头，并链接各 changelog。
+- [x] PR 间严格串行；每次 rebase 后重跑受影响测试。任一新测试在旧实现上通过，先修测试，不得直接宣称覆盖。
+- [x] 后端最终：`cd backend && uv run pytest tests/ -q` 全绿。
+- [x] Worker 最终：`cd docker/production-worker && python -m pytest tests/ -q` 全绿；若出现 backlog 已登记的 1 字节文件 `-`（2026-11-28 条目），单独核实并清理测试产物，不顺手改无关测试。
+- [x] 前端最终：`cd frontend && pnpm check && pnpm test` 全绿。
+- [x] 行为最终：目标 Playwright 单 worker 运行，再对单镜重生/重合成核心场景 `--repeat-each=3`；不使用已知不稳定的 `networkidle` 充当异步完成条件。
+- [x] 根门禁：`make check` 与 `python3 scripts/check_docs_convention.py` 全绿。
+- [x] 所有长测试/构建后台运行，运行期间冻结被测代码、数据库与端口；不与其他批共享可变输入。
+- [x] 检查 `git status`，删除本批生成的临时日志/媒体/测试输出，不触碰当前工作区已有的用户改动。
+- [x] 三个 PR 均通过 CI 与 OCR，无未解决 Critical/Important；按实际勾选更新本计划唯一状态头，并链接各 changelog。
 
 ## 9. 部署后真实验收（需另行授权）
 
