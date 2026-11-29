@@ -218,8 +218,9 @@ def _write_srt(entries: list[tuple], output_path: Path, *, orientation: str = "p
         try:
             Path(ass_path).unlink(missing_ok=True)
         except OSError:
-            pass
-        logger.warning("ViMax subtitle ASS generation failed; stale .ass removed, falling back to SRT-only", exc_info=True)
+            logger.warning("ViMax: failed to remove stale subtitle.ass %s (worker prefers .ass — may burn stale subtitles)", ass_path)
+        else:
+            logger.warning("ViMax subtitle ASS generation failed; stale .ass removed, falling back to SRT-only", exc_info=True)
 
 
 def _get_shot_duration(video_path: Path) -> float:

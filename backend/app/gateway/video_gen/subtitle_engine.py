@@ -750,8 +750,11 @@ def _collapse_zero_duration(cues: list[Cue], *, floor_start: float | None = None
             if _fits(text):
                 c.text = text  # 带入本片开头
             else:
-                out.append(Cue(text=pending, start=start, end=start + 0.01))  # 放不下 → 独立 10ms cue
-                start += 0.01
+                # 放不下 → 独立 10ms cue（连续零时长片累加的 pending 可能自身超宽：按规则再拆，每片 ≤ max_width）
+                pieces = [pending] if _fits(pending) else [p for p in cut_chunks(tokenize(pending), max_width=max_width, rebalance_tails=True) if p.strip()]
+                for piece in pieces:
+                    out.append(Cue(text=piece, start=start, end=start + 0.01))
+                    start += 0.01
                 if c.end - start < 0.01:
                     c.end = start + 0.01
             pending = ""
