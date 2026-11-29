@@ -378,6 +378,15 @@ export function VideoGenDetailPage() {
     }
   }, [storyboard, regenPending, trackRegenRaw]);
 
+  // 2026-11-29 PR3：本地 300s 上限需要「时间推进」才判定——服务端一直 running 时轮询结果
+  // 深度相同、storyboard 引用不变，只靠数据变化触发 effect 永远到不了超时；在途期间每 5s 推进一次本地时钟。
+  const [regenClock, setRegenClock] = useState(() => Date.now());
+  useEffect(() => {
+    if (regenPending.size === 0) return;
+    const timer = setInterval(() => setRegenClock(Date.now()), 5_000);
+    return () => clearInterval(timer);
+  }, [regenPending]);
+
   // H4: 重生释放——storyboard 轮询到本轮 regen_state 终态（done/error，regen_state_at ≥ started_at）即结案；
   // 迟到的上一轮 done/error 忽略；done 时破缩略图缓存 + 刷 task（dirty_frames 驱动「重新合成」按钮）；超时兜底。
   useEffect(() => {
@@ -393,6 +402,8 @@ export function VideoGenDetailPage() {
           toast.error(
             `帧 ${idx + 1} 重新生成失败：${f.regen_error ?? "未知错误"}`,
           );
+          // 部分成功（画面已提交、后续阶段失败）：新画面已落盘，帧条/面板同样要破缓存显示新镜
+          if (f.visual_committed === true) setThumbVersion(Date.now());
           // P2-2: 重生失败 -> 高亮保留（口径与后端 D1 拦截一致：error 仍拦）
         } else {
           // 202 已改为「已受理」提示，成功只在本次 done 到达时提示
@@ -406,8 +417,8 @@ export function VideoGenDetailPage() {
         }
         continue;
       }
-      const seenAt = regenSeenAtRef.current.get(idx) ?? Date.now();
-      if (isRegenTimedOut(seenAt, Date.now())) {
+      const seenAt = regenSeenAtRef.current.get(idx) ?? regenClock;
+      if (isRegenTimedOut(seenAt, regenClock)) {
         regenStartedAtRef.current.delete(idx);
         regenSeenAtRef.current.delete(idx);
         releaseRegen(idx);
@@ -415,7 +426,7 @@ export function VideoGenDetailPage() {
         toast.warning(`帧 ${idx + 1} 等待超时，可重试`);
       }
     }
-  }, [storyboard, regenPending, releaseRegen, qc, params.taskId]);
+  }, [storyboard, regenPending, releaseRegen, qc, params.taskId, regenClock]);
 
   if (isLoading) {
     return (
