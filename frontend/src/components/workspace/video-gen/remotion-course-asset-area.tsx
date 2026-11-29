@@ -19,7 +19,7 @@
  */
 
 import { ImageIcon, Loader2, RefreshCw, Upload, VideoIcon } from "lucide-react";
-import { useReducer, useRef, type ReactNode } from "react";
+import { useReducer, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -68,8 +68,8 @@ export interface RemotionCourseAssetAreaProps {
   children?: ReactNode;
 }
 
-/** 上传替换的版本计数（模块级：AssetArea 随卡片重挂不丢）。 */
-let uploadSeq = 0;
+/** 上传替换的版本计数，按「任务:帧」隔离（模块级：AssetArea 随卡片重挂不丢；只让被替换的那一帧换 URL）。 */
+const uploadSeqByKey = new Map<string, number>();
 
 export function RemotionCourseAssetArea({
   taskId,
@@ -92,6 +92,8 @@ export function RemotionCourseAssetArea({
   // 上传替换后 regen_state_at 不变（后端只清 regen_state/error）：模块级计数器做版本位——
   // 组件重挂（memo 卡片 / 重排 / 轮询）不丢，本地只负责触发重渲
   const [, bumpUpload] = useReducer((c: number) => c + 1, 0);
+  const uploadKey = `${taskId}:${frame.index}`;
+  const uploadSeq = uploadSeqByKey.get(uploadKey) ?? 0;
   // 重生统一走 useRegenerateFrame——直调 API 无失效逻辑，重生完成不自动刷新
   // （ready/failed 态 storyboard 不轮询）；hook 自带 invalidateQueries + 同步错误 toast。
   // 三个回调同一 hook 实例：缺 onMutate 则父页面不会登记 pending、缓存不清旧状态，
@@ -101,6 +103,15 @@ export function RemotionCourseAssetArea({
     onSyncError: (i) => onRegenSyncError?.(i),
     onAccepted: (i, accepted) => onRegenAccepted?.(i, accepted),
   });
+  // 点击 → 下一次轮询返回 running 之间的窗口：按钮保持禁用（服务端写 running 后 regenPending 接管；
+  // 同步失败 isError 关窗）。以点击时该帧的 regen_state_at 为锚：服务端一写状态它就变
+  const [clickedStateAt, setClickedStateAt] = useState<
+    string | null | undefined
+  >(null);
+  const clickWindow =
+    clickedStateAt !== null &&
+    frame.regen_state_at === clickedStateAt &&
+    !regenMut.isError;
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   if (!hasAssetArea(frame.layout)) return null;
@@ -129,6 +140,7 @@ export function RemotionCourseAssetArea({
   // （详情页 regen 释放 effect：toast「画面已更新」+ bump thumbVersion；分镜页以 regen_state_at 版本化预览）；
   // 202 的「已受理」提示由 hook 统一发。
   const doRegenerate = () => {
+    setClickedStateAt(frame.regen_state_at ?? undefined);
     regenMut.mutate({ frameIndex: frame.index, mode: "visual_only" });
   };
 
@@ -225,7 +237,7 @@ export function RemotionCourseAssetArea({
             variant="outline"
             size="sm"
             className="h-7 text-xs"
-            disabled={regenMut.isPending || regenPending}
+            disabled={regenMut.isPending || regenPending || clickWindow}
             onClick={doRegenerate}
           >
             {regenMut.isPending ? (
@@ -318,7 +330,7 @@ export function RemotionCourseAssetArea({
                 { frameIndex: frame.index, file: f },
                 {
                   onSuccess: () => {
-                    uploadSeq += 1;
+                    uploadSeqByKey.set(uploadKey, uploadSeq + 1);
                     bumpUpload();
                     onUploaded?.();
                   },

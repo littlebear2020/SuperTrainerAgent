@@ -94,7 +94,10 @@ import {
 } from "@/core/video-gen/layout-content-schema";
 import { hasRunningRegen, isRegenResolved } from "@/core/video-gen/regenTrack";
 import { deriveDisplayGroups } from "@/core/video-gen/scene-groups";
-import type { StoryboardFrameData } from "@/core/video-gen/types";
+import type {
+  StoryboardData,
+  StoryboardFrameData,
+} from "@/core/video-gen/types";
 import { cn } from "@/lib/utils";
 
 import { FrameAudioButton } from "./frame-audio-button";
@@ -768,18 +771,32 @@ export function RemotionCourseStoryboard({ taskId }: { taskId: string }) {
   // 时提示「画面已更新」，配音阶段的 running→done/error 不在此提示（批量配音会逐帧经过 running，
   // 音频设置区与试听按钮各有反馈，否则一刷 N 条）。
   const regenTrackedRef = useRef(
-    new Map<number, { startedAt?: string; mode?: RegenMode }>(),
+    new Map<
+      number,
+      {
+        startedAt?: string;
+        mode?: RegenMode;
+        /** 首见 running 时该帧的 visual_committed：模式未知时起始已为 true 的不算本轮提交画面 */
+        committedAtStart?: boolean | null;
+      }
+    >(),
   );
   const trackStoryboardRegen = useCallback(
     (frameIndex: number, accepted: RegenAccepted) => {
       regenTrackedRef.current.set(frameIndex, {
         startedAt: accepted.started_at ?? undefined,
         mode: accepted.status === "started" ? accepted.mode : undefined,
+        committedAtStart: qc
+          .getQueryData<StoryboardData>([STORYBOARD_KEY, taskId])
+          ?.frames?.find((fr) => fr.index === frameIndex)?.visual_committed,
       });
     },
-    [],
+    [qc, taskId],
   );
+  // 批量重生配音在途：逐帧 running 由音频设置区 watcher 反馈，本页不逐帧跟踪
+  const batchAudioRunning = task?.payload?.audio_regen_running === true;
   useEffect(() => {
+    if (batchAudioRunning) return;
     // 帧已删除：清掉残留的跟踪条目（索引被复用时不误弹上一帧的终态）
     const live = new Set((storyboard?.frames ?? []).map((f) => f.index));
     for (const idx of Array.from(regenTrackedRef.current.keys())) {
@@ -790,6 +807,7 @@ export function RemotionCourseStoryboard({ taskId }: { taskId: string }) {
         if (!regenTrackedRef.current.has(f.index)) {
           regenTrackedRef.current.set(f.index, {
             startedAt: f.regen_state_at ?? undefined,
+            committedAtStart: f.visual_committed,
           });
         }
         continue;
@@ -803,14 +821,18 @@ export function RemotionCourseStoryboard({ taskId }: { taskId: string }) {
       if (!tracked) continue;
       if (!isRegenResolved(f, tracked.startedAt)) continue;
       regenTrackedRef.current.delete(f.index);
-      // 画面相关 = 本页发起（模式已知）/ 画面已提交 / 画面阶段失败；纯配音阶段的终态不在此提示
+      // 画面相关 = 本页发起（模式已知，素材区固定 visual_only）/ 本轮提交了画面 / 画面阶段失败；
+      // 模式未知时 visual_committed 跨轮次残留，起始已为 true 的不算本轮。纯配音阶段的终态不在此提示。
+      const visualCommitted =
+        f.visual_committed === true &&
+        (tracked.mode !== undefined || tracked.committedAtStart !== true);
       const visualRound =
         tracked.mode !== undefined ||
-        f.visual_committed === true ||
+        visualCommitted ||
         f.regen_failed_stage === "visual";
       if (f.regen_state === "error") {
         if (!visualRound) continue;
-        if (f.visual_committed === true) {
+        if (visualCommitted) {
           toast.warning(
             `帧 ${f.index + 1} 画面已更新，但配音/字幕阶段失败：${f.regen_error ?? "未知错误"}`,
           );
@@ -819,11 +841,11 @@ export function RemotionCourseStoryboard({ taskId }: { taskId: string }) {
             `帧 ${f.index + 1} 重新生成失败：${f.regen_error ?? "未知错误"}`,
           );
         }
-      } else if (visualRound) {
+      } else if (visualCommitted) {
         toast.success(`帧 ${f.index + 1} 画面已更新`);
       }
     }
-  }, [storyboard]);
+  }, [storyboard, batchAudioRunning]);
   const renderFromDraft = useRenderFromDraft(taskId);
   const addFrame = useAddFrame(taskId);
   const reorderMut = useReorderFrames(taskId);

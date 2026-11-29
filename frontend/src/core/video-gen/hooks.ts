@@ -301,8 +301,12 @@ export function storyboardRefetchInterval(
   // B2：失败任务不轮询 storyboard（404 永不落盘）；2026-11-30 PR3：failed 也显示分镜条，
   // 有在途重生（本地 pending 或分镜里帧仍 running——他标签页/刷新页面）时仍要跟到终态
   if (taskFailed) {
-    // 分镜拉不到（404 未落盘 / 409 渲染中）：有在途重生才退避 10s 继续，否则按 B2 停轮询
-    if (query.state.error) return hasPendingPreview ? 10000 : false;
+    // 分镜拉不到（404 未落盘 / 409 渲染中）：有在途重生（本地 pending 或缓存里仍有帧 running——
+    // 后台 refetch 失败时保留上次成功数据）才退避 10s 继续，否则按 B2 停轮询
+    if (query.state.error)
+      return hasPendingPreview || hasRunningRegen(query.state.data)
+        ? 10000
+        : false;
     return hasPendingPreview || hasRunningRegen(query.state.data)
       ? 3000
       : false;
