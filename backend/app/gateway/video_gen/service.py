@@ -991,9 +991,9 @@ def _write_storyboard_srt(
             try:
                 srt_to_ass(output, out_path=ass_output, video_w=w, video_h=h, style=style)
             except Exception as e:
+                _drop_stale_ass(ass_output)  # strict 也先删：不留「新 SRT + 旧两行 ASS」混搭给其他消费方
                 if strict_ass:
                     raise
-                _drop_stale_ass(ass_output)
                 logger.warning("subtitle ASS derivation from locked SRT failed; stale .ass removed (worker falls back to SRT): %s", e)
         return
 
@@ -1071,9 +1071,9 @@ def _write_storyboard_srt(
         try:
             write_ass(all_cues, out_path=ass_output, video_w=w, video_h=h, style=style)
         except Exception as e:
+            _drop_stale_ass(ass_output)  # strict 也先删（见上）
             if strict_ass:
                 raise
-            _drop_stale_ass(ass_output)
             logger.warning("subtitle ASS generation failed; stale .ass removed, falling back to SRT-only: %s", e)
 
 
@@ -4866,12 +4866,22 @@ class VideoGenService(BaseTaskService):
             if not srt_path.exists():
                 raise ValueError("字幕升级失败：已锁定字幕的 subtitle.srt 缺失，请重新编辑字幕后合成")
             try:
-                cues, splits = fold_locked_cues(_parse_srt(str(srt_path)), max_width)
+                _raw_srt = srt_path.read_text(encoding="utf-8")
+                _parsed = _parse_srt(str(srt_path))
+                if not _parsed or len(_parsed) != _raw_srt.count("-->"):
+                    # _parse_srt 是有损解析（CRLF 分隔/短块会被丢）：条数对不上就不得拿它覆盖用户 SRT
+                    raise ValueError("字幕升级失败：已锁定字幕文件无法完整解析（请重新编辑字幕后合成）")
+                cues, splits = fold_locked_cues(_parsed, max_width)
                 # 先派生 ASS、成功后再改写用户锁定 SRT：派生失败时用户的 SRT 原样未动，
                 # 下次重试仍能折叠并记录拆分告知（先写 SRT 会让告知在重试时永久丢失）
                 if not none_style:
                     write_ass(cues, out_path=str(task_dir / "subtitle.ass"), video_w=w, video_h=h, style=style)
                 write_srt(cues, out_path=str(srt_path))
+            except ValueError as e:
+                if str(e).startswith(("字幕升级失败", "字幕生成失败")):
+                    raise  # 已是面向用户的可操作文案
+                logger.warning("subtitle policy upgrade (locked) failed", exc_info=True)
+                raise ValueError(f"字幕生成失败，未重新合成：锁定字幕单行升级失败（{type(e).__name__}）") from e
             except Exception as e:
                 # 用户文案只带异常类型（内部路径/堆栈不进 error_message），细节进日志
                 logger.warning("subtitle policy upgrade (locked) failed", exc_info=True)
