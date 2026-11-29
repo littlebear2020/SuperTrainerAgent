@@ -1085,3 +1085,35 @@ def test_overwide_atom_fragments_do_not_end_on_punct_that_clean_would_strip():
     joined = "".join(c.text for c in cues).replace(" ", "")
     assert _strip(joined) == _strip(text.replace(" ", "")), f"原子被硬切开后不得因 clean 丢掉 '.'：{joined!r}"
     assert atom in joined and all(_text_display_width(c.text) <= 16.0 for c in cues), cues
+
+
+# ── OCR 第 14 轮（PR #72）low 批量修 ──────────────────────────────────────────
+
+
+def test_sentence_end_flush_does_not_split_a_pair_that_fits():
+    """句末标点「立即断句」路径也须遵守配对契约：放得下的引号对内部不在句号处断开。"""
+    from app.gateway.video_gen.subtitle_engine import cut_chunks, tokenize
+
+    pieces = cut_chunks(tokenize("他接着说“你好。”然后继续讲了很多内容直到结束为止。"), max_width=16.0)
+    assert "".join(pieces) == "他接着说“你好。”然后继续讲了很多内容直到结束为止。"
+    for p in pieces:
+        assert p.count("“") == p.count("”"), pieces
+    # 闭引号之后是自然边界（弯引号 token 不是 punct kind，边界层不得因此失效）
+    pieces2 = cut_chunks(tokenize("一二三四五六七八九十“注”然后继续写下去还有很多内容要说完。"), max_width=16.0)
+    assert all(p.count("“") == p.count("”") for p in pieces2), pieces2
+
+
+@pytest.mark.asyncio
+async def test_malformed_legacy_cache_entry_falls_back_to_rules(tmp_path, monkeypatch):
+    from test_video_gen_edit_effectiveness import _make_service, _task_dir, _write_storyboard
+
+    from app.gateway.video_gen.subtitle_engine import legacy_llm_cache_key
+
+    narration = "甲乙丙丁戊己庚辛壬癸甲乙丙丁"
+    task_dir = _task_dir(tmp_path)
+    _write_storyboard(task_dir, config_extra={"subtitle_style": "default"}, frames=[{"index": 0, "narration": narration, "duration": 4.0, "speech_duration": 4.0}])
+    (task_dir / "subtitle_llm_cache.json").write_text(json.dumps({legacy_llm_cache_key(narration, 13.0): [1, 2]}), encoding="utf-8")
+    sb = Storyboard.from_dict(json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8")))
+    await _make_service(tmp_path)._write_storyboard_srt_v1(task_dir, sb, str(task_dir / "subtitle.srt"))
+    texts = [b.split("\n")[2] for b in (task_dir / "subtitle.srt").read_text(encoding="utf-8").strip().split("\n\n")]
+    assert "".join(texts) == narration, "畸形缓存条目 → 该帧走规则链，不得中断任务"
