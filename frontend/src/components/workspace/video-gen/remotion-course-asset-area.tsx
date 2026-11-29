@@ -311,7 +311,7 @@ export function RemotionCourseAssetArea({
             title={
               uploadFullWidth ? "上传本地图片/视频替换该帧素材" : undefined
             }
-            disabled={uploadVisual.isPending}
+            disabled={uploadVisual.isPending || regenPending}
             onClick={() => fileRef.current?.click()}
           >
             <Upload className="mr-1 h-3 w-3" />

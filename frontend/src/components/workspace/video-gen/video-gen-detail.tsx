@@ -269,24 +269,15 @@ export function VideoGenDetailPage() {
     (i: number, accepted: RegenAccepted) => {
       // already_running 的 started_at 可能为 null（后端不可读）→ 不判代，任一终态释放
       regenStartedAtRef.current.set(i, accepted.started_at ?? undefined);
-      if (accepted.status === "already_running") {
-        // 他处发起、模式未知：记下缓存里该帧当前的 committed 作起始值（判「本轮是否提交了画面」）
-        const cached = qc.getQueryData<StoryboardData>([
-          STORYBOARD_KEY,
-          params.taskId,
-        ]);
-        regenCommittedStartRef.current.set(
-          i,
-          cached?.frames?.find((fr) => fr.index === i)?.visual_committed,
-        );
-      }
+      // committed 起始值不在这里取：onMutate 已把缓存里该帧清空，读到的一定是 undefined——
+      // 改由首见 effect 在首次从服务端看到 running 时记录
       regenTimedOutRef.current.delete(i);
       regenModeRef.current.set(
         i,
         accepted.status === "started" ? accepted.mode : undefined,
       );
     },
-    [qc, params.taskId],
+    [],
   );
   // FP1-10: draft 任务音频在后台生成——audioGenerating=false 时也要轮询到就绪，
   // 否则详情页 AudioPreviewBar 永远显示「旁白音频未准备」。
@@ -408,7 +399,15 @@ export function VideoGenDetailPage() {
     if (batchAudioRunning) return;
     const frames = storyboard?.frames ?? [];
     for (const f of frames) {
-      if (f.regen_state !== "running" || regenPending.has(f.index)) continue;
+      if (f.regen_state !== "running") continue;
+      if (regenPending.has(f.index)) {
+        // 本页发起的轮次（started / already_running）：首次从服务端看到 running 时记下 committed 起始值
+        //（onMutate 已把缓存清空、点击时读不到真值；audio_only 轮次该值原样保留、画面轮次为 false）
+        if (!regenCommittedStartRef.current.has(f.index)) {
+          regenCommittedStartRef.current.set(f.index, f.visual_committed);
+        }
+        continue;
+      }
       // 本地已超时提示过的帧不重新计时（否则每 300s 循环一次提示）
       if (regenTimedOutRef.current.has(f.index)) continue;
       // 缺 regen_state_at（旧后端）不用客户端时钟补——交给 isRegenResolved 的「任一终态释放」兜底
@@ -453,7 +452,9 @@ export function VideoGenDetailPage() {
         continue;
       }
       if (isRegenResolved(f, regenStartedAtRef.current.get(idx))) {
+        // 先取后删：起始 committed 要留给下面的判据用（修前先 delete 再 get，守卫恒为真）
         const mode = regenModeRef.current.get(idx);
+        const committedStart = regenCommittedStartRef.current.get(idx);
         regenStartedAtRef.current.delete(idx);
         regenSeenAtRef.current.delete(idx);
         regenModeRef.current.delete(idx);
@@ -466,8 +467,7 @@ export function VideoGenDetailPage() {
         const visualUpdated =
           mode !== undefined
             ? mode !== "audio_only" && f?.visual_committed === true
-            : regenCommittedStartRef.current.get(idx) !== true &&
-              f?.visual_committed === true;
+            : committedStart !== true && f?.visual_committed === true;
         if (f?.regen_state === "error") {
           toast.error(
             `帧 ${idx + 1} 重新生成失败：${f.regen_error ?? "未知错误"}`,
