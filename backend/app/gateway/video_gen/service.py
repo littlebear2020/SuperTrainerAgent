@@ -1113,8 +1113,9 @@ def _refresh_ass_from_existing_srt(storyboard: Storyboard, task_dir: Path) -> No
             logger.warning("recompose: ASS derivation failed", exc_info=True)
             raise SubtitleUpgradeError(f"字幕生成失败，未重新合成：ASS 派生失败（{type(e).__name__}）") from e
         return
-    # 兜底：SRT 缺失（无字幕可保）→ 接受规则链重切的全量重建
-    _write_storyboard_srt(storyboard, str(srt_path))
+    # 兜底：SRT 缺失（无字幕可保）→ 接受规则链重切的全量重建（strict：派生失败同样阻止派发；
+    # 版本号不在此落——重切确定性幂等，下次 recompose 的升级会得到同一结果并落版本）
+    _write_storyboard_srt(storyboard, str(srt_path), strict_ass=True)
 
 
 SUBTITLE_POLICY_VERSION = 1  # 当前字幕策略版本：单行语义 + 字符级词对齐
@@ -1146,7 +1147,7 @@ def _legacy_llm_chunks_for_upgrade(task_dir: Path, storyboard: Storyboard) -> di
     out: dict[int, list[str]] = {}
     for frame in storyboard.frames:
         entry = cache.get(legacy_llm_cache_key(frame.narration, max_width))
-        if not isinstance(entry, list) or not entry:
+        if not isinstance(entry, list) or not entry or not all(isinstance(x, str) for x in entry):
             continue
         repaired = repair_llm_chunks(entry, max_width)
         if repaired is None or normalize_loose("".join(repaired)) != normalize_loose(frame.narration):
@@ -4850,7 +4851,8 @@ class VideoGenService(BaseTaskService):
         _write_storyboard_srt(storyboard, output, llm_chunks_map=llm_chunks_map, derive_ass=storyboard.config.subtitle_style != "none")
         if storyboard.subtitle_locked:
             return  # 锁定 SRT 仍是用户的两行口径：版本号交给重合成的 _upgrade_subtitle_policy 折叠路径落
-        ass_ok = storyboard.config.subtitle_style == "none" or (task_dir / "subtitle.ass").exists()
+        ass_path = Path(output[:-4] + ".ass") if output.endswith(".srt") else None  # 与底层派生路径同源
+        ass_ok = storyboard.config.subtitle_style == "none" or (ass_path is not None and ass_path.exists())
         if ass_ok:
             await self._mark_subtitle_policy(task_dir, storyboard)
 

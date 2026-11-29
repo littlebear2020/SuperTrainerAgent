@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -349,6 +350,7 @@ def cut_chunks(tokens: list[Token], *, max_width: float, rebalance_tails: bool =
     chunks: list[list[Token]] = []
     buf: list[Token] = []
     buf_w = 0.0
+    depth = _depth_after(tokens)  # 配对契约对「句末立即断句」路径同样生效
 
     def _flush():
         nonlocal buf, buf_w
@@ -379,8 +381,9 @@ def cut_chunks(tokens: list[Token], *, max_width: float, rebalance_tails: bool =
         buf.append(tok)
         buf_w += tok_w
 
-        # 句末标点 → 立即断（天然避头——下一个非标点 token 不会是避头标点）
-        if tok.kind == "punct" and tok.text in _SENTENCE_END:
+        # 句末标点 → 立即断（天然避头——下一个非标点 token 不会是避头标点）；
+        # 但放得下一个 chunk 的配对内部不在句号处断开（配对契约，与 _find_best_break 同口径）
+        if tok.kind == "punct" and tok.text in _SENTENCE_END and (depth[idx] == 0 or tok.pair_too_long):
             _flush()
 
     _flush()
@@ -517,7 +520,8 @@ def _find_best_break(buf: list[Token], max_width: float, *, word_bounds: set[int
 
     def _is_after_closer(i: int) -> bool:
         # 紧跟闭括号/闭引号之后是自然边界（配对完整、深度回到 0）——优先于在配对内部退层
-        return buf[i].kind == "punct" and buf[i].text in _PAIR_CLOSE
+        # （弯引号 ”’ 不在 punct 字符集里、kind="cjk"，所以只判字符不判 kind）
+        return buf[i].text in _PAIR_CLOSE
 
     # 优先级：句末标点 > 子句标点 > 空格 > 连词/语气词 > Provider 词边界 > 闭括号后 > 硬切。
     # 两轮：先只取配对外（depth==0）的候选；整轮无候选时退一轮忽略配对——引号/括号内容跨 chunk 是常态，
@@ -1059,6 +1063,7 @@ def _split_long_cue(cue: Cue, max_width: float, max_cps: float, min_dur: float, 
     text = cue.text.replace("\\N", "")
     tokens = tokenize(text)
     _wb = None
+    _win: list[tuple[str, float, float]] = []
     if word_cues:
         # 子片切点优先落在该 cue 时间窗内 Provider 词的边界（窗内词拼接须与本 cue 正文等值）
         _win = [w for w in word_cues if w[2] > cue.start + 1e-6 and w[1] < cue.end - 1e-6]
@@ -1481,16 +1486,15 @@ def srt_to_ass(
 _PUNCT_PRECEDE = frozenset("'\"¿¡([{「『")
 _PUNCT_FOLLOW = frozenset(".。,，!！?？:：、)」』}]…%％")  # 2026-11-29：百分号归后置集（"50" + "%" → "50%"）
 _LATIN_ONLY_RE = re.compile(r"[A-Za-z0-9.'\-]+")
-_WHOLE_WORD_CACHE: dict[str, re.Pattern[str]] = {}
 
 
+@functools.lru_cache(maxsize=4096)
 def _whole_word_re(word: str) -> re.Pattern[str]:
-    """整词匹配（前后不能是字母/数字）：合并后的片段必须是原文里的一个完整词。"""
-    pat = _WHOLE_WORD_CACHE.get(word)
-    if pat is None:
-        pat = re.compile(rf"(?<![A-Za-z0-9]){re.escape(word)}(?![A-Za-z0-9])")
-        _WHOLE_WORD_CACHE[word] = pat
-    return pat
+    """整词匹配（前后不能是字母/数字）：合并后的片段必须是原文里的一个完整词。
+
+    lru_cache 有界：键是 Provider 词文本（外部数据，取值集合开放），长期运行不得只增不减。
+    """
+    return re.compile(rf"(?<![A-Za-z0-9]){re.escape(word)}(?![A-Za-z0-9])")
 
 
 def normalize_word_cues(
@@ -1526,7 +1530,7 @@ def normalize_word_cues(
                 m = _whole_word_re(combined).search(reference_text, _prev_start)
                 if m:
                     merged[-1] = (combined, merged[-1][1], end)
-                    _search_from = m.end()
+                    _prev_start, _search_from = m.start(), m.end()  # 与非合并分支同口径：_prev_start = 当前词起点
                     _joined = True
         if not _joined:
             m = _whole_word_re(text).search(reference_text, _search_from) if _LATIN_ONLY_RE.fullmatch(text) else None
@@ -1653,6 +1657,8 @@ def repair_llm_chunks(chunks: list[str], max_width: float) -> list[str] | None:
     - 单片 > max_width 按规则链再拆（尾段重平衡）
     - 只挪/只拆不删正文；全部为空 → None
     """
+    if not all(isinstance(c, str) for c in chunks):  # 畸形缓存条目（如 [1, 2]）→ 视为不合格，走规则链
+        return None
     fixed = [piece for c in chunks if c and c.strip() for piece in _flatten_line_breaks(c)]
     if not fixed:
         return None
