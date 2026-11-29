@@ -4847,7 +4847,7 @@ class VideoGenService(BaseTaskService):
                 if not merged_map.get(idx):
                     merged_map[idx] = chunks
             llm_chunks_map = merged_map
-        _write_storyboard_srt(storyboard, output, llm_chunks_map=llm_chunks_map)
+        _write_storyboard_srt(storyboard, output, llm_chunks_map=llm_chunks_map, derive_ass=storyboard.config.subtitle_style != "none")
         if storyboard.subtitle_locked:
             return  # 锁定 SRT 仍是用户的两行口径：版本号交给重合成的 _upgrade_subtitle_policy 折叠路径落
         ass_ok = storyboard.config.subtitle_style == "none" or (task_dir / "subtitle.ass").exists()
@@ -4862,7 +4862,7 @@ class VideoGenService(BaseTaskService):
         已锁定：只做每条 cue 的换行折叠与 ASS 派生；折后超宽的 cue 在原换行处拆两条 + degradation sidecar 告知。
         连音频时长都没有（speech_duration 与 duration 均缺）→ 可操作错误，不用零时长冒充升级完成。
         """
-        from app.gateway.video_gen.subtitle_engine import _MAX_WIDTH, _parse_srt, fold_locked_cues, write_ass, write_srt
+        from app.gateway.video_gen.subtitle_engine import _MAX_WIDTH, _parse_srt, fold_locked_cues, normalize_loose, write_ass, write_srt
 
         srt_path = task_dir / "subtitle.srt"
         w = storyboard.config.width or 1920
@@ -4880,9 +4880,11 @@ class VideoGenService(BaseTaskService):
                 _raw_srt = srt_path.read_text(encoding="utf-8")
                 _parsed = _parse_srt(str(srt_path))
                 # 只数时间轴行（块内第二行含 -->），用户 cue 正文里的 "-->" 不算
-                _n_timeline = sum(1 for blk in re.split(r"\n\s*\n", _raw_srt.strip()) if len(blk.splitlines()) >= 2 and "-->" in blk.splitlines()[1])
-                if not _parsed or len(_parsed) != _n_timeline:
-                    # _parse_srt 是有损解析（CRLF 分隔/短块会被丢）：条数对不上就不得拿它覆盖用户 SRT
+                # _parse_srt 是有损解析（畸形时间轴行的块连同其正文一起被丢）：以「用户正文是否一字不少」为准——
+                # 把各块第 3 行起的原文全部拼起来与解析结果比对，少一个字都不得拿它覆盖用户 SRT
+                _raw_text = "".join("".join(blk.splitlines()[2:]) for blk in _raw_srt.strip().split("\n\n") if len(blk.splitlines()) >= 3)
+                # _parse_srt 把正文换行转成字面量 \N：比对前两侧都去掉换行标记（只比正文）
+                if not _parsed or normalize_loose(_raw_text) != normalize_loose("".join(c.text for c in _parsed).replace("\\N", "")):
                     raise SubtitleUpgradeError("字幕升级失败：已锁定字幕文件无法完整解析（请重新编辑字幕后合成）")
                 cues, splits = fold_locked_cues(_parsed, max_width)
                 # 先派生 ASS、成功后再改写用户锁定 SRT：派生失败时用户的 SRT 原样未动，
@@ -4897,7 +4899,7 @@ class VideoGenService(BaseTaskService):
                 logger.warning("subtitle policy upgrade (locked) failed", exc_info=True)
                 raise SubtitleUpgradeError(f"字幕生成失败，未重新合成：锁定字幕单行升级失败（{type(e).__name__}）") from e
             if splits:
-                record_degradation(task_dir, kind=KIND_SUBTITLE_LOCKED_SPLIT, detail=f"{splits} 条已锁定字幕因单行超宽拆为两条，时间按字宽比例重排")
+                record_degradation(task_dir, kind=KIND_SUBTITLE_LOCKED_SPLIT, detail=f"{splits} 条已锁定字幕因单行超宽拆为多条，时间按字宽比例重排")
             await self._mark_subtitle_policy(task_dir, storyboard)
             return
 

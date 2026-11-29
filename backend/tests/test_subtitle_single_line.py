@@ -831,10 +831,10 @@ def test_rebalance_moves_closing_punct_run_together_with_the_token_before_it():
 
 @pytest.mark.asyncio
 async def test_locked_upgrade_refuses_to_overwrite_user_srt_on_lossy_parse(tmp_path, monkeypatch):
-    """锁定 SRT 里有解析器会丢弃的短块（只有 2 行、无正文）→ 解析条数 ≠ --> 数：不得用有损结果覆盖用户 SRT，给可操作错误。"""
+    """锁定 SRT 里有解析器会丢弃正文行的块（时间轴行畸形）→ 解析结果丢了用户文字：不得覆盖用户 SRT，给可操作错误。"""
     from test_video_gen_edit_effectiveness import _make_service, _run_recompose
 
-    lossy_srt = "1\n00:00:00,000 --> 00:00:02,000\n用户手改的第一条\n\n2\n00:00:02,000 --> 00:00:03,000\n\n3\n00:00:03,000 --> 00:00:04,000\n用户手改的第三条\n"
+    lossy_srt = "1\n00:00:00,000 --> 00:00:02,000\n用户手改的第一条\n\n2\n00:00:02,000 -> 00:00:03,000\n用户手改的第二条\n\n3\n00:00:03,000 --> 00:00:04,000\n用户手改的第三条\n"
     task_dir = _legacy_task(tmp_path, locked=True, frames=[{"index": 0, "narration": "x", "duration": 4.0, "speech_duration": 4.0}], srt=lossy_srt)
     with pytest.raises(ValueError, match="字幕升级失败"):
         await _run_recompose(_make_service(tmp_path), task_dir, monkeypatch, drift=False)
@@ -1006,3 +1006,37 @@ def test_collapse_splits_overwide_accumulated_pending():
     assert "".join(c.text for c in out) == "一" * 10 + "二" * 10 + "三" * 12
     assert all(_text_display_width(c.text) <= 13.0 for c in out), out
     assert all(c.end - c.start >= 0.01 for c in out), out
+
+
+# ── OCR 第 11 轮（PR #72）：配对内退层、空 cue 块、拆分文案 ─────────────────────────
+
+
+def test_long_quote_spanning_chunks_still_cuts_at_punctuation_before_hard_cut():
+    """引号内容跨 chunk（闭符号在后续 token）时：配对外无候选 → 退一层在配对内的标点处切，而不是任意字中间硬切。"""
+    from app.gateway.video_gen.subtitle_engine import cut_chunks, tokenize
+
+    text = "他说“你好，朋友，然后继续讲了很多很多很多内容，直到结束，还有很多”外面继续写下去。"
+    pieces = cut_chunks(tokenize(text), max_width=16.0)
+    assert "".join(pieces) == text
+    # 除最后一片外，每片都断在标点之后（配对内断在逗号，不 mid-word）
+    for p in pieces[:-1]:
+        assert p[-1] in "，。；！”", f"切点不在标点后：{p!r}"
+    assert all(len(p) <= 17 for p in pieces), pieces
+
+
+@pytest.mark.asyncio
+async def test_locked_upgrade_tolerates_empty_cue_block(tmp_path, monkeypatch):
+    """只有序号+时间轴、没有正文行的空 cue 块：_parse_srt 本就丢弃它，不应被误判为「无法完整解析」。"""
+    from test_video_gen_edit_effectiveness import _make_service, _run_recompose
+
+    srt = "1\n00:00:00,000 --> 00:00:02,000\n用户手改的第一条\n\n2\n00:00:02,000 --> 00:00:03,000\n\n3\n00:00:03,000 --> 00:00:04,000\n用户手改的第三条\n"
+    task_dir = _legacy_task(tmp_path, locked=True, frames=[{"index": 0, "narration": "x", "duration": 4.0, "speech_duration": 4.0}], srt=srt)
+    await _run_recompose(_make_service(tmp_path), task_dir, monkeypatch, drift=False)
+    assert json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))["subtitle_policy_version"] == 1
+
+
+def test_locked_split_detail_says_multiple_when_line_is_further_split():
+    from app.gateway.video_gen.subtitle_engine import fold_locked_cues
+
+    out, splits = fold_locked_cues([Cue("一" * 20 + "\n" + "二" * 20, 0.0, 2.0)], 13.0)
+    assert splits == 1 and len(out) == 4  # 两行各 20 宽，各自再拆成 13+7

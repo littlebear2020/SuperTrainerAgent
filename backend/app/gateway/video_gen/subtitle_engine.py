@@ -129,6 +129,7 @@ class Token:
     unbreakable: bool = False
     norm_end: int | None = None  # 规范化（去空白/标点）正文中的字符偏移：本 token 末字符之后的位置（词边界切点用）
     unmatched_opener: bool = False  # 本 token 的开括号/开引号在全文中找不到配对闭符号（孤引号）→ 当普通字符
+    pair_too_long: bool = False  # 本 token 所在的括号/引号配对整体 > max_width（不得不在配对内部切）
 
     @property
     def width(self) -> float:
@@ -321,7 +322,7 @@ def cut_chunks(tokens: list[Token], *, max_width: float, rebalance_tails: bool =
 
     # 硬切例外（2026-11-29 计划 §6 Task 4）：自身超宽的不可拆原子（超长英文词/数字串）按显示宽度
     # 切成碎片——每片 ≤ max_width、不丢字；碎片 kind="latin_frag"，join_tokens 不在碎片间插空格。
-    _mark_unmatched_openers(tokens)
+    _mark_unmatched_openers(tokens, max_width)
     expanded: list[Token] = []
     for tok in tokens:
         if tok.unbreakable and tok.width > max_width and len(tok.text) > 1:
@@ -437,20 +438,25 @@ _PAIR_OPEN = "（(【《「『“‘["
 _PAIR_CLOSE = {")": "(", "）": "（", "】": "【", "》": "《", "」": "「", "』": "『", "”": "“", "’": "‘", "]": "["}
 
 
-def _mark_unmatched_openers(tokens: list[Token]) -> None:
-    """全文扫描：在整段 token 流里找不到配对闭符号的开括号/开引号（旁白里的孤引号）打 unmatched_opener。
+def _mark_unmatched_openers(tokens: list[Token], max_width: float | None = None) -> None:
+    """全文扫描配对：孤引号打 unmatched_opener；整体宽度 > max_width 的配对内部 token 打 pair_too_long。
 
-    必须按全文判而不是按当前 buf 判——配对的闭符号往往还在后面的 token 里，按 buf 判会把合法的
+    必须按全文判而不是按当前 buf 刭——配对的闭符号往往还在后面的 token 里，按 buf 判会把合法的
     括号对当成孤引号拆开。孤引号当普通字符，否则它会让整段后续的标点切点全部失效、只剩硬切。
+    放得下一个 chunk 的配对不在内部切（切在配对外，宁可前面短一点）；放不下（pair_too_long）才允许
+    在配对内部的标点处切——仍优于任意字中间硬切。
     """
-    stack: list[tuple[Token, str]] = []  # (token, 开符号字符)——按字符配对，一个 token 内多个符号各算各的
-    for tok in tokens:
+    stack: list[tuple[Token, str, int]] = []  # (token, 开符号字符, 开符号所在 token 下标)
+    for idx, tok in enumerate(tokens):
         for ch in tok.text:
             if ch in _PAIR_OPEN:
-                stack.append((tok, ch))
+                stack.append((tok, ch, idx))
             elif ch in _PAIR_CLOSE and stack and stack[-1][1] == _PAIR_CLOSE[ch]:
-                stack.pop()
-    for tok, _ch in stack:
+                _otok, _och, oidx = stack.pop()
+                if max_width is not None and sum(t.width for t in tokens[oidx : idx + 1]) > max_width:
+                    for t in tokens[oidx : idx + 1]:
+                        t.pair_too_long = True
+    for tok, _ch, _idx in stack:
         tok.unmatched_opener = True
 
 
@@ -480,38 +486,46 @@ def _find_best_break(buf: list[Token], max_width: float, *, word_bounds: set[int
     """
     depth = _depth_after(buf)
 
-    def _ok(i: int) -> bool:
-        return depth[i] == 0
+    def _ok(i: int, strict_pair: bool) -> bool:
+        if depth[i] == 0:
+            return True
+        return not strict_pair and buf[i].pair_too_long  # 退层只对放不下的配对开放
 
-    # 从后往前找句末标点
+    def _is_sentence(i: int) -> bool:
+        return buf[i].kind == "punct" and buf[i].text in _SENTENCE_END
+
+    def _is_clause(i: int) -> bool:
+        return buf[i].kind == "punct" and buf[i].text in _CLAUSE_END
+
+    def _is_space(i: int) -> bool:
+        return buf[i].kind == "space"
+
+    def _is_conjunction(i: int) -> bool:
+        # 断在连词前（连词归属后句）：返回下标 i 满足 buf[i+1]+buf[i+2] 命中连词表
+        if i + 2 >= len(buf):
+            return False
+        a, b = buf[i + 1], buf[i + 2]
+        return a.kind == "cjk" and b.kind == "cjk" and not a.unbreakable and not b.unbreakable and (a.text + b.text) in _CONJUNCTIONS
+
+    def _is_word_bound(i: int) -> bool:
+        return bool(word_bounds) and buf[i].norm_end in word_bounds
+
+    def _is_after_closer(i: int) -> bool:
+        # 紧跟闭括号/闭引号之后是自然边界（配对完整、深度回到 0）——优先于在配对内部退层
+        return buf[i].kind == "punct" and buf[i].text in _PAIR_CLOSE
+
+    # 优先级：句末标点 > 子句标点 > 空格 > 连词/语气词 > Provider 词边界 > 闭括号后 > 硬切。
+    # 两轮：先只取配对外（depth==0）的候选；整轮无候选时退一轮忽略配对——引号/括号内容跨 chunk 是常态，
+    # 配对内断在标点仍优于任意字中间硬切（修前直接跳到硬切）。
+    layers = (_is_sentence, _is_clause, _is_space, _is_conjunction, _is_word_bound, _is_after_closer)
+    for strict_pair in (True, False):
+        for layer in layers:
+            for i in range(len(buf) - 1, -1, -1):
+                if _ok(i, strict_pair) and layer(i):
+                    return i
+    # 硬切：最后一个非不可拆 token（优先配对外）
     for i in range(len(buf) - 1, -1, -1):
-        if _ok(i) and buf[i].kind == "punct" and buf[i].text in _SENTENCE_END:
-            return i
-    # 从后往前找子句标点
-    for i in range(len(buf) - 1, -1, -1):
-        if _ok(i) and buf[i].kind == "punct" and buf[i].text in _CLAUSE_END:
-            return i
-    # 从后往前找空格
-    for i in range(len(buf) - 1, -1, -1):
-        if _ok(i) and buf[i].kind == "space":
-            return i
-    # P2-A: 连词/语气词边界——断在连词前（连词归属后句）。从后往前找最后一个
-    # 连词起点 j（buf[j]+buf[j+1] 命中词表且均为普通 CJK token），断点 = j-1；
-    # j-1==0 交由调用方 cut_idx>0 检查自然退化。与 kinsoku 兼容：连词首字
-    # 不在避头集。
-    for j in range(len(buf) - 2, 0, -1):
-        a, b = buf[j], buf[j + 1]
-        if _ok(j - 1) and a.kind == "cjk" and b.kind == "cjk" and not a.unbreakable and not b.unbreakable and (a.text + b.text) in _CONJUNCTIONS:
-            return j - 1
-    # Provider 词边界（2026-11-29 Task 6）：有词级时间戳时，切点优先落在 TTS 词的边界——
-    # 不在 "继续说下去哦" 这样的长词中间硬切（词内切点只能靠插值估时间）
-    if word_bounds:
-        for i in range(len(buf) - 1, -1, -1):
-            if _ok(i) and buf[i].norm_end in word_bounds:
-                return i
-    # 无标点/空格 → 硬切：找最后一个非不可拆 token 的位置（优先配对外）
-    for i in range(len(buf) - 1, -1, -1):
-        if _ok(i) and not buf[i].unbreakable:
+        if _ok(i, True) and not buf[i].unbreakable:
             return i
     for i in range(len(buf) - 1, -1, -1):
         if not buf[i].unbreakable:
@@ -1507,6 +1521,8 @@ def normalize_word_cues(
             m = _whole_word_re(text).search(reference_text, _search_from) if _LATIN_ONLY_RE.fullmatch(text) else None
             if m:
                 _prev_start, _search_from = m.start(), m.end()
+            else:
+                _prev_start = _search_from  # 未命中/非 Latin：起点跟着走，别停在更早的词上误合同形出现
             merged.append((text, start, end))
 
     # Step 2: 标点吸附——游离标点贴到相邻词
