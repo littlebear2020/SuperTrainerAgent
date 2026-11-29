@@ -561,6 +561,10 @@ class AIImageVisualSource:
                 rel = await _localize_image(frame.visual_url, frame, task_dir, **({"asset_tag": asset_tag} if asset_tag else {}))
                 if rel:
                     frame.local_visual_path = rel
+                elif asset_tag and frame.local_visual_path:
+                    # 单镜重生本地化失败：本地引用若仍是旧图，worker 本地优先会把旧图当新结果——
+                    # 清掉让 worker 按 remote url 下载新图（service 路径已预清空，此处让源自身自洽）
+                    frame.local_visual_path = None
             if frame.visual_url and on_frame_done:
                 await on_frame_done(frame.index)
 

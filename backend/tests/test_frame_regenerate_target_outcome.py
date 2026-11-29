@@ -1179,3 +1179,80 @@ async def test_already_running_with_stale_snapshot_rereads_started_at(tmp_path, 
         gate.set()
         await bg_task
         _regen_inflight.pop(("vg_stale_snap", 1), None)
+
+
+# ── OCR 第 4 轮：严格模式下本地化失败不留旧本地引用；占位 Future 被取消 ────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("task_type", ["ai_image", "ai_video"])
+async def test_strict_source_clears_stale_local_when_localization_fails(tmp_path, monkeypatch, task_type):
+    """视觉源自洽：严格模式（asset_tag 非空）本地化失败时清掉旧 local_visual_path，worker 按 remote url 下载新画面。
+    （service 路径在 render 前已清空本地引用，此处直接调源，覆盖无预清理的调用方。）"""
+    from app.gateway.video_gen import storyboard as sb_mod
+    from app.gateway.video_gen.visual_sources import ai_image as ai_image_mod
+    from app.gateway.video_gen.visual_sources import ai_video as ai_video_mod
+    from app.gateway.video_gen.visual_sources.ai_image import AIImageVisualSource
+    from app.gateway.video_gen.visual_sources.ai_video import AIVideoVisualSource
+
+    task_dir = _task_dir(tmp_path, "vg_loc_fail", task_type)
+    storyboard = sb_mod.Storyboard.from_dict(json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8")))
+    target = storyboard.frames[1]
+    assert target.local_visual_path  # 旧本地文件仍在引用（无预清理）
+    if task_type == "ai_image":
+        src = AIImageVisualSource(_OkImageProvider(), concurrency=1)
+        monkeypatch.setattr(ai_image_mod, "_localize_image", AsyncMock(return_value=None))
+    else:
+        src = AIVideoVisualSource(_OkVideoProvider(), concurrency=1, provider_name="stub", extend_enabled=False)
+        monkeypatch.setattr(ai_video_mod, "_localize_video", AsyncMock(return_value=None))
+        monkeypatch.setattr(ai_video_mod, "_scan_low_quality", lambda path, duration: None)
+    await src.render(storyboard, only_frames=[1], task_dir=task_dir, require_all_targets=True, asset_tag="42")
+    assert target.visual_url and target.visual_type == ("image" if task_type == "ai_image" else "video")
+    assert target.local_visual_path is None, "本地化失败时旧本地文件不得冒充新画面"
+
+
+@pytest.mark.asyncio
+async def test_waiter_cancellation_does_not_break_starter(tmp_path, monkeypatch):
+    """等待占位的并发请求被取消会把占位 Future 置为 cancelled：先到的请求仍须正常派发，后续请求仍得 already_running。"""
+    from app.gateway.routers.video_gen import _regen_inflight, regenerate_frame
+
+    svc = _make_service(tmp_path)
+    task_dir = _task_dir(tmp_path, "vg_cancel", "ai_image")
+    _route_svc(svc, "ai_image")
+    svc.repo.add_dirty_frame = AsyncMock()
+    real_set = svc._set_regen_state
+
+    async def _slow_set(*a, **k):
+        await asyncio.sleep(0.08)
+        return await real_set(*a, **k)
+
+    monkeypatch.setattr(svc, "_set_regen_state", _slow_set)
+    gate = asyncio.Event()
+    calls = []
+
+    async def _blocked(*args, **kwargs):
+        calls.append(1)
+        await gate.wait()
+        return {"frame_index": 1}
+
+    svc._regenerate_frame = _blocked
+    req = _make_route_request(svc)
+    t1 = asyncio.ensure_future(regenerate_frame(req, "vg_cancel", 1))
+    await asyncio.sleep(0.01)
+    t2 = asyncio.ensure_future(regenerate_frame(req, "vg_cancel", 1))
+    await asyncio.sleep(0.01)
+    t2.cancel()
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await t2
+        r1 = await t1
+        assert r1["status"] == "started" and r1["started_at"]
+        r3 = await regenerate_frame(req, "vg_cancel", 1)
+        assert r3["status"] == "already_running" and r3["started_at"] == r1["started_at"]
+        gate.set()
+        await _await_bg("vg_cancel", 1)
+        assert calls == [1]
+        assert _frame(task_dir, 1)["regen_state"] == "done"
+    finally:
+        gate.set()
+        _regen_inflight.pop(("vg_cancel", 1), None)
