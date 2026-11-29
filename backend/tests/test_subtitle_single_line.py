@@ -952,3 +952,14 @@ def test_rules_chain_ignores_word_bounds_when_word_text_mismatches_narration(cap
     _assert_single_line(cues, 16.0)
     assert _strip("".join(c.text for c in cues)) == _strip(text), "不丢字"
     assert any("ignores word bounds" in r.getMessage() for r in caplog.records), "规则链失配须留日志并忽略词边界"
+
+
+def test_locked_fold_split_preserves_user_punctuation():
+    """锁定正文是用户自己的文字：超宽行再拆时不得 clean() 掉行首/行尾标点（丢字）。"""
+    from app.gateway.video_gen.subtitle_engine import fold_locked_cues
+
+    line = "一" * 6 + "。" + "二" * 8  # 15 宽 > 13：在句号处再拆，句号是用户正文
+    out, splits = fold_locked_cues([Cue(line + "\n" + "三" * 8, 0.0, 2.0)], 13.0)
+    assert splits == 1
+    assert "".join(c.text for c in out) == line + "三" * 8, out
+    assert out[0].text == "一" * 6 + "。", out

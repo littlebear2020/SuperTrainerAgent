@@ -1362,7 +1362,8 @@ def fold_locked_cues(cues: list[Cue], max_width: float) -> tuple[list[Cue], int]
         for i, ln in enumerate(lines):
             end = cue.end if i == len(lines) - 1 else t + (cue.end - cue.start) * (_text_display_width(ln) / total_w)
             # 原行自身超宽（WrapStyle: 2 不会自动折行）→ 再按规则拆到 ≤ max_width，时间按子片宽度比例细分
-            pieces = [ln] if _text_display_width(ln) <= max_width else _enforce_single_line_chunks([ln], max_width)
+            # 锁定正文是用户文字：再拆只切不 clean（clean 会 lstrip/rstrip 掉行首/行尾标点 = 丢用户正文）
+            pieces = [ln] if _text_display_width(ln) <= max_width else [p for p in cut_chunks(tokenize(ln), max_width=max_width, rebalance_tails=True) if p.strip()]
             piece_w = sum(_text_display_width(p) for p in pieces) or 1.0
             pt = t
             for j, piece in enumerate(pieces):
