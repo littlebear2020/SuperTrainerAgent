@@ -128,6 +128,7 @@ class Token:
     no_line_end: bool = False
     unbreakable: bool = False
     norm_end: int | None = None  # 规范化（去空白/标点）正文中的字符偏移：本 token 末字符之后的位置（词边界切点用）
+    unmatched_opener: bool = False  # 本 token 的开括号/开引号在全文中找不到配对闭符号（孤引号）→ 当普通字符
 
     @property
     def width(self) -> float:
@@ -320,6 +321,7 @@ def cut_chunks(tokens: list[Token], *, max_width: float, rebalance_tails: bool =
 
     # 硬切例外（2026-11-29 计划 §6 Task 4）：自身超宽的不可拆原子（超长英文词/数字串）按显示宽度
     # 切成碎片——每片 ≤ max_width、不丢字；碎片 kind="latin_frag"，join_tokens 不在碎片间插空格。
+    _mark_unmatched_openers(tokens)
     expanded: list[Token] = []
     for tok in tokens:
         if tok.unbreakable and tok.width > max_width and len(tok.text) > 1:
@@ -401,21 +403,25 @@ def _rebalance_short_tails(chunks: list[list[Token]], max_width: float) -> list[
         t = clean(join_tokens(toks))
         return _text_display_width(t) if t else 0.0
 
+    def _valid_split() -> bool:
+        # 挪完后：尾段不得以避头标点开头，前段不得留下未闭合的开括号/开引号（配对不得被拆开）
+        return not (tail and tail[0].no_line_start) and (not prev or _depth_after(prev)[-1] == 0)
+
     while _w(tail) < 2.0 and len(prev) > 1:
-        moved = prev[-1]
-        if moved.no_line_start:
-            if len(prev) < 3:
-                break
-            if _w(tail) + prev[-2].width + moved.width > max_width:
-                break
-            tail.insert(0, prev.pop())
-            tail.insert(0, prev.pop())
-            continue
-        if _w(tail) + moved.width > max_width:
+        n_move = sum(1 for t in reversed(prev) if t.no_line_start)
+        n_move = max(n_move, 1)
+        if len(prev) <= n_move:
             break
-        tail.insert(0, prev.pop())
-        if _w(prev) < 2.0:
-            prev.append(tail.pop(0))
+        candidates: list[Token] = []
+        for t in reversed(prev[-n_move:]):
+            candidates.insert(0, t)
+        if _w(tail) + sum(t.width for t in candidates) > max_width:
+            break
+        saved_prev, saved_tail = list(prev), list(tail)
+        for _ in range(n_move):
+            tail.insert(0, prev.pop())
+        if not _valid_split() or _w(prev) < 2.0:
+            prev[:], tail[:] = saved_prev, saved_tail  # 挪不动 / 拆开配对 / 前段被掏空 → 还原
             break
     return result
 
@@ -425,17 +431,34 @@ _PAIR_OPEN = "（(【《「『“‘["
 _PAIR_CLOSE = {")": "(", "）": "（", "】": "【", "》": "《", "」": "「", "』": "『", "”": "“", "’": "‘", "]": "["}
 
 
-def _depth_after(tokens: list[Token]) -> list[int]:
-    """tokens 前缀的括号/引号嵌套深度：depth[i] = tokens[:i+1] 的未闭合开符号数。"""
-    out: list[int] = []
-    stack: list[str] = []
+def _mark_unmatched_openers(tokens: list[Token]) -> None:
+    """全文扫描：在整段 token 流里找不到配对闭符号的开括号/开引号（旁白里的孤引号）打 unmatched_opener。
+
+    必须按全文判而不是按当前 buf 判——配对的闭符号往往还在后面的 token 里，按 buf 判会把合法的
+    括号对当成孤引号拆开。孤引号当普通字符，否则它会让整段后续的标点切点全部失效、只剩硬切。
+    """
+    stack: list[Token] = []
     for tok in tokens:
         for ch in tok.text:
             if ch in _PAIR_OPEN:
-                stack.append(ch)
-            elif ch in _PAIR_CLOSE and stack and stack[-1] == _PAIR_CLOSE[ch]:
+                stack.append(tok)
+            elif ch in _PAIR_CLOSE and stack and any(c == _PAIR_CLOSE[ch] for c in stack[-1].text):
                 stack.pop()
-        out.append(len(stack))
+    for tok in stack:
+        tok.unmatched_opener = True
+
+
+def _depth_after(tokens: list[Token]) -> list[int]:
+    """tokens 前缀的括号/引号嵌套深度：depth[i] = tokens[:i+1] 的未闭合开符号数（忽略 unmatched_opener 的孤引号）。"""
+    out: list[int] = []
+    depth = 0
+    for tok in tokens:
+        for ch in tok.text:
+            if ch in _PAIR_OPEN and not tok.unmatched_opener:
+                depth += 1
+            elif ch in _PAIR_CLOSE and depth > 0:
+                depth -= 1
+        out.append(depth)
     return out
 
 
@@ -598,9 +621,14 @@ def segment(
             word_bounds = _word_boundary_offsets(word_cues)
         raw_chunks = cut_chunks(tokens, max_width=max_width, rebalance_tails=single, word_bounds=word_bounds)
         chunks = [c for c in (clean(ch) for ch in raw_chunks) if c]
+        if single:
+            # 旁白里的换行 = 强制 cue 边界（单行模式不得把换行留在 cue 里：SRT 会变两行、ASS 续行被 libass 丢弃）
+            chunks = [piece for c in chunks for piece in _flatten_line_breaks(c)] or chunks
     elif single:
         chunks = _enforce_single_line_chunks(chunks, max_width)
 
+    if single:
+        chunks = _enforce_single_line_chunks(chunks, max_width)  # 换行拆出的片段再过一遍宽度硬约束
     if not chunks:
         return []
 
@@ -615,6 +643,9 @@ def segment(
         for cue in cues:
             cue.text = layout_two_lines(cue.text, max_width)
 
+    if single:
+        for cue in cues:  # 最后一道：任何残留换行（合并/二次拆分带入）都不得进入 cue
+            cue.text = cue.text.replace("\r", " ").replace("\n", " ").strip()
     # P2-D: 零时长 cue 出口过滤（引擎层兜底——PPT 路径 P0-5 已在上游挡 dur<=0，
     # 其他调用方传无效时长时 _align/_align_word_cues 会产出 start==end 的 cue，
     # libass 静默丢弃不可见且难排查）。过滤后为空则返回空列表；阈值 0.01s
@@ -622,15 +653,21 @@ def segment(
     return [cue for cue in cues if cue.end - cue.start >= 0.01]
 
 
+def _flatten_line_breaks(text: str) -> list[str]:
+    """CRLF → LF，按换行切成非空片段；去掉字面量 \\N（模型可能吐出的 ASS 转义，不是正文）。"""
+    normalized = text.replace("\\N", "").replace("\r\n", "\n").replace("\r", "\n")
+    return [piece.strip() for piece in normalized.split("\n") if piece.strip()]
+
+
 def _enforce_single_line_chunks(chunks: list[str], max_width: float) -> list[str]:
-    """单行模式下对已有 chunks（LLM 重切结果）做最后一道硬约束：单片 > max_width 按规则再拆、空片丢弃。"""
+    """单行模式下对已有 chunks（LLM 重切结果）做最后一道硬约束：换行拆成独立片、单片 > max_width 按规则再拆、空片丢弃。"""
     out: list[str] = []
     for ch in chunks:
-        if _text_display_width(ch) <= max_width:
-            if ch:
-                out.append(ch)
-            continue
-        out.extend(c for c in cut_chunks(tokenize(ch), max_width=max_width, rebalance_tails=True) if c.strip())
+        for piece in _flatten_line_breaks(ch):
+            if _text_display_width(piece) <= max_width:
+                out.append(piece)
+                continue
+            out.extend(c for c in (clean(c) for c in cut_chunks(tokenize(piece), max_width=max_width, rebalance_tails=True)) if c)
     return out
 
 
@@ -669,6 +706,36 @@ def _align(
     return cues
 
 
+def _collapse_zero_duration(cues: list[Cue], *, floor_start: float | None = None, floor_end: float | None = None) -> list[Cue]:
+    """把零/极短时长（<10ms）的 cue 并入相邻片：文本合并（join_tokens，绝不丢字）、时间对齐；开头片文本带入下一片。
+
+    Provider 词时间非单调或超出 cue 窗口时，钳制会产出零时长 cue；不能交给出口过滤（那会丢正文）。
+    """
+    out: list[Cue] = []
+    prefix = ""
+    for c in cues:
+        start = max(c.start, out[-1].end) if out else c.start
+        if c.end - start < 0.01:
+            if out:
+                out[-1].text = join_tokens(tokenize(out[-1].text) + tokenize(c.text))
+                out[-1].end = max(out[-1].end, c.end)
+            else:
+                prefix = join_tokens(tokenize(prefix) + tokenize(c.text)) if prefix else c.text
+            continue
+        if prefix:
+            c.text = join_tokens(tokenize(prefix) + tokenize(c.text))
+            prefix = ""
+        out.append(Cue(text=c.text, start=start, end=max(c.end, start)))
+    if prefix and out:
+        out[-1].text = join_tokens(tokenize(out[-1].text) + tokenize(prefix))
+    if out:
+        if floor_start is not None:
+            out[0].start = floor_start
+        if floor_end is not None:
+            out[-1].end = max(floor_end, out[-1].start + 0.01)
+    return out
+
+
 def _map_chunks_to_words(chunks: list[str], word_cues: list[tuple[str, float, float]]) -> list[Cue] | None:
     """字符偏移映射（2026-11-29 计划 §6 Task 6，替代宽度比例猜时间）。
 
@@ -705,10 +772,8 @@ def _map_chunks_to_words(chunks: list[str], word_cues: list[tuple[str, float, fl
             continue
         start, end = _boundary(off), _boundary(off + n)
         off += n
-        if cues:
-            start = max(start, cues[-1].end)
-        cues.append(Cue(text=ch, start=start, end=max(end, start)))
-    return cues
+        cues.append(Cue(text=ch, start=start, end=end))
+    return _collapse_zero_duration(cues, floor_start=spans[0][2], floor_end=spans[-1][3])
 
 
 def _align_word_cues(
@@ -965,25 +1030,8 @@ def _split_long_cue(cue: Cue, max_width: float, max_cps: float, min_dur: float, 
                     c.end = max(cue.start, min(c.end, cue.end))
                 # 词时间超出本 cue 窗口时钳制会产出零时长子片：并入相邻片（文本合并、绝不丢字），
                 # 不能交给下游的零时长过滤（那会把正文直接丢掉）
-                merged: list[Cue] = []
-                prefix = ""  # 零时长的开头子片：文本带入下一片
-                for c in mapped:
-                    if c.end - max(c.start, (merged[-1].end if merged else cue.start)) < 0.01:
-                        if merged:
-                            merged[-1].text = join_tokens(tokenize(merged[-1].text) + tokenize(c.text))
-                            merged[-1].end = max(merged[-1].end, c.end)
-                        else:
-                            prefix = join_tokens(tokenize(prefix) + tokenize(c.text)) if prefix else c.text
-                        continue
-                    if prefix:
-                        c.text = join_tokens(tokenize(prefix) + tokenize(c.text))
-                        prefix = ""
-                    merged.append(c)
-                if prefix and merged:  # 理论边界：全部子片都零时长
-                    merged[-1].text = join_tokens(tokenize(merged[-1].text) + tokenize(prefix))
-                merged[0].start = cue.start
-                merged[-1].end = cue.end
-                return merged
+                merged = _collapse_zero_duration(mapped, floor_start=cue.start, floor_end=cue.end)
+                return merged or [cue]
 
     dur = cue.end - cue.start
     widths = [_text_display_width(ch) for ch in chunks]
@@ -1397,7 +1445,8 @@ def normalize_word_cues(
     # Step 1: 合并极近 token（end≈start <20ms）——仅限相邻 Latin 片段在原文中确属同一个词
     # （2026-11-29 计划 §2.5：修前对任意相邻 token 一律合并，连续中文词塌成一个词）。
     merged: list[tuple[str, float, float]] = []
-    _search_from = 0
+    _search_from = 0  # 原文中已定位到的位置（逐 token 前进，防"合并形态恰好更早出现"的误合并）
+    _prev_start = 0
     for text, start, end in word_cues:
         text = text.strip()
         if not text:
@@ -1407,12 +1456,15 @@ def normalize_word_cues(
             prev_text = merged[-1][0]
             combined = prev_text + text
             if _LATIN_ONLY_RE.fullmatch(prev_text) and _LATIN_ONLY_RE.fullmatch(text):
-                m = _whole_word_re(combined).search(reference_text, _search_from)
+                m = _whole_word_re(combined).search(reference_text, _prev_start)
                 if m:
                     merged[-1] = (combined, merged[-1][1], end)
                     _search_from = m.end()
                     _joined = True
         if not _joined:
+            m = _whole_word_re(text).search(reference_text, _search_from) if _LATIN_ONLY_RE.fullmatch(text) else None
+            if m:
+                _prev_start, _search_from = m.start(), m.end()
             merged.append((text, start, end))
 
     # Step 2: 标点吸附——游离标点贴到相邻词
@@ -1532,7 +1584,7 @@ def repair_llm_chunks(chunks: list[str], max_width: float) -> list[str] | None:
     - 单片 > max_width 按规则链再拆（尾段重平衡）
     - 只挪/只拆不删正文；全部为空 → None
     """
-    fixed = [c for c in chunks if c and c.strip()]
+    fixed = [piece for c in chunks if c and c.strip() for piece in _flatten_line_breaks(c)]
     if not fixed:
         return None
     for i in range(1, len(fixed)):

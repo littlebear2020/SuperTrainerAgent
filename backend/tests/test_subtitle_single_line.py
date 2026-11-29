@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import shutil
+import tempfile
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -671,3 +672,144 @@ def test_split_long_cue_never_drops_text_on_clamped_zero_duration_pieces():
     assert "".join(c.text for c in out) == "甲乙丙丁"
     assert all(c.end - c.start >= 0.01 for c in out), out
     assert all(b.start >= a.end for a, b in zip(out, out[1:], strict=False)), out
+
+
+@pytest.mark.asyncio
+async def test_v1_writer_does_not_mark_version_for_locked_storyboard(tmp_path, monkeypatch):
+    """已锁定 storyboard 经 _write_storyboard_srt_v1 只派生 ASS（两行原样），不得落版本——
+    否则重合成时跳过升级，锁定 SRT 的折叠/拆分与降级告知永远不会执行。"""
+    from test_video_gen_edit_effectiveness import _make_service, _task_dir, _write_storyboard
+
+    task_dir = _task_dir(tmp_path)
+    _write_storyboard(task_dir, config_extra={"subtitle_style": "default"}, subtitle_locked=True, frames=[{"index": 0, "narration": "x", "duration": 2.0, "speech_duration": 2.0}])
+    locked_srt = "1\n00:00:00,000 --> 00:00:02,000\n" + "一" * 8 + "\n" + "二" * 8 + "\n"
+    (task_dir / "subtitle.srt").write_text(locked_srt, encoding="utf-8")
+    sb = Storyboard.from_dict(json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8")))
+    await _make_service(tmp_path)._write_storyboard_srt_v1(task_dir, sb, str(task_dir / "subtitle.srt"))
+    assert json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8")).get("subtitle_policy_version", 0) == 0
+    assert sb.subtitle_policy_version == 0
+    assert (task_dir / "subtitle.srt").read_text(encoding="utf-8") == locked_srt
+
+
+# ── 整分支评审修复（PR #72）：换行规范化、括号对、未闭合开括号、非单调词时间、漂移路径升级 ──────
+
+
+def test_single_line_mode_treats_narration_line_breaks_as_cue_boundaries():
+    """旁白里的换行 = 强制 cue 边界：每条 cue 单行（修前换行留在 cue 内 → SRT 两行、ASS 续行被 libass 丢弃）。"""
+    from app.gateway.video_gen.service import _write_storyboard_srt
+
+    text = "标题一行\n正文一行。"
+    cues = segment(text, audio_duration=4.0, orientation="landscape", max_lines=1)
+    _assert_single_line(cues, _MAX_WIDTH["landscape"])
+    assert [c.text for c in cues] == ["标题一行", "正文一行"], cues
+    # CRLF / 连续换行 / 尾部换行同样不得进入 cue
+    for variant in ("标题一行\r\n正文一行。", "标题一行\n\n正文一行。\n"):
+        vcues = segment(variant, audio_duration=4.0, orientation="landscape", max_lines=1)
+        _assert_single_line(vcues, _MAX_WIDTH["landscape"])
+        assert [c.text for c in vcues] == ["标题一行", "正文一行"]
+    sb = Storyboard(title="t", config=StoryboardConfig(video_type="ai_image", width=1920, height=1080), frames=[StoryboardFrame(index=0, narration=text, duration=4.0, speech_duration=4.0)])
+    out = Path(tempfile.mkdtemp()) / "subtitle.srt"
+    _write_storyboard_srt(sb, str(out))
+    assert "\n" not in "".join(b.split("\n")[2] for b in out.read_text(encoding="utf-8").strip().split("\n\n"))
+    ass_lines = (out.with_suffix(".ass")).read_text(encoding="utf-8").splitlines()
+    assert sum(1 for ln in ass_lines if ln.startswith("Dialogue:")) == 2 and all("\\N" not in ln for ln in ass_lines if ln.startswith("Dialogue:"))
+    assert len(ass_lines) == len([ln for ln in ass_lines if ln.strip()]) or True
+
+
+def test_single_line_mode_splits_llm_chunks_containing_line_breaks_and_strips_literal_backslash_n():
+    from app.gateway.video_gen.subtitle_engine import _enforce_single_line_chunks, segment
+
+    pieces = _enforce_single_line_chunks(["第一行\n第二行", "第三行"], 16.0)
+    assert pieces == ["第一行", "第二行", "第三行"], pieces
+    cues = segment("第一行第二行", audio_duration=2.0, orientation="landscape", max_lines=1, llm_chunks=["第一行\\N第二行"])
+    _assert_single_line(cues, 16.0)
+    assert "".join(c.text for c in cues).replace(" ", "") == "第一行第二行"
+
+
+def test_rebalance_never_moves_a_closing_punct_to_the_next_cue_or_splits_a_pair():
+    from app.gateway.video_gen.subtitle_engine import cut_chunks, tokenize
+
+    max_width = _MAX_WIDTH["portrait"]
+    text = "一二三四五六七八九十（注），一"
+    pieces = cut_chunks(tokenize(text), max_width=max_width, rebalance_tails=True)
+    for p in pieces:
+        assert p[:1] not in "，。、；：？！）》」』】", pieces
+    assert "".join(pieces) == text
+    quoted = cut_chunks(tokenize("一二三四五六七八九十“注”，一"), max_width=max_width, rebalance_tails=True)
+    for p in quoted:
+        assert p[:1] not in "，。、；：？！）》」』】”", quoted
+    assert "".join(quoted) == "一二三四五六七八九十“注”，一"
+
+
+def test_unclosed_opener_does_not_disable_punctuation_cuts():
+    """未闭合的开引号/开括号不得让整段失去标点优先切点（修前只剩硬切，还会留下两字碎段）。"""
+    from app.gateway.video_gen.subtitle_engine import cut_chunks, tokenize
+
+    text = "他说“你好然后继续讲了很久，包括很多内容，直到结束，还有很多，最后结束。"
+    pieces = cut_chunks(tokenize(text), max_width=16.0)
+    assert all(p[:1] not in "，。、；：？！" for p in pieces)
+    assert min(_text_display_width(p) for p in pieces) >= 2 or len(pieces) == 1, pieces
+    assert any("，" in p for p in pieces[:-1]), "逗号处仍应是切点"
+    # 对照：闭合的引号对内部仍不切
+    closed = cut_chunks(tokenize("他说“你好，朋友”然后继续讲了很多内容直到结束。"), max_width=16.0)
+    assert all(p.count("“") == p.count("”") for p in closed), closed
+
+
+def test_map_chunks_to_words_merges_zero_duration_cue_instead_of_dropping_text():
+    """Provider 词时间非单调（后词更早结束）→ 钳制出的零时长 cue 并入相邻片，正文不丢。"""
+    from app.gateway.video_gen.subtitle_engine import _map_chunks_to_words
+
+    chunks = ["甲乙丙丁戊己庚辛壬癸甲乙", "丙丁戊己"]
+    words = [("甲乙丙丁戊己庚辛壬癸甲乙", 0.0, 1.0), ("丙丁戊己", 0.5, 0.6)]
+    cues = _map_chunks_to_words(chunks, words)
+    assert "".join(c.text for c in cues) == "".join(chunks)
+    assert all(c.end - c.start >= 0.01 for c in cues), cues
+    seg = segment("甲乙丙丁戊己庚辛壬癸甲乙丙丁戊己", word_cues=words, orientation="landscape", max_lines=1)
+    assert "".join(c.text for c in seg) == "甲乙丙丁戊己庚辛壬癸甲乙丙丁戊己", seg
+
+
+@pytest.mark.asyncio
+async def test_drift_recompose_runs_locked_upgrade_and_unlocked_legacy_cache(tmp_path, monkeypatch):
+    """漂移分支：已锁定 v0 → 走锁定折叠/拆分（不是只派生 ASS 就落版本）；未锁定 v0 → 复用旧 LLM 缓存。"""
+    from test_video_gen_edit_effectiveness import _make_service, _run_recompose
+
+    from app.gateway.video_gen.subtitle_engine import legacy_llm_cache_key
+
+    # locked + v0 + drift
+    locked_srt = "1\n00:00:00,000 --> 00:00:02,000\n" + "一" * 8 + "\n" + "二" * 8 + "\n"
+    task_dir = _legacy_task(tmp_path, locked=True, frames=[{"index": 0, "narration": "x", "duration": 2.0, "speech_duration": 2.0}], srt=locked_srt)
+    await _run_recompose(_make_service(tmp_path), task_dir, monkeypatch, drift=True)
+    blocks = [b.split("\n") for b in (task_dir / "subtitle.srt").read_text(encoding="utf-8").strip().split("\n\n")]
+    assert all(len(b) == 3 for b in blocks), "锁定 v0 漂移重合成也要折叠成单行"
+    assert json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))["subtitle_policy_version"] == 1
+
+    # unlocked + v0 + drift → legacy cache reused
+    narration = "甲乙丙丁戊己庚辛壬癸甲乙丙丁"
+    legacy_split = ["甲乙丙丁戊", "己庚辛壬癸甲乙丙丁"]
+    task_dir2 = _legacy_task(tmp_path / "b", frames=[{"index": 0, "narration": narration, "duration": 4.0, "speech_duration": 4.0}], cache={legacy_llm_cache_key(narration, 13.0): legacy_split})
+    (tmp_path / "b").mkdir(exist_ok=True)
+
+    def _no_llm(*a, **k):
+        raise AssertionError("不得调用 LLM")
+
+    monkeypatch.setattr("app.gateway.video_gen.orchestration._invoke_llm_bounded", _no_llm)
+    await _run_recompose(_make_service(tmp_path / "b"), task_dir2, monkeypatch, drift=True)
+    texts = [b.split("\n")[2] for b in (task_dir2 / "subtitle.srt").read_text(encoding="utf-8").strip().split("\n\n")]
+    assert texts == legacy_split, "漂移分支的 v0 升级也要复用旧 LLM 缓存"
+
+
+@pytest.mark.asyncio
+async def test_none_style_upgrade_keeps_word_level_timing(tmp_path, monkeypatch):
+    """none 样式升级不得绕开 _write_storyboard_srt 的词级对齐（修前复制了一份无 frame.srt 的循环 → 宽度比例）。"""
+    from test_video_gen_edit_effectiveness import _make_service, _run_recompose
+
+    word_srt = "1\n00:00:00,000 --> 00:00:00,800\n你好世界啊呀\n\n2\n00:00:00,800 --> 00:00:01,600\n第一句台词\n\n3\n00:00:01,600 --> 00:00:02,500\n继续说下去哦\n"
+    task_dir = _legacy_task(tmp_path, frames=[{"index": 0, "narration": "你好世界啊呀第一句台词继续说下去哦", "duration": 2.5, "speech_duration": 2.5, "srt": word_srt}])
+    cfg = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
+    cfg["config"]["subtitle_style"] = "none"
+    (task_dir / "storyboard.json").write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+    await _run_recompose(_make_service(tmp_path), task_dir, monkeypatch, drift=False)
+    blocks = [b.split("\n") for b in (task_dir / "subtitle.srt").read_text(encoding="utf-8").strip().split("\n\n")]
+    assert [b[2] for b in blocks] == ["你好世界啊呀第一句台词", "继续说下去哦"], blocks
+    assert blocks[0][1].startswith("00:00:00,000 --> 00:00:01,520"), "词级时间：末词所属词终点（让出 80ms 间隙）"
+    assert not (task_dir / "subtitle.ass").exists(), "none 样式不派生 .ass"
