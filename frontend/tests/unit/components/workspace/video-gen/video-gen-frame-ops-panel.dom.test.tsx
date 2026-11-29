@@ -79,6 +79,7 @@ function renderPanel(
     videoType?: string;
     taskStatus?: string;
     frame?: StoryboardFrameData;
+    regenPending?: boolean;
   } = {},
 ) {
   container = document.createElement("div");
@@ -95,7 +96,7 @@ function renderPanel(
           thumbVersion={1}
           refRecord={undefined}
           onVisualChanged={() => undefined}
-          regenPending={false}
+          regenPending={opts.regenPending ?? false}
           videoType={opts.videoType}
         />
       ) as ReactElement,
@@ -312,6 +313,16 @@ describe("E5 帧面板未保存编辑禁止付费重生", () => {
       frameIndex: 0,
       mode: "visual_only",
     });
+  });
+});
+
+describe("在途重生期间「上传替换」禁用（Trae 审查发现 2：后端对在途帧 409）", () => {
+  it("regenPending=true → 上传按钮禁用；false → 可点", () => {
+    renderPanel({ videoType: "ai_image", regenPending: true });
+    expect(findButton("上传替换").hasAttribute("disabled")).toBe(true);
+    act(() => root?.unmount());
+    renderPanel({ videoType: "ai_image", regenPending: false });
+    expect(findButton("上传替换").hasAttribute("disabled")).toBe(false);
   });
 });
 

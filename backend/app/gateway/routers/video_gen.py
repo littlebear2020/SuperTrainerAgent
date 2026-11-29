@@ -3165,6 +3165,10 @@ async def upload_frame_visual(
     _n_frames = len(_sb.get("frames", []))
     if frame_index < 0 or frame_index >= _n_frames:
         raise HTTPException(status_code=404, detail=f"Frame {frame_index} not found (0-{_n_frames - 1})")
+    # 2026-11-30：在途重生的帧不接受上传替换——重生后置验收失败时 _restore_frame_visual 的回滚
+    # 会把上传引用覆盖回重生前画面（与 dismiss 端点同口径同步 409，前端上传按钮同步禁用）
+    if (task_id, frame_index) in _regen_inflight:
+        raise HTTPException(status_code=409, detail="该镜正在重新生成，请等待完成后再操作")
 
     # Validate file type
     allowed_types = {"image/jpeg", "image/png", "image/webp", "video/mp4", "video/webm"}

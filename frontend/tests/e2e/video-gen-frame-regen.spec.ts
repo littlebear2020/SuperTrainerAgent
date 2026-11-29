@@ -416,6 +416,33 @@ test("进程重启式 stale running（读出折算 error、无阶段）：错误
   await expect(recomposeButton(page)).toBeEnabled({ timeout: 10_000 });
 });
 
+test("首见 running 且起始 visual_committed=true（跨轮次残留，如他处重生配音）：done 后提示「重新生成完成」、帧条不刷新", async ({
+  page,
+}) => {
+  const mock = mockVideoAPI(page);
+  seedReadyTask(mock);
+  // 该帧此前成功重生过画面（committed 持久保留），本次是别处发起的 audio_only（画面不动）
+  mock.upsertStoryboard(
+    TASK_ID,
+    storyboardFor("ai_image", [
+      frame(0),
+      frame(1, {
+        regen_state: "running",
+        regen_state_at: new Date().toISOString(),
+        visual_committed: true,
+      }),
+    ]),
+  );
+  await openDetail(page);
+  const oldThumb = await thumb(page).getAttribute("src");
+  mock.queueRegenOutcome(TASK_ID, FRAME, { state: "done", afterPolls: 2 });
+  await expect(page.getByText(`帧 ${FRAME_LABEL} 重新生成完成`)).toBeVisible({
+    timeout: 20_000,
+  });
+  await expect(page.getByText(UPDATED)).toHaveCount(0);
+  expect(await thumb(page).getAttribute("src")).toBe(oldThumb);
+});
+
 test("迟到的上一轮 done（regen_state_at < started_at）必须被忽略", async ({
   page,
 }) => {

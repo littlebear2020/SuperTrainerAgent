@@ -315,11 +315,12 @@ export function FrameOpsPanel({
                     : "当前状态不支持上传替换"
               }
             >
+              {/* 2026-11-30：在途重生的帧不接受上传替换（后端同步 409，避免验收回滚覆盖上传引用） */}
               <Button
                 size="sm"
                 variant="outline"
                 className="h-7 w-full text-xs"
-                disabled={!canUpload || uploadMut.isPending}
+                disabled={!canUpload || uploadMut.isPending || !!regenPending}
                 onClick={() => uploadRef.current?.click()}
               >
                 <Upload className="mr-1 h-3 w-3" />

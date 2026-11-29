@@ -1274,3 +1274,34 @@ async def test_audio_only_failure_before_tts_section_is_labelled_tts(tmp_path):
     with pytest.raises(RuntimeError) as ei2:
         await svc._regenerate_frame_staged("vg_ao_label", U, 1, task_dir, mode="visual_only")
     assert getattr(ei2.value, "regen_stage", None) == "visual"
+
+
+# ── 2026-11-30 跟进（Trae 审查发现 2）：在途重生的帧不接受上传替换 ──────────────
+
+
+@pytest.mark.asyncio
+async def test_upload_visual_rejects_frame_in_regen_inflight(tmp_path):
+    """同一帧「重生画面 + 上传替换」并发：后置验收失败的回滚会把上传引用覆盖回重生前画面——
+    upload-visual 对在途帧同步 409（与 dismiss 同口径），且不写文件、不改 storyboard。"""
+    import io
+
+    from starlette.datastructures import UploadFile
+
+    from app.gateway.routers import video_gen as router
+
+    svc = _make_service(tmp_path)
+    task_dir = _task_dir(tmp_path, "vg_upload", "ai_image")
+    _route_svc(svc, "ai_image")
+    before = _frame(task_dir, 1)
+    before_files = sorted(p.name for p in (task_dir / "visuals").iterdir())
+
+    router._regen_inflight[("vg_upload", 1)] = asyncio.current_task()
+    try:
+        up = UploadFile(filename="f.png", file=io.BytesIO(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32))
+        with pytest.raises(HTTPException) as ei:
+            await router.upload_frame_visual(_make_route_request(svc), "vg_upload", 1, file=up)
+        assert ei.value.status_code == 409
+    finally:
+        router._regen_inflight.pop(("vg_upload", 1), None)
+    assert _frame(task_dir, 1) == before
+    assert sorted(p.name for p in (task_dir / "visuals").iterdir()) == before_files
