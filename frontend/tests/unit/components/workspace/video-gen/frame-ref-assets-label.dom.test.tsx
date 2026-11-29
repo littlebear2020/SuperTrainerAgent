@@ -18,6 +18,8 @@ vi.mock("@/core/video-gen/hooks", () => ({
     data: undefined,
     reset: vi.fn(),
   }),
+  // PR3：放弃重生 hook——mock 缺它会整体炸
+  useDismissFrameRegen: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 
 import {

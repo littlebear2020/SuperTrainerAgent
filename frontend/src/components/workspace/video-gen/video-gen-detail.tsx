@@ -60,8 +60,10 @@ import {
 import { parseUnavailableFrames } from "@/core/video-gen/recomposeError";
 import {
   clearFrameRegenState,
+  hasRunningRegen,
   isRegenResolved,
   isRegenTimedOut,
+  regenBlockReasonFor,
 } from "@/core/video-gen/regenTrack";
 import { recomposeActionFor } from "@/core/video-gen/resume-actions";
 import {
@@ -222,10 +224,12 @@ export function VideoGenDetailPage() {
     projectQ.data?.character_sheets?.[0]?.id && courseId
       ? `/api/video/projects/${courseId}/character-sheets/${encodeURIComponent(projectQ.data.character_sheets[0].id)}/front`
       : undefined;
+  // 2026-11-29 PR3：failed 也展示——失败任务刷新/重新打开后仍可查看分镜与重试
   const showTimeline =
     task?.status === "ready" ||
     task?.status === "draft" ||
-    task?.status === "composing";
+    task?.status === "composing" ||
+    task?.status === "failed";
   const qc = useQueryClient();
   // H4: 单帧重生追踪（复用 preview 的泛型 Set tracker）——RQv5 共享 mutation 实例只跟踪
   // 最新一次 mutate；重生改异步后，释放由 storyboard 数据（regen_state）驱动。
@@ -235,10 +239,12 @@ export function VideoGenDetailPage() {
     track: trackRegenRaw,
     release: releaseRegen,
   } = usePreviewTracker();
-  const regenStartedAtRef = useRef(new Map<number, number>());
+  // 2026-11-29 PR3：本轮身份 = 服务端 started_at（202 响应 / 帧 regen_state_at），不再用本地点击时间判代
+  const regenStartedAtRef = useRef(new Map<number, string>());
+  const regenSeenAtRef = useRef(new Map<number, number>());
   const trackRegen = useCallback(
     (i: number) => {
-      regenStartedAtRef.current.set(i, Date.now());
+      regenSeenAtRef.current.set(i, Date.now());
       qc.setQueryData<StoryboardData>([STORYBOARD_KEY, params.taskId], (old) =>
         clearFrameRegenState(old, i),
       );
@@ -246,14 +252,22 @@ export function VideoGenDetailPage() {
     },
     [qc, params.taskId, trackRegenRaw],
   );
+  const trackRegenAccepted = useCallback((i: number, startedAt: string) => {
+    regenStartedAtRef.current.set(i, startedAt);
+  }, []);
   // FP1-10: draft 任务音频在后台生成——audioGenerating=false 时也要轮询到就绪，
   // 否则详情页 AudioPreviewBar 永远显示「旁白音频未准备」。
   // storyboardRefetchInterval 在 audio_ready/audio_error 后自停，不会空转。
+  const storyboardCache = qc.getQueryData<StoryboardData>([
+    STORYBOARD_KEY,
+    params.taskId,
+  ]);
   const { data: storyboard } = useStoryboardWithAudioPolling(
     showTimeline ? params.taskId : undefined,
     audioGenerating || task?.status === "draft",
     false,
-    regenPending.size > 0,
+    // 轮询条件：本地有 pending regen，或分镜里任一帧仍在 running（他标签页已 running / 运行中刷新页面）
+    regenPending.size > 0 || hasRunningRegen(storyboardCache),
   );
   // 2026-10-20 Task 4：帧数走服务端摘要（盘面 storyboard），镜头数来自渲染 manifest。
   const storyboardCounts = resolveStoryboardCounts(task, storyboard);
@@ -318,6 +332,21 @@ export function VideoGenDetailPage() {
   // F4: refresh video src when composing → ready transition (new mp4 on same URL)
   const [videoTimestamp, setVideoTimestamp] = useState(() => Date.now());
   const prevStatusRef = useRef<string | undefined>(undefined);
+  // 2026-11-29 PR3：交付 file_updated_at 变化也刷新（快速终态 / 直接 ready 场景下状态不跳变，
+  // 只靠 composing→ready 会漏掉新成片）
+  const prevFileUpdatedAtRef = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    const current = task?.delivery?.file_updated_at ?? null;
+    if (
+      prevFileUpdatedAtRef.current !== undefined &&
+      current !== prevFileUpdatedAtRef.current &&
+      task?.status === "ready" &&
+      current
+    ) {
+      setVideoTimestamp(Date.now());
+    }
+    prevFileUpdatedAtRef.current = current;
+  }, [task?.delivery?.file_updated_at, task?.status]);
   useEffect(() => {
     const prev = prevStatusRef.current;
     const current = task?.status;
@@ -334,15 +363,31 @@ export function VideoGenDetailPage() {
     }
   }, [storyboard?.audio_ready, audioGenerating]);
 
-  // H4: 重生释放——storyboard 轮询到 regen_state 终态（done/error）即结案；
-  // done 时破缩略图缓存 + 刷 task（dirty_frames 驱动「重新合成」按钮）；超时兜底。
+  // PR3：首见某帧 running（本页没有 POST 响应）→ 以其 regen_state_at 记为本页跟踪的 started_at，
+  // 之后只接受不早于它的终态；本地 300s 上限自停，不让所有任务永久轮询。
+  useEffect(() => {
+    const frames = storyboard?.frames ?? [];
+    for (const f of frames) {
+      if (f.regen_state !== "running" || regenPending.has(f.index)) continue;
+      regenStartedAtRef.current.set(
+        f.index,
+        f.regen_state_at ?? new Date().toISOString(),
+      );
+      regenSeenAtRef.current.set(f.index, Date.now());
+      trackRegenRaw(f.index);
+    }
+  }, [storyboard, regenPending, trackRegenRaw]);
+
+  // H4: 重生释放——storyboard 轮询到本轮 regen_state 终态（done/error，regen_state_at ≥ started_at）即结案；
+  // 迟到的上一轮 done/error 忽略；done 时破缩略图缓存 + 刷 task（dirty_frames 驱动「重新合成」按钮）；超时兜底。
   useEffect(() => {
     if (regenPending.size === 0) return;
     const frames = storyboard?.frames ?? [];
     for (const idx of Array.from(regenPending)) {
       const f = frames.find((fr) => fr.index === idx);
-      if (isRegenResolved(f)) {
+      if (isRegenResolved(f, regenStartedAtRef.current.get(idx))) {
         regenStartedAtRef.current.delete(idx);
+        regenSeenAtRef.current.delete(idx);
         releaseRegen(idx);
         if (f?.regen_state === "error") {
           toast.error(
@@ -350,6 +395,8 @@ export function VideoGenDetailPage() {
           );
           // P2-2: 重生失败 -> 高亮保留（口径与后端 D1 拦截一致：error 仍拦）
         } else {
+          // 202 已改为「已受理」提示，成功只在本次 done 到达时提示
+          toast.success(`帧 ${idx + 1} 画面已更新`);
           setThumbVersion(Date.now());
           // P2-2: 重生成功 -> 精确移除该帧的冲突高亮（不清全部，避免误伤其他待修帧）
           setConflictFrames((prev) => prev.filter((x) => x !== idx));
@@ -359,11 +406,13 @@ export function VideoGenDetailPage() {
         }
         continue;
       }
-      const startedAt = regenStartedAtRef.current.get(idx) ?? Date.now();
-      if (isRegenTimedOut(startedAt, Date.now())) {
+      const seenAt = regenSeenAtRef.current.get(idx) ?? Date.now();
+      if (isRegenTimedOut(seenAt, Date.now())) {
         regenStartedAtRef.current.delete(idx);
+        regenSeenAtRef.current.delete(idx);
         releaseRegen(idx);
-        toast.error(`帧 ${idx + 1} 重新生成超时，请重试`);
+        // 本地等待超时：明确提示可重试，不得永久停在 running（后端 stale 折算为 10 分钟）
+        toast.warning(`帧 ${idx + 1} 等待超时，可重试`);
       }
     }
   }, [storyboard, regenPending, releaseRegen, qc, params.taskId]);
@@ -884,16 +933,23 @@ export function VideoGenDetailPage() {
                   </span>
                 )}
                 {(() => {
+                  // 2026-11-29 PR3：帧重生在途 / 失败未解决时给出具体下一步（按阶段分流），
+                  // 与后端入口规则同口径；不为提升点击率绕开服务端保护
+                  const blockedFrame = storyboard?.frames
+                    ?.map((f) => ({ frame: f, reason: regenBlockReasonFor(f) }))
+                    .find((x) => x.reason);
                   const action = recomposeActionFor(task, {
                     // 字幕手改置锁也是「有待合成变更」（T6：曾只认 dirty_frames，
                     // 改字幕后按钮恒灰，新字幕烧不进成片）
                     subtitleLocked: storyboard?.subtitle_locked === true,
+                    blockedReason: blockedFrame?.reason ?? null,
                   });
                   if (!action.visible) return null;
                   return (
                     <Button
                       size="sm"
                       disabled={action.disabled || recomposeMut.isPending}
+                      title={action.blockedReason ?? undefined}
                       onClick={() => setConfirmRecompose(true)}
                     >
                       {recomposeMut.isPending ? (
@@ -961,6 +1017,7 @@ export function VideoGenDetailPage() {
                       refRecord={refRecord}
                       regenPending={regenPending.has(f.index)}
                       onRegenStart={trackRegen}
+                      onRegenAccepted={trackRegenAccepted}
                       onRegenSyncError={releaseRegen}
                       onVisualChanged={() => {
                         setThumbVersion(Date.now());

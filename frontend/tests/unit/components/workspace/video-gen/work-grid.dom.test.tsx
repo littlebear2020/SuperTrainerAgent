@@ -345,8 +345,9 @@ describe("WorkGrid", () => {
     expect(
       card.querySelector("[data-testid='work-card-actions']")?.className,
     ).toContain("mt-auto");
+    // PR3（2026-11-29）：缩略图 URL 以交付 file_updated_at 作版本参数——重合成后浏览器不再短时显示旧帧
     expect(document.querySelector("img")?.getAttribute("src")).toBe(
-      "/api/video/tasks/honest/thumbnail",
+      "/api/video/tasks/honest/thumbnail?v=2026-01-02T00%3A00%3A00Z",
     );
     expect(
       document.querySelector("[data-testid='work-grid']")?.className,

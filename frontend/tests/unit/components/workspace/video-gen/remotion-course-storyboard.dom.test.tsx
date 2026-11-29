@@ -69,6 +69,8 @@ vi.mock("@/core/video-gen/hooks", () => ({
   useAddFrame: () => ({ mutate: h.addFrameMutate }),
   useRenderFromDraft: () => ({ mutate: h.renderMutate, isPending: false }),
   useRegenerateFrame: () => ({ mutate: h.regenMutate, isPending: false }),
+  // PR3：放弃重生 hook——mock 缺它会整体炸
+  useDismissFrameRegen: () => ({ mutate: vi.fn(), isPending: false }),
   useUploadFrameVisual: () => ({ mutate: h.uploadMutate, isPending: false }),
   // B3（2026-10-07 遗留批）起 FrameAudioButton 消费此 hook——mock 缺它会整体炸（25/25）
   useGenerateAudio: () => ({ mutate: vi.fn(), isPending: false }),

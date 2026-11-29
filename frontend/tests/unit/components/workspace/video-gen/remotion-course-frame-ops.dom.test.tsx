@@ -56,11 +56,13 @@ vi.mock("@/core/video-gen/hooks", () => ({
       onSyncError?: (frameIndex: number) => void;
     },
   ) => {
-    // 素材区合并后本组件经共享 AssetArea 二次调用本 hook（无 opts）——
-    // 只记录带 opts 的调用（重生配音），不随后者覆盖。
-    if (opts) h.regenOpts = opts;
+    // 素材区合并后本组件经共享 AssetArea 二次调用本 hook（PR3 起带 onAccepted）——
+    // 只记录带 onMutate/onSyncError 的调用（重生配音），不随后者覆盖。
+    if (opts?.onMutate || opts?.onSyncError) h.regenOpts = opts;
     return { mutate: h.regenMutate, isPending: false };
   },
+  // PR3：放弃重生 hook——mock 缺它会整体炸
+  useDismissFrameRegen: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 
 vi.mock("@/core/video-gen/api", () => ({
@@ -401,18 +403,15 @@ describe("RemotionCourseFrameOps", () => {
       mkFrame({ local_visual_path: "visuals/img_0003.png" }),
     );
     await click(findButton(container, "重新生成配图"));
-    expect(h.regenMutate).toHaveBeenCalledWith(
-      { frameIndex: 0, mode: "visual_only" },
-      expect.objectContaining({ onSuccess: expect.any(Function) }),
-    );
+    expect(h.regenMutate).toHaveBeenCalledWith({
+      frameIndex: 0,
+      mode: "visual_only",
+    });
     expect(h.regenerateFrame).not.toHaveBeenCalled();
-    // 成功回调链：hook 失效 storyboard + 组件侧 onVisualChanged（详情页刷新兜底）
-    const cb = h.regenMutate.mock.calls[0]?.[1] as
-      | { onSuccess?: () => void }
-      | undefined;
-    cb?.onSuccess?.();
-    expect(onVisualChanged).toHaveBeenCalledTimes(1);
-    expect(h.toastSuccess).toHaveBeenCalledWith("已重新生成配图");
+    // PR3（2026-11-29）：202 只是受理——不得当成功：不弹「已重新生成」、不触发 onVisualChanged；
+    // 成功文案与预览刷新改由详情页在本轮 done 时统一处理
+    expect(onVisualChanged).not.toHaveBeenCalled();
+    expect(h.toastSuccess).not.toHaveBeenCalled();
   });
 
   it("重新生成失败：错误 toast 由 useRegenerateFrame 统一承担（组件不再自管错误路径）", async () => {

@@ -13,6 +13,8 @@ vi.mock("@/core/video-gen/hooks", () => ({
     isPending: false,
     variables: undefined,
   }),
+  // PR3：放弃重生 hook——mock 缺它会整体炸
+  useDismissFrameRegen: () => ({ mutate: vi.fn(), isPending: false }),
   useUploadFrameVisual: () => ({
     mutate: vi.fn(),
     isPending: false,

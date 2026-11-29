@@ -34,6 +34,16 @@ function resolveCoverState(
   return file ? "default" : "empty";
 }
 
+function withVersionParam(
+  url: string | null | undefined,
+  version: string | null | undefined,
+): string | null {
+  if (!url) return null;
+  if (!version) return url;
+  const sep = url.includes("?") ? "&" : "?";
+  return `${url}${sep}v=${encodeURIComponent(version)}`;
+}
+
 export function formatFileSize(size: number | null): string {
   if (size === null) return "—";
   if (size < 1024) return `${size} B`;
@@ -67,9 +77,11 @@ export function WorkMedia({
   const unknown = work.agentDeliveryState === "unknown";
   const coverFile = selectWorkCoverFile(work);
   // ready 且 artifact_missing 时在计算任何 URL 之前拦截：缩略图/成片/下载零请求。
+  // PR3（2026-11-29）：缩略图 URL 恒为 /thumbnail，重合成后浏览器会按启发式缓存短时显示旧帧；
+  // 以交付 file_updated_at 作版本参数——文件本身已是新帧，版本变了就重取。
   const taskThumbnail =
     !missing && task?.status === "ready" && !task.artifact_missing
-      ? task.thumbnail_url
+      ? withVersionParam(task.thumbnail_url, task.delivery?.file_updated_at)
       : null;
   const imageUrl = missing
     ? null
