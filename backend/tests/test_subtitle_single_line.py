@@ -822,3 +822,54 @@ def test_rebalance_moves_closing_punct_run_together_with_the_token_before_it():
     pieces = cut_chunks(tokenize("一二三四五六七八九十甲乙，一"), max_width=13.0, rebalance_tails=True)
     assert "".join(pieces) == "一二三四五六七八九十甲乙，一"
     assert pieces == ["一二三四五六七八九十甲", "乙，一"], pieces
+
+
+# ── OCR 第 4 轮（PR #72）：有损解析不覆盖用户 SRT、strict 先删陈旧 ASS、零时长并入检宽 ──────────
+
+
+@pytest.mark.asyncio
+async def test_locked_upgrade_refuses_to_overwrite_user_srt_on_lossy_parse(tmp_path, monkeypatch):
+    """锁定 SRT 里有解析器会丢弃的短块（只有 2 行、无正文）→ 解析条数 ≠ --> 数：不得用有损结果覆盖用户 SRT，给可操作错误。"""
+    from test_video_gen_edit_effectiveness import _make_service, _run_recompose
+
+    lossy_srt = "1\n00:00:00,000 --> 00:00:02,000\n用户手改的第一条\n\n2\n00:00:02,000 --> 00:00:03,000\n\n3\n00:00:03,000 --> 00:00:04,000\n用户手改的第三条\n"
+    task_dir = _legacy_task(tmp_path, locked=True, frames=[{"index": 0, "narration": "x", "duration": 4.0, "speech_duration": 4.0}], srt=lossy_srt)
+    with pytest.raises(ValueError, match="字幕升级失败"):
+        await _run_recompose(_make_service(tmp_path), task_dir, monkeypatch, drift=False)
+    assert (task_dir / "subtitle.srt").read_text(encoding="utf-8") == lossy_srt, "有损解析不得覆盖用户锁定 SRT"
+    assert json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8")).get("subtitle_policy_version", 0) == 0
+    # 对照：CRLF 文件按通用换行读取，解析完整 → 正常升级
+    crlf_srt = "1\r\n00:00:00,000 --> 00:00:02,000\r\n用户手改的第一条\r\n\r\n2\r\n00:00:02,000 --> 00:00:04,000\r\n用户手改的第二条\r\n"
+    task_dir2 = _legacy_task(tmp_path / "crlf", locked=True, frames=[{"index": 0, "narration": "x", "duration": 4.0, "speech_duration": 4.0}], srt=crlf_srt)
+    (tmp_path / "crlf").mkdir(exist_ok=True)
+    await _run_recompose(_make_service(tmp_path / "crlf"), task_dir2, monkeypatch, drift=False)
+    assert json.loads((task_dir2 / "storyboard.json").read_text(encoding="utf-8"))["subtitle_policy_version"] == 1
+
+
+@pytest.mark.asyncio
+async def test_strict_ass_failure_removes_stale_ass_before_raising(tmp_path, monkeypatch):
+    """升级路径 ASS 派生失败：阻止派发的同时也要删掉陈旧 .ass（不留「新 SRT + 旧两行 ASS」混搭）。"""
+    from test_video_gen_edit_effectiveness import _make_service, _run_recompose
+
+    task_dir = _legacy_task(tmp_path, frames=[{"index": 0, "narration": "甲乙丙丁戊己庚辛壬癸甲乙丙丁", "duration": 4.0, "speech_duration": 4.0}])
+    (task_dir / "subtitle.ass").write_text("STALE TWO-LINE ASS", encoding="utf-8")
+
+    def _boom(*a, **k):
+        raise RuntimeError("libass exploded")
+
+    monkeypatch.setattr("app.gateway.video_gen.subtitle_engine.write_ass", _boom)
+    with pytest.raises(ValueError, match="字幕生成失败，未重新合成"):
+        await _run_recompose(_make_service(tmp_path), task_dir, monkeypatch, drift=False)
+    assert not (task_dir / "subtitle.ass").exists()
+
+
+def test_collapse_zero_duration_does_not_overflow_single_line_width():
+    """零时长 cue 并入相邻片不得超出单行宽：并不下时保留为极短独立 cue（不丢字、不溢出）。"""
+    from app.gateway.video_gen.subtitle_engine import _align_word_cues
+
+    text = "一" * 12 + "二" * 12  # portrait 13：两片各 12 宽
+    words = [("一" * 12, 0.0, 1.0), ("二" * 12, 0.5, 0.6)]  # 第二片钳制后零时长；并入会 24 > 13
+    cues = _align_word_cues(["一" * 12, "二" * 12], words, 13.0)
+    assert "".join(c.text for c in cues) == text
+    assert all(_text_display_width(c.text) <= 13.0 for c in cues), cues
+    assert all(c.end - c.start >= 0.01 for c in cues), cues

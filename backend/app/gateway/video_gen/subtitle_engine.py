@@ -712,10 +712,11 @@ def _align(
     return cues
 
 
-def _collapse_zero_duration(cues: list[Cue], *, floor_start: float | None = None, floor_end: float | None = None) -> list[Cue]:
+def _collapse_zero_duration(cues: list[Cue], *, floor_start: float | None = None, floor_end: float | None = None, max_width: float | None = None) -> list[Cue]:
     """把零/极短时长（<10ms）的 cue 并入相邻片：文本合并（join_tokens，绝不丢字）、时间对齐；开头片文本带入下一片。
 
     Provider 词时间非单调或超出 cue 窗口时，钳制会产出零时长 cue；不能交给出口过滤（那会丢正文）。
+    max_width（单行模式）：并入后会超出单行宽则不并——保留为 10ms 的独立 cue（不丢字、不溢出画面）。
     """
     out: list[Cue] = []
     prefix = ""
@@ -723,10 +724,20 @@ def _collapse_zero_duration(cues: list[Cue], *, floor_start: float | None = None
         start = max(c.start, out[-1].end) if out else c.start
         if c.end - start < 0.01:
             if out:
-                out[-1].text = join_tokens(tokenize(out[-1].text) + tokenize(c.text))
+                merged_text = join_tokens(tokenize(out[-1].text) + tokenize(c.text))
+                if max_width is not None and _text_display_width(merged_text) > max_width:
+                    c.text, c.start, c.end = c.text, out[-1].end, out[-1].end + 0.01
+                    out.append(c)
+                    continue
+                out[-1].text = merged_text
                 out[-1].end = max(out[-1].end, c.end)
             else:
-                prefix = join_tokens(tokenize(prefix) + tokenize(c.text)) if prefix else c.text
+                cand = join_tokens(tokenize(prefix) + tokenize(c.text)) if prefix else c.text
+                if max_width is not None and _text_display_width(cand) > max_width:
+                    c.start, c.end = c.start, c.start + 0.01
+                    out.append(c)
+                    continue
+                prefix = cand
             continue
         if prefix:
             c.text = join_tokens(tokenize(prefix) + tokenize(c.text))
@@ -742,7 +753,7 @@ def _collapse_zero_duration(cues: list[Cue], *, floor_start: float | None = None
     return out
 
 
-def _map_chunks_to_words(chunks: list[str], word_cues: list[tuple[str, float, float]]) -> list[Cue] | None:
+def _map_chunks_to_words(chunks: list[str], word_cues: list[tuple[str, float, float]], max_width: float | None = None) -> list[Cue] | None:
     """字符偏移映射（2026-11-29 计划 §6 Task 6，替代宽度比例猜时间）。
 
     正文（去空白/标点、小写）的每个字符偏移 ↔ Provider 词的字符区间 ↔ 词的 start/end。
@@ -779,7 +790,7 @@ def _map_chunks_to_words(chunks: list[str], word_cues: list[tuple[str, float, fl
         start, end = _boundary(off), _boundary(off + n)
         off += n
         cues.append(Cue(text=ch, start=start, end=end))
-    return _collapse_zero_duration(cues, floor_start=spans[0][2], floor_end=spans[-1][3])
+    return _collapse_zero_duration(cues, floor_start=spans[0][2], floor_end=spans[-1][3], max_width=max_width)
 
 
 def _align_word_cues(
@@ -794,7 +805,7 @@ def _align_word_cues(
     """
     if not word_cues:
         return [Cue(text=ch, start=0.0, end=0.0) for ch in chunks]
-    mapped = _map_chunks_to_words(chunks, word_cues)
+    mapped = _map_chunks_to_words(chunks, word_cues, max_width)
     if mapped is not None:
         return mapped
     logger.info("subtitle word-cue text mismatch → width-ratio fallback (%d chunks / %d words)", len(chunks), len(word_cues))
@@ -1029,14 +1040,14 @@ def _split_long_cue(cue: Cue, max_width: float, max_cps: float, min_dur: float, 
     if word_cues:
         window = _win or [w for w in word_cues if w[2] > cue.start + 1e-6 and w[1] < cue.end - 1e-6]
         if window:
-            mapped = _map_chunks_to_words(chunks, window)
+            mapped = _map_chunks_to_words(chunks, window, max_width)
             if mapped is not None:
                 for c in mapped:
                     c.start = max(cue.start, min(c.start, cue.end))
                     c.end = max(cue.start, min(c.end, cue.end))
                 # 词时间超出本 cue 窗口时钳制会产出零时长子片：并入相邻片（文本合并、绝不丢字），
                 # 不能交给下游的零时长过滤（那会把正文直接丢掉）
-                merged = _collapse_zero_duration(mapped, floor_start=cue.start, floor_end=cue.end)
+                merged = _collapse_zero_duration(mapped, floor_start=cue.start, floor_end=cue.end, max_width=max_width)
                 return merged or [cue]
 
     dur = cue.end - cue.start
