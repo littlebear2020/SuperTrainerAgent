@@ -1256,3 +1256,21 @@ async def test_waiter_cancellation_does_not_break_starter(tmp_path, monkeypatch)
     finally:
         gate.set()
         _regen_inflight.pop(("vg_cancel", 1), None)
+
+
+@pytest.mark.asyncio
+async def test_audio_only_failure_before_tts_section_is_labelled_tts(tmp_path):
+    """audio_only 的前置代码（payload 解析等）抛错不得标成 visual——否则放弃与 audio_only 都不可用，只剩付费 all 重试。"""
+    svc = _make_service(tmp_path)
+    task_dir = _task_dir(tmp_path, "vg_ao_label", "ai_image")
+
+    async def _boom(*a, **k):
+        raise RuntimeError("payload broken")
+
+    svc._regenerate_frame = _boom
+    with pytest.raises(RuntimeError) as ei:
+        await svc._regenerate_frame_staged("vg_ao_label", U, 1, task_dir, mode="audio_only")
+    assert getattr(ei.value, "regen_stage", None) == "tts"
+    with pytest.raises(RuntimeError) as ei2:
+        await svc._regenerate_frame_staged("vg_ao_label", U, 1, task_dir, mode="visual_only")
+    assert getattr(ei2.value, "regen_stage", None) == "visual"

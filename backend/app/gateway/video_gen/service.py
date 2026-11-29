@@ -4936,7 +4936,9 @@ class VideoGenService(BaseTaskService):
         阶段由 ``_regenerate_frame`` 在各段边界写入 ``_stage`` 盒子；异常类型不变，路由据此写
         regen_failed_stage。直接调用 ``_regenerate_frame`` 的既有调用方/测试不受影响。
         """
-        stage = ["visual"]
+        # 起始阶段按模式：audio_only 不碰画面，前置代码抛错若标成 visual，放弃（未提交才可用）与 audio_only（入口规则）
+        # 都走不通，用户只剩付费的 all 重试。
+        stage = ["tts" if mode == "audio_only" else "visual"]
         try:
             return await self._regenerate_frame(task_id, user_id, frame_index, task_dir, mode, asset_tag=asset_tag, _stage=stage)
         except Exception as exc:
