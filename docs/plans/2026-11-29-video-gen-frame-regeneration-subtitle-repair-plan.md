@@ -231,31 +231,31 @@ VIDEO regen_state=done，dirty_marked=1，disk_visual_url=旧 URL，disk_local_p
 
 ### Task 9：修复单镜状态与媒体回显
 
-- [ ] 修正 `regenerateFrame` 返回类型为真实 202 判别联合 `{status: "started", mode, started_at} | {status: "already_running", started_at}`（`started_at` = 服务端写入 running 时的 `regen_state_at`，PR1 提供）；同步修正 API/组件测试，不允许类型继续虚构同步返回 storyboard。
-- [ ] `showTimeline` 纳入 `failed`，确保失败任务刷新后仍可查看分镜与重试；轮询条件 = 本地有 pending regen **或** storyboard 任一帧 `regen_state === "running"`（后者带 300s 上限自停），覆盖他标签页已 running 与运行中刷新页面；不让所有失败任务永久轮询。本地 300s 超时停止轮询时必须显示“等待超时，可重试”并保留刷新入口（后端 stale 折算为 10 分钟），不得永久停在 running。
-- [ ] 本轮身份 = 响应的 `started_at`：只有 `regen_state ∈ {done, error}` 且该帧 `regen_state_at ≥ started_at` 时才释放 pending、刷新帧条与面板；迟到的上一轮 done/error 忽略。`started_at` 来源三种：POST 202 响应值；`already_running` 响应值；页面刷新后首见某帧 `running`（本页没有 POST 响应）时，取该帧当时的 `regen_state_at` 记为本页跟踪的 `started_at`，之后只接受不早于它的终态。媒体刷新用 `regen_state_at` 作版本参数（`Cache-Control: no-cache` + 版本参数）；**不以 URL/本地路径是否变化作为成功判据**（本地文件名固定、Provider 可能返回同 URL）——成功真实性由 PR1 后端不变量保证。部分成功也必须显示真实新素材，同时展示后续阶段失败。本条是过渡实现：若 pending 代际计划先合入，改用其服务端 `generation` 契约，不平行再造。
-- [ ] 删除“done 但指纹未变 = 契约违例”的前端判定（§2.3：会误伤同 URL/固定文件名的合法成功）；`types.ts` 已有 `regen_state_at`（`:163`），只新增 `regen_failed_stage`、`visual_committed` 字段。
-- [ ] 本地视觉路由继续 `Cache-Control: no-cache` + 版本参数；图片和视频都补加载失败态，不能静默停留在空白播放器。
-- [ ] 作品缩略图 URL 使用现有 `delivery.file_updated_at` 派生版本；查看器的媒体 key/URL 随当前交付时间更新，解决固定 URL 旧图。完成后勾掉 findings backlog 中 2026-11-28「缩略图 URL 缓存失效未处理」条目。
-- [ ] 主成片保留 composing→ready 刷新，并以交付 `file_updated_at` 变化补足快速终态/直接 ready 场景；若 generation 计划已先合入，则改用其 generation 契约，不平行再造一套。
+- [x] 修正 `regenerateFrame` 返回类型为真实 202 判别联合 `{status: "started", mode, started_at} | {status: "already_running", started_at}`（`started_at` = 服务端写入 running 时的 `regen_state_at`，PR1 提供）；同步修正 API/组件测试，不允许类型继续虚构同步返回 storyboard。
+- [x] `showTimeline` 纳入 `failed`，确保失败任务刷新后仍可查看分镜与重试；轮询条件 = 本地有 pending regen **或** storyboard 任一帧 `regen_state === "running"`（后者带 300s 上限自停），覆盖他标签页已 running 与运行中刷新页面；不让所有失败任务永久轮询。本地 300s 超时停止轮询时必须显示“等待超时，可重试”并保留刷新入口（后端 stale 折算为 10 分钟），不得永久停在 running。
+- [x] 本轮身份 = 响应的 `started_at`：只有 `regen_state ∈ {done, error}` 且该帧 `regen_state_at ≥ started_at` 时才释放 pending、刷新帧条与面板；迟到的上一轮 done/error 忽略。`started_at` 来源三种：POST 202 响应值；`already_running` 响应值；页面刷新后首见某帧 `running`（本页没有 POST 响应）时，取该帧当时的 `regen_state_at` 记为本页跟踪的 `started_at`，之后只接受不早于它的终态。媒体刷新用 `regen_state_at` 作版本参数（`Cache-Control: no-cache` + 版本参数）；**不以 URL/本地路径是否变化作为成功判据**（本地文件名固定、Provider 可能返回同 URL）——成功真实性由 PR1 后端不变量保证。部分成功也必须显示真实新素材，同时展示后续阶段失败。本条是过渡实现：若 pending 代际计划先合入，改用其服务端 `generation` 契约，不平行再造。
+- [x] 删除“done 但指纹未变 = 契约违例”的前端判定（§2.3：会误伤同 URL/固定文件名的合法成功）；`types.ts` 已有 `regen_state_at`（`:163`），只新增 `regen_failed_stage`、`visual_committed` 字段。
+- [x] 本地视觉路由继续 `Cache-Control: no-cache` + 版本参数；图片和视频都补加载失败态，不能静默停留在空白播放器。
+- [x] 作品缩略图 URL 使用现有 `delivery.file_updated_at` 派生版本；查看器的媒体 key/URL 随当前交付时间更新，解决固定 URL 旧图。完成后勾掉 findings backlog 中 2026-11-28「缩略图 URL 缓存失效未处理」条目。
+- [x] 主成片保留 composing→ready 刷新，并以交付 `file_updated_at` 变化补足快速终态/直接 ready 场景；若 generation 计划已先合入，则改用其 generation 契约，不平行再造一套。
 
 ### Task 10：统一受理与终态反馈
 
-- [ ] 202 仅显示“已受理/正在生成”，最终成功只能由本次 `regen_state=done` 触发；同步 4xx、异步 error、超时分别可重试且原因可见。
-- [ ] 修复 Remotion 素材区把 202 当成功的问题；以其本次服务端时间戳判代，done/error 后再更新预览和 toast。
-- [ ] 重合成按钮在已有 regen in-flight、pending 旁白、regen error 时给出具体下一步；regen error 帧按 stage 分流：`stage=visual` → 重试，或「放弃重生、沿用旧画面」后再合成；`stage ∈ {tts, srt}` → 「重配配音」（`audio_only`），不显示放弃；对 error 帧发起非覆盖操作收到 409 时，直接展示服务端文案（先重试原阶段或放弃），不另造一套本地判断；不得为提升点击率删除服务端保护。
-- [ ] 新增「放弃重生、沿用旧画面」按钮：仅 `regen_state=error` 且 `regen_failed_stage === "visual"` 且 `visual_committed === false` 的帧显示，二次确认文案明确“将沿用重生前的画面（本次未生成新画面）”；成功后该帧状态清空、帧条仍显示旧镜、不弹“画面已更新”。`visual_committed === true` 的 error 帧不显示放弃，下一步为重试画面。
-- [ ] 补 `ass_warning` API 类型和两个保存成功回调的警示反馈；SRT 已保存与 ASS 待重试分开描述。
-- [ ] 保留现有确认弹层与手动重合成，不新增自动收费操作。
+- [x] 202 仅显示“已受理/正在生成”，最终成功只能由本次 `regen_state=done` 触发；同步 4xx、异步 error、超时分别可重试且原因可见。
+- [x] 修复 Remotion 素材区把 202 当成功的问题；以其本次服务端时间戳判代，done/error 后再更新预览和 toast。
+- [x] 重合成按钮在已有 regen in-flight、pending 旁白、regen error 时给出具体下一步；regen error 帧按 stage 分流：`stage=visual` → 重试，或「放弃重生、沿用旧画面」后再合成；`stage ∈ {tts, srt}` → 「重配配音」（`audio_only`），不显示放弃；对 error 帧发起非覆盖操作收到 409 时，直接展示服务端文案（先重试原阶段或放弃），不另造一套本地判断；不得为提升点击率删除服务端保护。
+- [x] 新增「放弃重生、沿用旧画面」按钮：仅 `regen_state=error` 且 `regen_failed_stage === "visual"` 且 `visual_committed === false` 的帧显示，二次确认文案明确“将沿用重生前的画面（本次未生成新画面）”；成功后该帧状态清空、帧条仍显示旧镜、不弹“画面已更新”。`visual_committed === true` 的 error 帧不显示放弃，下一步为重试画面。
+- [x] 补 `ass_warning` API 类型和两个保存成功回调的警示反馈；SRT 已保存与 ASS 待重试分开描述。
+- [x] 保留现有确认弹层与手动重合成，不新增自动收费操作。
 
 ### Task 11：真实浏览器行为验收（mock 零付费）
 
-- [ ] 扩展 `mock-video-api.ts`，支持 running→done/error、每镜新旧 URL/本地路径、dirty 增减、重合成延迟/失败、交付时间变化；先证明夹具确实能控制终态和乱序。
-- [ ] AI 生图与 AI 生视频分别覆盖：保存提示词 → 单镜重生 → 轮询 → 新镜画面可见 → 重新合成 → 新成片/缩略图刷新。
-- [ ] 覆盖目标镜失败：无假成功 toast、旧镜保留、错误可见、失败页刷新后仍可操作、重合成不会拿旧镜冒充新镜。
-- [ ] 覆盖部分成功、重复点击、迟到上一轮 done（`regen_state_at < started_at`，必须被忽略）、进程重启式 stale running、运行中刷新页面后到达终态、`already_running`（他标签页在跑，按其 `started_at` 判代）、本地轮询超时后显示“等待超时，可重试”、failed 直开页面、移动端无横向溢出。
-- [ ] 覆盖 error 帧「放弃重生、沿用旧画面」：二次确认 → 状态清空 → 重合成按钮可用 → 成片仍为旧镜；`stage=tts` 的 error 帧不显示放弃按钮、显示「重配配音」；`stage=visual` 但 `visual_committed=true` 的帧同样不显示放弃；`mock-video-api.ts` 补 `started_at`/`regen_state_at`/`regen_failed_stage`/`visual_committed` 字段与乱序终态，以及“刷新后首见 running → 以其 `regen_state_at` 为基线 → 终态到达”的序列。
-- [ ] 覆盖字幕编辑器旧双行数据打开/保存后变单行，以及 `ass_warning` 不冒纯成功。
+- [x] 扩展 `mock-video-api.ts`，支持 running→done/error、每镜新旧 URL/本地路径、dirty 增减、重合成延迟/失败、交付时间变化；先证明夹具确实能控制终态和乱序。
+- [x] AI 生图与 AI 生视频分别覆盖：保存提示词 → 单镜重生 → 轮询 → 新镜画面可见 → 重新合成 → 新成片/缩略图刷新。
+- [x] 覆盖目标镜失败：无假成功 toast、旧镜保留、错误可见、失败页刷新后仍可操作、重合成不会拿旧镜冒充新镜。
+- [x] 覆盖部分成功、重复点击、迟到上一轮 done（`regen_state_at < started_at`，必须被忽略）、进程重启式 stale running、运行中刷新页面后到达终态、`already_running`（他标签页在跑，按其 `started_at` 判代）、本地轮询超时后显示“等待超时，可重试”、failed 直开页面、移动端无横向溢出。
+- [x] 覆盖 error 帧「放弃重生、沿用旧画面」：二次确认 → 状态清空 → 重合成按钮可用 → 成片仍为旧镜；`stage=tts` 的 error 帧不显示放弃按钮、显示「重配配音」；`stage=visual` 但 `visual_committed=true` 的帧同样不显示放弃；`mock-video-api.ts` 补 `started_at`/`regen_state_at`/`regen_failed_stage`/`visual_committed` 字段与乱序终态，以及“刷新后首见 running → 以其 `regen_state_at` 为基线 → 终态到达”的序列。
+- [x] 覆盖字幕编辑器旧双行数据打开/保存后变单行，以及 `ass_warning` 不冒纯成功。
 - [ ] 完成 PR3 changelog（含「验收记录」），走分支 + PR + OCR。
 
 ## 8. 总体验证与交付门禁
