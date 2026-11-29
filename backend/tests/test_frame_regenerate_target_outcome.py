@@ -9,6 +9,7 @@ import asyncio
 import base64
 import hashlib
 import json
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -877,3 +878,94 @@ async def test_next_regen_start_cleans_residual_orphans(tmp_path):
     assert not (task_dir / "visuals" / "img_0001.png").exists()
     assert (task_dir / "visuals" / "img_0002_1700000000000.png").exists()
     assert f["regen_state"] == "done"
+
+
+# ── OCR 评审修复（PR #71）：并发竞态与过期快照 ─────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_route_concurrent_requests_dispatch_exactly_one_bg(tmp_path, monkeypatch):
+    """写 running 的 await 落在 inflight 检查与登记之间时，两个并发请求不得都派发 bg（先占位登记再 await）。"""
+    from app.gateway.routers.video_gen import _regen_inflight, regenerate_frame
+
+    svc = _make_service(tmp_path)
+    task_dir = _task_dir(tmp_path, "vg_race2", "ai_image")
+    _route_svc(svc, "ai_image")
+    svc.repo.add_dirty_frame = AsyncMock()
+    real_set = svc._set_regen_state
+
+    async def _slow_set(*a, **k):
+        await asyncio.sleep(0.05)  # 模拟等 _sb_write_lock
+        return await real_set(*a, **k)
+
+    monkeypatch.setattr(svc, "_set_regen_state", _slow_set)
+    gate = asyncio.Event()
+    calls = []
+
+    async def _blocked(*args, **kwargs):
+        calls.append(1)
+        await gate.wait()
+        return {"frame_index": 1}
+
+    svc._regenerate_frame = _blocked
+    try:
+        r1, r2 = await asyncio.gather(regenerate_frame(_make_route_request(svc), "vg_race2", 1), regenerate_frame(_make_route_request(svc), "vg_race2", 1))
+        statuses = sorted(r["status"] for r in (r1, r2))
+        assert statuses == ["already_running", "started"], statuses
+        started = next(r for r in (r1, r2) if r["status"] == "started")
+        assert next(r for r in (r1, r2) if r["status"] == "already_running")["started_at"] == started["started_at"]
+        await asyncio.sleep(0.01)
+        assert calls == [1], "两个并发请求只允许派发一个 bg"
+        assert _frame(task_dir, 1)["regen_state_at"] == started["started_at"], "帧上的时间戳须与 started_at 一致（只写了一次 running）"
+        gate.set()
+        await _await_bg("vg_race2", 1)
+    finally:
+        gate.set()
+        _regen_inflight.pop(("vg_race2", 1), None)
+
+
+@pytest.mark.asyncio
+async def test_dismiss_rechecks_state_inside_updater(tmp_path):
+    """校验与写入之间帧被并发改写（如同帧 /regenerate 刚启动）→ 不清状态、409、不清理孤儿。"""
+    from app.gateway.routers.video_gen import dismiss_frame_regen
+
+    svc = _make_service(tmp_path)
+    task_dir = _task_dir(tmp_path, "vg_dis_race", "ai_image")
+    _seed_error(task_dir, 1, "visual")
+    (task_dir / "visuals" / "img_0001_1700000000001.png").write_bytes(b"just-localized")
+    _route_svc(svc, "ai_image")
+    real_update = svc._update_storyboard
+    state = {"mutated": False}
+
+    async def _concurrent_regen_starts(task_dir_, updater):
+        if not state["mutated"]:
+            state["mutated"] = True  # 快照已读、写入之前：同帧被 /regenerate 启动
+            sb = json.loads((task_dir_ / "storyboard.json").read_text(encoding="utf-8"))
+            sb["frames"][1].update({"regen_state": "running", "regen_state_at": "2026-11-29T00:00:01+00:00"})
+            (task_dir_ / "storyboard.json").write_text(json.dumps(sb, ensure_ascii=False), encoding="utf-8")
+        return await real_update(task_dir_, updater)
+
+    svc._update_storyboard = _concurrent_regen_starts
+    with pytest.raises(HTTPException) as ei:
+        await dismiss_frame_regen(_make_route_request(svc), "vg_dis_race", 1)
+    assert ei.value.status_code == 409
+    f = _frame(task_dir, 1)
+    assert f["regen_state"] == "running" and f["regen_failed_stage"] == "visual", "状态已变化时不得清掉 running"
+    assert (task_dir / "visuals" / "img_0001_1700000000001.png").exists(), "未放弃成功时不得清理孤儿"
+
+
+@pytest.mark.asyncio
+async def test_regen_op_tag_does_not_reuse_previous_round_timestamp(tmp_path):
+    """直接调用 bg（未经路由同步写 running）：帧上残留上一轮 done 的 regen_state_at 不得当本次 op 标记。"""
+    svc = _make_service(tmp_path)
+    task_dir = _task_dir(tmp_path, "vg_tag", "ai_image")
+    sb = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
+    sb["frames"][1].update({"regen_state": "done", "regen_state_at": "2026-11-28T00:00:00+00:00"})
+    (task_dir / "storyboard.json").write_text(json.dumps(sb, ensure_ascii=False), encoding="utf-8")
+
+    op = await svc._regen_op_tag(task_dir, 1, covers_visual=True)
+
+    f = _frame(task_dir, 1)
+    assert f["regen_state"] == "running" and f["visual_committed"] is False
+    assert op and op != str(int(datetime.fromisoformat("2026-11-28T00:00:00+00:00").timestamp() * 1000))
+    assert op == str(int(datetime.fromisoformat(f["regen_state_at"]).timestamp() * 1000))

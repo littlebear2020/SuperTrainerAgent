@@ -67,6 +67,12 @@ _REGEN_STAGE_COVERS: dict[str, frozenset[str]] = {
 _REGEN_STAGE_LABELS = {"visual": "画面重生失败", "tts": "配音失败", "srt": "字幕生成失败"}
 
 
+class _RegenStarting(asyncio.Future):
+    """inflight 占位：先到的 /regenerate 请求正在写 running（还没派发 bg）。result = started_at；
+    并发请求 await 它拿真实时间戳，而不是拿写 running 之前的空值。asyncio.Task 也是 Future 子类，
+    判占位必须用本类型而非 isinstance(asyncio.Future)。"""
+
+
 def _regen_error_text(frame_index: int, stage: str | None, exc: BaseException | str) -> str:
     """regen_error 文案：镜号 + 阶段 + to_user_message 映射后的原因（不再拼 `类型名: 原文`）。"""
     label = _REGEN_STAGE_LABELS.get(stage or "", "重生失败")
@@ -2900,22 +2906,48 @@ async def regenerate_frame(
 
     # 条目 35（2026-09-12）：写入口失效重置（regen_state 同 preview 机制）。
     await svc._expire_stale_running_state(task_id, frame_index, user_id, state_key="regen_state", error_key="regen_error", message=STALE_REGEN_RESET_MESSAGE)
+    # 失效重置可能已把 running 折算成 error——入口规则与 started_at 都必须按重置后的盘面判，不能用过期快照
+    try:
+        _sb = json.loads(sb_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        _sb = {"frames": []}
+    _frame_now = _sb["frames"][frame_index] if 0 <= frame_index < len(_sb.get("frames", [])) else {}
 
     # 入口规则（2026-11-29 R-11）：帧有未解决错误时，不覆盖该阶段的操作不得启动——同步 409、
     # 不登记 inflight、不改状态。否则非覆盖操作的失败会覆盖 regen_failed_stage，或其成功
     # 清掉画面错误后旧画面静默合成。
-    _unresolved = frame_unresolved_regen_stage(_sb["frames"][frame_index])
+    _unresolved = frame_unresolved_regen_stage(_frame_now)
     if _unresolved and _unresolved not in _REGEN_STAGE_COVERS[mode]:
         raise HTTPException(status_code=409, detail=_regen_entry_block_message(frame_index, _unresolved))
 
     key = (task_id, frame_index)
-    if key in _regen_inflight:
-        # 他标签页/刷新场景：返回该帧当前 regen_state_at 作为 started_at，供前端按代际判终态
-        return {"status": "already_running", "started_at": _sb["frames"][frame_index].get("regen_state_at")}
-    # 派发前同步写 running（含 regen_state_at；画面模式同次写 visual_committed=False），该时间戳即
-    # 本次操作身份（started_at / 本地化文件 op 标记）；bg 内不再重复刷新。
-    started_at = await svc._set_regen_state(task_dir, frame_index, "running", visual_committed=False if mode in ("all", "visual_only") else None)
-    _regen_inflight[key] = asyncio.create_task(_regenerate_frame_bg(svc, task_id, frame_index, user_id, mode))
+    entry = _regen_inflight.get(key)
+    if entry is not None:
+        # 他标签页/刷新场景：返回该帧当前 regen_state_at 作为 started_at，供前端按代际判终态。
+        # entry 若是占位 Future，说明先到的请求还在写 running——等它写完拿真实 started_at；
+        # 它写失败会撤掉登记，本请求改走正常路径。
+        started_at = _frame_now.get("regen_state_at") if _frame_now.get("regen_state") == "running" else None
+        if isinstance(entry, _RegenStarting) and not entry.done():
+            started_at = await entry
+            if started_at is None:
+                entry = None  # 先到的请求写 running 失败并撤掉了登记：本请求改走正常路径
+        if entry is not None:
+            return {"status": "already_running", "started_at": started_at}
+    # 先占位登记再 await：写 running 要等 storyboard 锁，检查与登记之间若有 await，两个并发
+    # 请求会各自写一次 running（regen_state_at 被覆盖、started_at 与帧不符）并派发两个 bg。
+    placeholder = _RegenStarting()
+    _regen_inflight[key] = placeholder
+    try:
+        # 派发前同步写 running（含 regen_state_at；画面模式同次写 visual_committed=False），该时间戳即
+        # 本次操作身份（started_at / 本地化文件 op 标记）；bg 内不再重复刷新。
+        started_at = await svc._set_regen_state(task_dir, frame_index, "running", visual_committed=False if mode in ("all", "visual_only") else None)
+        placeholder.set_result(started_at)
+        _regen_inflight[key] = asyncio.create_task(_regenerate_frame_bg(svc, task_id, frame_index, user_id, mode))
+    except BaseException:
+        _regen_inflight.pop(key, None)
+        if not placeholder.done():
+            placeholder.set_result(None)
+        raise
     return {"status": "started", "mode": mode, "started_at": started_at}
 
 
@@ -2969,12 +3001,25 @@ async def dismiss_frame_regen(request: Request, task_id: str, frame_index: int):
         raise HTTPException(status_code=409, detail="新画面已生成并保存，无法沿用旧画面；请重试重新生成画面")
 
     def _dismiss(data: dict) -> None:
+        # 锁内复核：上面的校验基于函数开头读出的快照，校验与写入之间有 await——期间同帧可能被
+        # /regenerate 启动（error+visual 恰好允许入口）。状态已变则不动，调用方据此返回 409；
+        # 否则清掉 running 后 bg 仍继续跑，随后清理孤儿会删掉 render 刚本地化、尚未写回的文件。
         for f in data.get("frames", []):
             if f.get("index") == frame_index:
+                if f.get("regen_state") != "error" or f.get("regen_failed_stage") != "visual" or f.get("visual_committed") is not False:
+                    dismissed[0] = False
+                    return
                 for k in ("regen_state", "regen_error", "regen_failed_stage", "regen_state_at", "visual_committed"):
                     f.pop(k, None)
+                dismissed[0] = True
+                return
 
+    dismissed = [None]
     await svc._update_storyboard(task_dir, _dismiss)
+    if dismissed[0] is not True:
+        raise HTTPException(status_code=409, detail="该镜状态已变化，请刷新后重试")
+    # 紧跟 updater 同步执行（中间不得 await）：updater 释放锁后事件循环才会轮到并发请求的
+    # bg 去本地化新文件，这里先清掉旧孤儿不会误删在途素材。
     removed = svc._cleanup_regen_orphans(task_dir, frame_index)
     logger.info("frame regen dismissed (task %s frame %d): %d orphan(s) removed", task_id, frame_index, len(removed))
     return {"status": "dismissed", "frame_index": frame_index}
