@@ -2918,7 +2918,15 @@ async def regenerate_frame(
         # 它写失败会撤掉登记，本请求改走正常路径。
         started_at = None
         if isinstance(entry, _RegenStarting) and not entry.done():
-            started_at = await entry
+            try:
+                started_at = await entry
+            except asyncio.CancelledError:
+                # 本请求自己被取消时，await 也会把占位 Future 置为 cancelled——两者要分开：
+                # 只有"占位被别的等待方取消、本请求没有待处理取消"才按未拿到处理，否则照常上抛。
+                if entry.cancelled() and not asyncio.current_task().cancelling():
+                    started_at = None
+                else:
+                    raise
             if started_at is None:
                 entry = None  # 先到的请求写 running 失败并撤掉了登记：本请求改走正常路径
         if entry is not None:
@@ -2951,7 +2959,8 @@ async def regenerate_frame(
         # 派发前同步写 running（含 regen_state_at；画面模式同次写 visual_committed=False），该时间戳即
         # 本次操作身份（started_at / 本地化文件 op 标记）；bg 内不再重复刷新。
         started_at = await svc._set_regen_state(task_dir, frame_index, "running", visual_committed=False if mode in ("all", "visual_only") else None)
-        placeholder.set_result(started_at)
+        if not placeholder.done():  # 等待方被取消会把占位置为 cancelled，此时 set_result 会抛 InvalidStateError
+            placeholder.set_result(started_at)
         _regen_inflight[key] = asyncio.create_task(_regenerate_frame_bg(svc, task_id, frame_index, user_id, mode))
     except BaseException:
         if _regen_inflight.get(key) is placeholder:

@@ -684,9 +684,9 @@ class AIVideoVisualSource:
                                         )
                                     except Exception:
                                         logger.warning("failed to record shortfall sidecar", exc_info=True)
-                    elif _retained_preview and frame.local_visual_path == _retained_preview:
-                        # 本地化失败 + 本帧留着 i2v 首帧预览图：worker 本地优先，会把这张静态旧图当新视频
-                        # 合成进成片（单镜重生还会写 done）。清掉本地引用，让 worker 按 remote url 下载新视频。
+                    elif frame.local_visual_path and (asset_tag or (_retained_preview and frame.local_visual_path == _retained_preview)):
+                        # 本地化失败 + 本地引用仍是旧片/保留的 i2v 首帧预览图：worker 本地优先，会把旧画面
+                        # 当新视频合成进成片（单镜重生还会写 done）。清掉本地引用，让 worker 按 remote url 下载新视频。
                         frame.local_visual_path = None
                 # T-Q1（2026-08-17 Phase 4，D-D 拍板）：黑帧/冻结检测--数据收集先行，
                 # 只记录不自动重生（攒发生率数据后再议自动化，涉及计费须数据支撑）。
