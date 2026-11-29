@@ -38,6 +38,7 @@ from ..storyboard import Storyboard, StoryboardFrame
 from ._global_concurrency import get_ai_api_semaphore
 from ._progress_watchdog import DEFAULT_NO_PROGRESS_TIMEOUT as _NO_PROGRESS_TIMEOUT
 from ._progress_watchdog import gather_with_no_progress_watchdog
+from .base import check_strict_targets, tagged_visual_name
 
 # B2 (Task 9): ai_video 自己的覆盖率下限，**故意低于** ai_image 的 0.6。
 #
@@ -167,7 +168,7 @@ def _video_frame_entity_refs(frame, character_roster: dict, prop_roster: dict) -
     return injected, declared, truncated, skipped, names
 
 
-async def _localize_video(url: str, frame: StoryboardFrame, task_dir: Path, *, dest_name: str | None = None) -> str | None:
+async def _localize_video(url: str, frame: StoryboardFrame, task_dir: Path, *, dest_name: str | None = None, asset_tag: str | None = None) -> str | None:
     """D1: 下载远程视频到 task_dir/visuals/shot_NNNN.mp4，返回相对路径。
 
     成功镜生成后立即本地化，消除 Worker 合成期对远程 URL 的依赖（纵深防御：远程临时
@@ -176,10 +177,12 @@ async def _localize_video(url: str, frame: StoryboardFrame, task_dir: Path, *, d
 
     C2 修复（评审）：dest_name 可选参数让续写片落地到不同文件名（ext_NNNN.mp4），
     避免覆盖原片 shot_NNNN.mp4。
+    asset_tag（单镜重生，2026-11-29）：文件名带本次操作标记 ``shot_NNNN_{tag}.mp4``——
+    固定路径在 on_frame_done 之前写入，回调失败时 storyboard 指旧路径而文件已是新素材。
     """
     visuals_dir = task_dir / "visuals"
     visuals_dir.mkdir(parents=True, exist_ok=True)
-    rel = dest_name or f"visuals/shot_{frame.index:04d}.mp4"
+    rel = dest_name or tagged_visual_name("shot", frame.index, asset_tag, ".mp4")
     out = task_dir / rel
     headers = {"User-Agent": "TrainerAI-VideoGen/1.0 (video localize)"}
     last_err = None
@@ -348,6 +351,8 @@ class AIVideoVisualSource:
         style_anchor_image_paths: list[str] | None = None,  # M5：视频侧锚图兜底（优先级末位）
         character_roster: dict | None = None,  # M5：name → {front_url, side_url, back_url}（帧级子集）
         prop_roster: dict | None = None,  # M5：name → {main_image, extra_images}
+        require_all_targets: bool = False,  # 单镜重生严格模式：目标镜失败/占位即抛 TargetRegenError，不写占位
+        asset_tag: str | None = None,  # 单镜重生：本地化文件带本次操作标记（shot_NNNN_{tag}）
     ) -> None:
         """HR-T1: task_dir 用于部分失败时写静态占位；None 时失败帧留 visual_url=None（旧行为）。
 
@@ -362,6 +367,7 @@ class AIVideoVisualSource:
         """
         sem = get_ai_api_semaphore(self._global_limit)  # 闸1: process-wide, not per-instance
         errors: list[str] = []
+        frame_errors: dict[int, str] = {}  # 结构化逐镜错误（严格模式按镜取原因）
 
         # M5：roster 帧级子集 + 视频侧锚图兜底（惰性导入避免环：service → visual_factory → 本模块，
         # 同 ai_image 先例——apply_ref_cap/record_ref_injection_sidecar 是 C10 纯函数/留痕写手）。
@@ -608,7 +614,7 @@ class AIVideoVisualSource:
                 # D1: 立即本地化，避免 Worker 合成时远程 URL 过期/失效（黑屏根因）。
                 # 失败则保留 remote url，由 Worker _download_asset（E1）兜底。
                 if task_dir is not None:
-                    _rel = await _localize_video(ref.url, frame, task_dir)
+                    _rel = await _localize_video(ref.url, frame, task_dir, **({"asset_tag": asset_tag} if asset_tag else {}))
                     if _rel:
                         frame.local_visual_path = _rel
                         # Task 3：实测回写。duration（音频权威）不动——本字段只记录
@@ -625,7 +631,7 @@ class AIVideoVisualSource:
                                 extended = False
                                 if self._extend_enabled and gap >= self._extend_min_gap and getattr(self._provider, "supports_tail_frame", False):
                                     try:
-                                        extended = await self._try_extend_video(frame, ref, gap, task_dir, _rel, storyboard)
+                                        extended = await self._try_extend_video(frame, ref, gap, task_dir, _rel, storyboard, **({"asset_tag": asset_tag} if asset_tag else {}))
                                     except Exception:
                                         logger.warning(
                                             "frame %d: extend attempt failed, falling to shortfall",
@@ -856,14 +862,17 @@ class AIVideoVisualSource:
                 raise
             except Exception as e:
                 errors.append(f"Frame {frame.index}: {e}")
+                frame_errors[frame.index] = str(e) or type(e).__name__
                 logger.warning(
                     "AI video generation failed for frame %d: %s — 用静态占位",
                     frame.index,
                     prompt[:60],
                     exc_info=True,
                 )
-                # HR-T1: 占位而非 None，避免 Worker 丢弃该帧致失同步
-                if task_dir is not None:
+                # HR-T1: 占位而非 None，避免 Worker 丢弃该帧致失同步。
+                # 单镜重生严格模式不写占位：用户要的是新画面，占位绝不能当新结果；
+                # storyboard 保持旧镜（on_frame_done 不触发），由 TargetRegenError 上抛。
+                if task_dir is not None and not require_all_targets:
                     try:
                         # B2: 传目标比例，避免黑帧边界跳变（修前硬编码 1920x1080）
                         rel = await _make_placeholder_clip(
@@ -956,6 +965,12 @@ class AIVideoVisualSource:
                 character_ref_ignored=refs_ignored,
             )
 
+        # 单镜重生严格模式：只验收本次目标镜（only_frames），不看整批覆盖率，也不让占位冒充成功
+        # （2026-11-29 计划 §2.1）。
+        if require_all_targets:
+            check_strict_targets(target, frame_errors, expected_type="video")
+            return
+
         # B2 (Task 9): 按**覆盖率**判定，不再按「全部失败」。
         #
         # 旧判据 `not visual_url and not local_visual_path` 在生产路径上几乎永不
@@ -989,6 +1004,8 @@ class AIVideoVisualSource:
         task_dir: Path,
         original_rel: str,
         storyboard: Storyboard,
+        *,
+        asset_tag: str | None = None,
     ) -> bool:
         """Phase 2 Tier E: 续写 i2v 延长画面，消除大缺口定格。
 
@@ -1063,7 +1080,7 @@ class AIVideoVisualSource:
 
             # 4) 本地化续写片
             # C2 修复：续写片必须落不同文件名，否则覆盖原片 shot_NNNN.mp4 → concat 撞名丢原片
-            ext_rel = await _localize_video(ext_ref.url, frame, task_dir, dest_name=f"visuals/ext_{frame.index:04d}.mp4")
+            ext_rel = await _localize_video(ext_ref.url, frame, task_dir, dest_name=tagged_visual_name("ext", frame.index, asset_tag, ".mp4"))
             if not ext_rel:
                 logger.warning("frame %d: extend clip localization failed", frame.index)
                 return False
@@ -1071,7 +1088,7 @@ class AIVideoVisualSource:
 
             # 5) concat 原片 + 续写
             original_path = task_dir / original_rel
-            concat_rel = f"visuals/extended_{frame.index:04d}.mp4"
+            concat_rel = tagged_visual_name("extended", frame.index, asset_tag, ".mp4")
             concat_path = task_dir / concat_rel
             ok = await asyncio.to_thread(_concat_videos_with_check, original_path, ext_path, concat_path)
             if not ok:

@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.gateway._shared.llm_usage_sink import set_llm_accounting_context
 from app.gateway._shared.safe_download import safe_download
+from app.gateway._shared.task_framework.error_messages import to_user_message
 from app.gateway._shared.task_framework.schemas import DRAFT, TERMINAL_STATUSES, TaskBrief, TaskDeliveryMetadata, TaskDetail
 from app.gateway.video_gen.degradations import KIND_MODEL_ROSTER_MISS, record_degradation
 from app.gateway.video_gen.schemas import (
@@ -38,6 +39,7 @@ from app.gateway.video_gen.service import (
     validate_frame_previewable,
 )
 from app.gateway.video_gen.storyboard import REMOTION_LAYOUTS, Storyboard
+from app.gateway.video_gen.visual_availability import frame_unresolved_regen_stage
 from app.gateway.works.service import media_kind_for_path
 from deerflow.config.paths import get_paths
 from deerflow.runtime.user_context import get_effective_user_id
@@ -54,6 +56,31 @@ _preview_inflight: dict[tuple[str, int], asyncio.Task] = {}
 _regen_inflight: dict[tuple[str, int], asyncio.Task] = {}
 # 在途 preview-all 循环（task_id → asyncio.Task），防同任务批量预览叠加。
 _preview_all_running: dict[str, asyncio.Task] = {}
+
+# 单镜重生入口规则（2026-11-29 计划 R-11）：帧有未解决错误（regen_failed_stage）时只接受
+# 覆盖该阶段的操作。任一时刻最多一个未解决错误，不会被非覆盖操作的失败覆盖。
+_REGEN_STAGE_COVERS: dict[str, frozenset[str]] = {
+    "all": frozenset({"visual", "tts", "srt"}),
+    "visual_only": frozenset({"visual"}),
+    "audio_only": frozenset({"tts", "srt"}),
+}
+_REGEN_STAGE_LABELS = {"visual": "画面重生失败", "tts": "配音失败", "srt": "字幕生成失败"}
+
+
+def _regen_error_text(frame_index: int, stage: str | None, exc: BaseException | str) -> str:
+    """regen_error 文案：镜号 + 阶段 + to_user_message 映射后的原因（不再拼 `类型名: 原文`）。"""
+    label = _REGEN_STAGE_LABELS.get(stage or "", "重生失败")
+    return f"第 {frame_index + 1} 镜{label}：{to_user_message(exc)}"
+
+
+def _frame_visual_committed(task_dir: Path, frame_index: int) -> bool:
+    """磁盘 storyboard 上该帧是否 visual_committed=True（新画面已提交）。读失败按未提交。"""
+    try:
+        data = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
+        f = next((x for x in data.get("frames", []) if x.get("index") == frame_index), None)
+    except (OSError, json.JSONDecodeError):
+        return False
+    return bool(f) and f.get("visual_committed") is True
 
 
 def _get_service(request: Request):
@@ -2874,16 +2901,88 @@ async def regenerate_frame(
     # 条目 35（2026-09-12）：写入口失效重置（regen_state 同 preview 机制）。
     await svc._expire_stale_running_state(task_id, frame_index, user_id, state_key="regen_state", error_key="regen_error", message=STALE_REGEN_RESET_MESSAGE)
 
+    # 入口规则（2026-11-29 R-11）：帧有未解决错误时，不覆盖该阶段的操作不得启动——同步 409、
+    # 不登记 inflight、不改状态。否则非覆盖操作的失败会覆盖 regen_failed_stage，或其成功
+    # 清掉画面错误后旧画面静默合成。
+    _unresolved = frame_unresolved_regen_stage(_sb["frames"][frame_index])
+    if _unresolved and _unresolved not in _REGEN_STAGE_COVERS[mode]:
+        raise HTTPException(status_code=409, detail=_regen_entry_block_message(frame_index, _unresolved))
+
     key = (task_id, frame_index)
     if key in _regen_inflight:
-        return {"status": "already_running"}
+        # 他标签页/刷新场景：返回该帧当前 regen_state_at 作为 started_at，供前端按代际判终态
+        return {"status": "already_running", "started_at": _sb["frames"][frame_index].get("regen_state_at")}
+    # 派发前同步写 running（含 regen_state_at；画面模式同次写 visual_committed=False），该时间戳即
+    # 本次操作身份（started_at / 本地化文件 op 标记）；bg 内不再重复刷新。
+    started_at = await svc._set_regen_state(task_dir, frame_index, "running", visual_committed=False if mode in ("all", "visual_only") else None)
     _regen_inflight[key] = asyncio.create_task(_regenerate_frame_bg(svc, task_id, frame_index, user_id, mode))
-    return {"status": "started", "mode": mode}
+    return {"status": "started", "mode": mode, "started_at": started_at}
+
+
+def _regen_entry_block_message(frame_index: int, stage: str) -> str:
+    if stage == "visual":
+        return f"第 {frame_index + 1} 镜画面重生失败未解决，请先重试画面或放弃重生、沿用旧画面"
+    return f"第 {frame_index + 1} 镜配音/字幕重生失败未解决，请先重配配音"
+
+
+@router.post("/tasks/{task_id}/frames/{frame_index}/regenerate/dismiss")
+async def dismiss_frame_regen(request: Request, task_id: str, frame_index: int):
+    """放弃本次重生、沿用旧画面（2026-11-29 R-1）——regen error 帧的唯一显式出口。
+
+    修后 Provider 持续失败 = 帧永久 regen_state=error → recompose 持续 409，后端此前没有任何
+    清除路径。仅 ``regen_state=="error"`` 且 ``regen_failed_stage=="visual"`` 且
+    ``visual_committed is False``（新视觉从未提交到 storyboard，版本化路径保证旧文件未被覆盖）
+    的帧可放弃；新画面已提交的任何失败（含 visual stage 在 commit 之后）与 tts/srt 阶段都不提供
+    放弃——没有前代快照，不承诺回退。动作：清 regen_state/regen_error/regen_failed_stage/
+    regen_state_at/visual_committed；dirty 与 pending_regen_frames 不动；旧镜与旧成片不动；
+    清理该镜 op 孤儿文件。只响应前端用户点击，不做任何自动放弃。
+    """
+    svc = _get_service(request)
+    user_id = get_effective_user_id()
+    task = await svc.get_task(task_id, user_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if task.status not in ("ready", "failed"):
+        raise HTTPException(status_code=409, detail="Task must be ready or failed to dismiss a frame regeneration")
+    task_dir = Path(svc._storage_dir) / user_id / "tasks" / task_id
+    sb_path = task_dir / "storyboard.json"
+    if not sb_path.exists():
+        raise HTTPException(status_code=404, detail="Storyboard not found for this task")
+    try:
+        _sb = json.loads(sb_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raise HTTPException(status_code=404, detail="Storyboard not found for this task") from None
+    _frames = _sb.get("frames", [])
+    if frame_index < 0 or frame_index >= len(_frames):
+        raise HTTPException(status_code=400, detail=f"frame_index {frame_index} out of range (0-{len(_frames) - 1})")
+    _frame = _frames[frame_index]
+    if (task_id, frame_index) in _regen_inflight:
+        raise HTTPException(status_code=409, detail="该镜正在重新生成，请等待完成后再操作")
+    existing = svc._active_tasks.get(task_id)
+    if existing is not None and not existing.done():
+        raise HTTPException(status_code=409, detail="任务正在合成中，请等待完成后再操作")
+    if _frame.get("regen_state") != "error":
+        raise HTTPException(status_code=409, detail="该镜没有未解决的重生失败，无需放弃")
+    if _frame.get("regen_failed_stage") != "visual":
+        raise HTTPException(status_code=409, detail="只有画面阶段的失败可放弃沿用旧画面；配音/字幕失败请重配配音")
+    if _frame.get("visual_committed") is not False:
+        raise HTTPException(status_code=409, detail="新画面已生成并保存，无法沿用旧画面；请重试重新生成画面")
+
+    def _dismiss(data: dict) -> None:
+        for f in data.get("frames", []):
+            if f.get("index") == frame_index:
+                for k in ("regen_state", "regen_error", "regen_failed_stage", "regen_state_at", "visual_committed"):
+                    f.pop(k, None)
+
+    await svc._update_storyboard(task_dir, _dismiss)
+    removed = svc._cleanup_regen_orphans(task_dir, frame_index)
+    logger.info("frame regen dismissed (task %s frame %d): %d orphan(s) removed", task_id, frame_index, len(removed))
+    return {"status": "dismissed", "frame_index": frame_index}
 
 
 async def _regenerate_frame_bg(svc, task_id: str, frame_index: int, user_id: str, mode: str = "all") -> None:
-    """后台单帧重生：成功 regen_state=done + 标 dirty；失败 regen_state=error + regen_error；
-    无论如何清理在途登记。
+    """后台单帧重生：成功 regen_state=done + 标 dirty；失败 regen_state=error + regen_error +
+    regen_failed_stage（画面/配音/字幕分轨）；无论如何清理在途登记。
 
     H4 核心：整段持该任务的合成锁（与批量 TTS 路径 :1517 同一把）——
     两帧并发重生时各自持旧快照并发 _concat_audio 直接写同一 audio.mp3（非原子）+
@@ -2901,7 +3000,8 @@ async def _regenerate_frame_bg(svc, task_id: str, frame_index: int, user_id: str
     set_llm_accounting_context(task_id, user_id, domain="video_gen")
     task_dir = Path(svc._storage_dir) / user_id / "tasks" / task_id
     try:
-        await svc._set_regen_state(task_dir, frame_index, "running")
+        # 本次操作标记（= 路由同步写 running 的 regen_state_at 毫秒；直接调用时补写 running）
+        op = await svc._regen_op_tag(task_dir, frame_index, covers_visual=mode in ("all", "visual_only"))
         # final-review finding 1: 记录起始时刻旁白。_regenerate_frame 在锁内起始读快照，
         # TTS 用快照旧文本——若 regen 途中用户 PUT 改了旁白，本次产出的音频属上一代。
         # 读盘失败/帧缺失退化为 None：保持现状无条件清除，不引入新阻塞。
@@ -2914,7 +3014,7 @@ async def _regenerate_frame_bg(svc, task_id: str, frame_index: int, user_id: str
         except (OSError, json.JSONDecodeError):
             narration_at_start = None
         async with _synth_lock_guard(str(task_dir)):
-            await svc._regenerate_frame(task_id, user_id, frame_index, task_dir, mode=mode)
+            await svc._regenerate_frame_staged(task_id, user_id, frame_index, task_dir, mode=mode, **({"asset_tag": op} if op else {}))
         await svc.repo.add_dirty_frame(task_id, frame_index)
 
         # M1: 清 pending_regen_frames（recompose/re-render 守卫随之放行）
@@ -2935,8 +3035,14 @@ async def _regenerate_frame_bg(svc, task_id: str, frame_index: int, user_id: str
         await svc._set_regen_state(task_dir, frame_index, "done")
     except Exception as e:
         logger.warning("frame regen failed (task %s frame %d): %s", task_id, frame_index, e)
+        # 阶段由 _regenerate_frame 按段标记；未经它（桩/未知）按模式推断
+        stage = getattr(e, "regen_stage", None) or ("tts" if mode == "audio_only" else "visual")
         try:
-            await svc._set_regen_state(task_dir, frame_index, "error", error=f"{type(e).__name__}: {e}")
+            # 新画面已提交到 storyboard 之后的任何失败（复用镜更新/后置验收/配音）：新画面已在盘，
+            # 必须保留真实 dirty 让用户能重试或先合成，不得静默吞掉（add_dirty_frame 去重）。
+            if _frame_visual_committed(task_dir, frame_index):
+                await svc.repo.add_dirty_frame(task_id, frame_index)
+            await svc._set_regen_state(task_dir, frame_index, "error", error=_regen_error_text(frame_index, stage, e), stage=stage)
         except Exception:
             logger.warning("write regen_error failed (task %s frame %d)", task_id, frame_index, exc_info=True)
     finally:

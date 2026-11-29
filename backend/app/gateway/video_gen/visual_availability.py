@@ -179,18 +179,41 @@ async def probe_remote_liveness(
     return sorted(i for i in results if i is not None)
 
 
+_REGEN_STAGES = frozenset({"visual", "tts", "srt"})
+
+
+def frame_unresolved_regen_stage(frame) -> str | None:  # noqa: ANN001
+    """帧当前未解决的重生失败阶段（visual/tts/srt）；无未解决错误返回 None。
+
+    判定 = ``regen_failed_stage`` 非空 **且** ``regen_state ∈ {error, running}``：running 是
+    覆盖操作运行中（错误按状态模型保留）；无 state 的残留 stage（如 upload-visual 修复后只清
+    state）不算未解决。无 stage 的旧数据/失效折算 error 也不算——没有阶段可分流，任何操作可重试。
+    """
+    if not isinstance(frame, dict):
+        return None
+    stage = frame.get("regen_failed_stage")
+    if stage not in _REGEN_STAGES:
+        return None
+    return stage if frame.get("regen_state") in ("error", "running") else None
+
+
 def frames_in_regen_error(storyboard: Storyboard | dict | list) -> list[int]:
     """上次单帧重生失败的帧 index（与 audit/probe 同口径：f["index"] 或位置兜底）。
 
     ``regen_state`` 是 ``_set_regen_state`` 写入 storyboard.json 帧级 dict 的额外键
     （非 StoryboardFrame dataclass 字段）——因此**必须对原始 dict 调用**，不能对
     StoryboardFrame 对象调用（``StoryboardFrame(**{...})`` 会丢弃非字段键）。
+    2026-11-29：``running`` 但仍带未解决 ``regen_failed_stage`` 的帧也拦——覆盖操作运行中
+    （含进程重启后 10min 失效窗口内的滞留 running）recompose 不得被放行。
     """
     frames = _iter_frames(storyboard)
     result: list[int] = []
     for pos, f in enumerate(frames):
-        state = f.get("regen_state") if isinstance(f, dict) else getattr(f, "regen_state", None)
-        if state == "error":
+        if isinstance(f, dict):
+            blocked = f.get("regen_state") == "error" or frame_unresolved_regen_stage(f) is not None
+        else:
+            blocked = getattr(f, "regen_state", None) == "error"
+        if blocked:
             result.append(_frame_index(f, pos))
     return result
 

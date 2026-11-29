@@ -26,6 +26,7 @@ from pathlib import Path
 
 from ..orchestration.course_script import IMAGE_SLOT_LAYOUTS
 from ..storyboard import Storyboard
+from .base import TargetRegenError
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +105,8 @@ class RemotionCourseVisualSource:
         style_anchor_image_paths: list[str] | None = None,
         character_roster: dict | None = None,
         prop_roster: dict | None = None,
+        require_all_targets: bool = False,  # 单镜重生严格模式：按本次 target 转发给子源
+        asset_tag: str | None = None,  # 单镜重生：本地化文件操作标记
     ) -> None:
         # AI 管线专属通道显式接收并忽略（兼容 _regenerate_frame/主管线宽签名转发）
         if reference_image_paths or style_anchor_image_paths or character_roster or prop_roster:
@@ -135,12 +138,21 @@ class RemotionCourseVisualSource:
             wanted = set(indices)
             return replace(storyboard, frames=[f for f in storyboard.frames if f.index in wanted])
 
+        # 严格模式条件转发（同 mixed：非单镜重生不传，兼容子源窄签名）
+        _strict_kwargs: dict = {}
+        if require_all_targets:
+            _strict_kwargs["require_all_targets"] = True
+            if asset_tag:
+                _strict_kwargs["asset_tag"] = asset_tag
         tasks = []
         if img_targets:
-            tasks.append(self._image_source.render(_filtered_view(img_targets), on_frame_done=on_frame_done, task_dir=task_dir))
+            tasks.append(self._image_source.render(_filtered_view(img_targets), on_frame_done=on_frame_done, task_dir=task_dir, **_strict_kwargs))
         if vid_targets:
-            tasks.append(self._video_source.render(_filtered_view(vid_targets), on_frame_done=on_frame_done, task_dir=task_dir))
+            tasks.append(self._video_source.render(_filtered_view(vid_targets), on_frame_done=on_frame_done, task_dir=task_dir, **_strict_kwargs))
         if not tasks:
+            if require_all_targets and only_set:
+                # 目标镜不是任何槽位（嵌入/上传/无配图词）= 没有新画面，不得静默成功
+                raise TargetRegenError(sorted(only_set)[0], "本镜不是可生成的配图/视频槽位，未被处理")
             return
         results = await asyncio.gather(*tasks, return_exceptions=True)
         failures = [r for r in results if isinstance(r, Exception)]

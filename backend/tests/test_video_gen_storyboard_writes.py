@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from _regen_helpers import generating_render
 
 from app.gateway._shared.task_framework.schemas import DRAFT
 from app.gateway.routers.video_gen import (
@@ -516,7 +517,7 @@ async def test_regenerate_frame_audio_persists_speech_duration(tmp_path, monkeyp
     sb_path = _write_storyboard(tmp_path, sb)
 
     fake_visual = MagicMock()
-    fake_visual.render = AsyncMock(return_value=None)
+    fake_visual.render = generating_render
     monkeypatch.setattr(svc, "_make_visual_source", lambda *a, **k: fake_visual)
 
     async def fake_synthesize(text, *, voice_id, speed, output_path, fallback_voice=None, **kwargs):

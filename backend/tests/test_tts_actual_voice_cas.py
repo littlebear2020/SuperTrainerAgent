@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from _regen_helpers import generating_render
 
 from app.gateway.video_gen.orchestration import tts as tts_mod
 
@@ -211,8 +212,7 @@ async def test_regenerate_frame_relocates_degraded_voice(tmp_path, monkeypatch):
     svc.repo = FakeRepo()
 
     class FakeVisual:
-        async def render(self, storyboard, **kwargs):
-            return None
+        render = staticmethod(generating_render)
 
     monkeypatch.setattr(svc, "_make_visual_source", lambda *a, **k: FakeVisual())
 

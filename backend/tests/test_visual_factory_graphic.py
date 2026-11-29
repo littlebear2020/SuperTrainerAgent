@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from _regen_helpers import generating_render
 
 from app.gateway.video_gen.config import VideoGenConfig
 from app.gateway.video_gen.service import VideoGenService, build_worker_payload
@@ -55,7 +56,7 @@ class TestM7MapsGraphicToAiImage:
 
         def _factory(task_type, **kwargs):  # noqa: ANN003
             captured["task_type"] = task_type
-            return SimpleNamespace(render=AsyncMock())
+            return SimpleNamespace(render=generating_render)
 
         svc = VideoGenService.__new__(VideoGenService)
         svc._sb_write_lock = __import__("asyncio").Lock()
