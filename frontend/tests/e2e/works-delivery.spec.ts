@@ -770,7 +770,8 @@ test.describe("works delivery center", () => {
       thumbnail_url: "/api/video/tasks/broken-thumb/thumbnail",
       delivery: readyDelivery("broken.mp4"),
     });
-    await page.route("**/api/video/tasks/broken-thumb/thumbnail", (route) =>
+    // 2026-11-29 PR3：作品缩略图 URL 带 delivery.file_updated_at 版本参数（?v=…），glob 须覆盖查询串
+    await page.route("**/api/video/tasks/broken-thumb/thumbnail*", (route) =>
       route.fulfill({ status: 404, body: "" }),
     );
 

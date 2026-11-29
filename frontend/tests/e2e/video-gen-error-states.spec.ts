@@ -104,6 +104,14 @@ test.describe("video-gen error states", () => {
     await expect(page.getByText("渲染中断，请重试合成")).toBeVisible({
       timeout: 10_000,
     });
-    await expect(page.getByRole("button", { name: /重试合成/ })).toBeVisible();
+    // 顶部主重试入口保留；2026-11-29 PR3 起 failed 任务也显示分镜条，帧条上另有「重试合成」
+    await expect(
+      page.getByRole("button", { name: /^重试合成（渲染中断/ }),
+    ).toBeVisible();
+    await expect(
+      page
+        .getByTestId("storyboard-strip-section")
+        .getByRole("button", { name: "重试合成" }),
+    ).toBeVisible();
   });
 });
