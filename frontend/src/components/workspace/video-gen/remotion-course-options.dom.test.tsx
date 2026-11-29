@@ -28,6 +28,7 @@ vi.mock("@/core/video-gen/hooks", () => ({
   useUpdateFrameLayout: vi.fn(() => ({ mutate: vi.fn() })),
   useUploadFrameVisual: vi.fn(() => ({ mutate: vi.fn(), isPending: false })),
   useRegenerateFrame: vi.fn(() => ({ mutate: vi.fn() })),
+  useDismissFrameRegen: vi.fn(() => ({ mutate: vi.fn(), isPending: false })),
 }));
 vi.mock("@/core/video-gen/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/core/video-gen/api")>();
