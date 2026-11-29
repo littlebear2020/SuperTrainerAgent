@@ -4825,11 +4825,14 @@ class VideoGenService(BaseTaskService):
         """本次单镜重生操作标记 = 写 running 时的 regen_state_at 毫秒（与 202 的 started_at 同源）。
 
         路由在派发前同步写 running，这里只读不刷新（刷新会让 started_at ≠ 帧 regen_state_at）；
-        bg 被直接调用（未经路由）时补写 running。读不到可解析时间戳 → 空串（本地化退回固定文件名）。
+        bg 被直接调用（未经路由）、或帧上残留的是上一轮 done/error 的时间戳时，补写 running 取新标记——
+        复用旧标记会让本次 render 写进上一轮已提交的同名文件，成功前就覆盖旧镜。读不到可解析时间戳 →
+        空串（本地化退回固定文件名）。
         """
         try:
             data = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
-            at = next((f.get("regen_state_at") for f in data.get("frames", []) if f.get("index") == frame_index), None)
+            _f = next((f for f in data.get("frames", []) if f.get("index") == frame_index), None) or {}
+            at = _f.get("regen_state_at") if _f.get("regen_state") == "running" else None
         except (OSError, json.JSONDecodeError):
             at = None
         if not at:
