@@ -245,6 +245,11 @@ export function VideoGenDetailPage() {
   const regenSeenAtRef = useRef(new Map<number, number>());
   // 本轮模式（202 started 带 mode；already_running / 首见 running 未知）：决定 done 的提示文案与是否刷画面
   const regenModeRef = useRef(new Map<number, RegenMode | undefined>());
+  // 首见 running 时该帧的 visual_committed 起始值：模式未知时只有 false→true 翻转才算本轮提交了画面
+  //（visual_committed 跨轮次残留——audio_only 不重置它，不能单凭 === true 判「画面已更新」）
+  const regenCommittedStartRef = useRef(
+    new Map<number, boolean | null | undefined>(),
+  );
   // 本地 300s 已超时提示过的帧：不再重复提示、不被「首见 running」重新计时，但轮询仍跟到服务端终态
   //（done/error 到达照常结案）；用户对本帧再次发起重生时清除（新一轮重新计时）
   const regenTimedOutRef = useRef(new Set<number>());
@@ -264,13 +269,24 @@ export function VideoGenDetailPage() {
     (i: number, accepted: RegenAccepted) => {
       // already_running 的 started_at 可能为 null（后端不可读）→ 不判代，任一终态释放
       regenStartedAtRef.current.set(i, accepted.started_at ?? undefined);
+      if (accepted.status === "already_running") {
+        // 他处发起、模式未知：记下缓存里该帧当前的 committed 作起始值（判「本轮是否提交了画面」）
+        const cached = qc.getQueryData<StoryboardData>([
+          STORYBOARD_KEY,
+          params.taskId,
+        ]);
+        regenCommittedStartRef.current.set(
+          i,
+          cached?.frames?.find((fr) => fr.index === i)?.visual_committed,
+        );
+      }
       regenTimedOutRef.current.delete(i);
       regenModeRef.current.set(
         i,
         accepted.status === "started" ? accepted.mode : undefined,
       );
     },
-    [],
+    [qc, params.taskId],
   );
   // FP1-10: draft 任务音频在后台生成——audioGenerating=false 时也要轮询到就绪，
   // 否则详情页 AudioPreviewBar 永远显示「旁白音频未准备」。
@@ -398,6 +414,7 @@ export function VideoGenDetailPage() {
       // 缺 regen_state_at（旧后端）不用客户端时钟补——交给 isRegenResolved 的「任一终态释放」兜底
       regenStartedAtRef.current.set(f.index, f.regen_state_at ?? undefined);
       regenModeRef.current.set(f.index, undefined);
+      regenCommittedStartRef.current.set(f.index, f.visual_committed);
       regenSeenAtRef.current.set(f.index, Date.now());
       trackRegenRaw(f.index);
     }
@@ -430,6 +447,7 @@ export function VideoGenDetailPage() {
         regenStartedAtRef.current.delete(idx);
         regenSeenAtRef.current.delete(idx);
         regenModeRef.current.delete(idx);
+        regenCommittedStartRef.current.delete(idx);
         regenTimedOutRef.current.delete(idx);
         releaseRegen(idx);
         continue;
@@ -439,11 +457,17 @@ export function VideoGenDetailPage() {
         regenStartedAtRef.current.delete(idx);
         regenSeenAtRef.current.delete(idx);
         regenModeRef.current.delete(idx);
+        regenCommittedStartRef.current.delete(idx);
         regenTimedOutRef.current.delete(idx);
         releaseRegen(idx);
         // 画面是否本轮提交：audio_only 一定没有；其余看数据（PR1 与 done 同次写 visual_committed）
+        // 模式已知：audio_only 一定没更新画面，其余看 committed；模式未知：起始已为 true（跨轮次残留）的
+        // 不算本轮提交，其余到 true 才算
         const visualUpdated =
-          mode !== "audio_only" && f?.visual_committed === true;
+          mode !== undefined
+            ? mode !== "audio_only" && f?.visual_committed === true
+            : regenCommittedStartRef.current.get(idx) !== true &&
+              f?.visual_committed === true;
         if (f?.regen_state === "error") {
           toast.error(
             `帧 ${idx + 1} 重新生成失败：${f.regen_error ?? "未知错误"}`,

@@ -392,6 +392,61 @@ describe("RemotionCourseStoryboard", () => {
     expect(toast.success).toHaveBeenCalledTimes(1);
   });
 
+  it("首见 running 且 visual_committed 起始已为 true（跨轮次残留）：done 后不误报「画面已更新」", async () => {
+    setStatus("ready");
+    setFrames(
+      [
+        mkFrame(0, {
+          regen_state: "running",
+          regen_state_at: "2026-11-30T00:00:00Z",
+          visual_committed: true,
+        }),
+      ],
+      { status: "ready" },
+    );
+    await renderStoryboard();
+    setFrames(
+      [
+        mkFrame(0, {
+          regen_state: "done",
+          regen_state_at: "2026-11-30T00:01:00Z",
+          visual_committed: true,
+        }),
+      ],
+      { status: "ready" },
+    );
+    await renderStoryboard();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("批量重生配音在途（payload.audio_regen_running）：逐帧 running→done 本页不提示", async () => {
+    setStatus("ready");
+    h.task.data = { ...h.task.data, payload: { audio_regen_running: true } };
+    setFrames(
+      [
+        mkFrame(0, {
+          regen_state: "running",
+          regen_state_at: "2026-11-30T00:00:00Z",
+        }),
+      ],
+      { status: "ready" },
+    );
+    await renderStoryboard();
+    setFrames(
+      [
+        mkFrame(0, {
+          regen_state: "done",
+          regen_state_at: "2026-11-30T00:01:00Z",
+          visual_committed: true,
+        }),
+      ],
+      { status: "ready" },
+    );
+    await renderStoryboard();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
   it("首见 running：本轮 error 到达时提示失败原因", async () => {
     setStatus("ready");
     setFrames(
