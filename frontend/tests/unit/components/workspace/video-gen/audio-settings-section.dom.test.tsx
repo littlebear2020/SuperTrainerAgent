@@ -246,6 +246,29 @@ describe("T9 保存后三选弹层（F1）", () => {
     expect(toast.success).not.toHaveBeenCalled();
   });
 
+  it("音色 + 样式同时改动且返回 ass_warning：重生弹层照常出现（ass_warning 只描述样式派生失败）", async () => {
+    render(
+      <AudioSettingsSection
+        taskId="vg_1"
+        storyboard={makeStoryboard()}
+        taskStatus="ready"
+      />,
+    );
+    await expand();
+    setSelect(
+      '[data-testid="voice-select"]',
+      "doubao:zh_male_m191_uranus_bigtts",
+    );
+    setSelect('[data-testid="subtitle-style-select"]', "outline");
+    clickSave();
+    const call = h.configMut.mutate.mock.calls.at(-1);
+    act(() => {
+      call![1]?.onSuccess?.({ ok: true, ass_warning: "字幕样式缓存刷新失败" });
+    });
+    expect(document.body.textContent).toContain("将为 2 帧重新配音");
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
   it("draft 态 voice 变化 → 不弹层（B5 链路文案）", async () => {
     render(
       <AudioSettingsSection

@@ -101,6 +101,28 @@ export function regenBlockReasonFor(frame: {
   return `第 ${n} 镜重新生成失败未解决：请重试`;
 }
 
+/** 错误块里的「下一步」提示（与 regenBlockReasonFor 同一套阶段规则，面向帧操作面板）：
+ *  committed 未知（null/缺省）时既不冒「新画面已保存」也不提放弃。 */
+export function regenFailureHint(frame: {
+  regen_failed_stage?: string | null;
+  visual_committed?: boolean | null;
+}): string {
+  if (frame.regen_failed_stage === "visual") {
+    if (frame.visual_committed === false) {
+      return "可重试画面；或放弃本次重生、沿用旧画面后再合成";
+    }
+    if (frame.visual_committed === true) return "新画面已保存，请重试画面";
+    return "请重试画面";
+  }
+  if (
+    frame.regen_failed_stage === "tts" ||
+    frame.regen_failed_stage === "srt"
+  ) {
+    return "画面未受影响，请点「重生配音」重新配音";
+  }
+  return "请重新生成";
+}
+
 export function isRegenTimedOut(startedAt: number, now: number): boolean {
   return now - startedAt > REGEN_TIMEOUT_MS;
 }

@@ -19,7 +19,7 @@
  */
 
 import { ImageIcon, Loader2, RefreshCw, Upload, VideoIcon } from "lucide-react";
-import { useRef, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -78,6 +78,8 @@ export function RemotionCourseAssetArea({
 }: RemotionCourseAssetAreaProps) {
   const updateFrame = useUpdateStoryboardFrame(taskId);
   const uploadVisual = useUploadFrameVisual(taskId);
+  // 上传替换后 regen_state_at 不变（后端只清 regen_state/error），本地补一个版本位破缓存
+  const [uploadVersion, setUploadVersion] = useState(0);
   // 重生统一走 useRegenerateFrame——直调 API 无失效逻辑，重生完成不自动刷新
   // （ready/failed 态 storyboard 不轮询）；hook 自带 invalidateQueries + 同步错误 toast。
   const regenMut = useRegenerateFrame(taskId, {
@@ -98,12 +100,14 @@ export function RemotionCourseAssetArea({
   const isAiMaterial = isAiMaterialFrame(frame, isVideoSlot);
   // 2026-11-30 PR3：本地素材 URL 以 regen_state_at 作版本参数——done 到达时时间戳变化，
   // 预览图自动重取（固定 URL 会让 <img> 继续显示缓存的旧图）；分镜页没有 thumbVersion 可依赖
+  const materialVersion = [
+    frame.regen_state_at ? `v=${encodeURIComponent(frame.regen_state_at)}` : "",
+    uploadVersion ? `u=${uploadVersion}` : "",
+  ]
+    .filter(Boolean)
+    .join("&");
   const materialUrl = frame.local_visual_path
-    ? `/api/video/tasks/${taskId}/frames/${frame.index}/visual${
-        frame.regen_state_at
-          ? `?v=${encodeURIComponent(frame.regen_state_at)}`
-          : ""
-      }`
+    ? `/api/video/tasks/${taskId}/frames/${frame.index}/visual${materialVersion ? `?${materialVersion}` : ""}`
     : (frame.visual_url ?? null);
 
   // PR3（2026-11-29）：202 只是受理，不再当成功——成功文案与预览刷新改由本轮 done 驱动
@@ -297,7 +301,12 @@ export function RemotionCourseAssetArea({
             if (f)
               uploadVisual.mutate(
                 { frameIndex: frame.index, file: f },
-                { onSuccess: () => onUploaded?.() },
+                {
+                  onSuccess: () => {
+                    setUploadVersion(Date.now());
+                    onUploaded?.();
+                  },
+                },
               );
             e.target.value = "";
           }}

@@ -8,6 +8,7 @@ import {
   isRegenTimedOut,
   REGEN_TIMEOUT_MS,
   regenBlockReasonFor,
+  regenFailureHint,
 } from "@/core/video-gen/regenTrack";
 import { recomposeActionFor } from "@/core/video-gen/resume-actions";
 import type { StoryboardData } from "@/core/video-gen/types";
@@ -112,6 +113,35 @@ test("hasRunningRegen detects frames still running without local pending", () =>
     } as unknown as StoryboardData),
   ).toBe(false);
   expect(hasRunningRegen(undefined)).toBe(false);
+});
+
+test("regenFailureHint：错误块里的下一步按阶段/是否已提交三分（committed 未知不冒「已保存」）", () => {
+  expect(
+    regenFailureHint({
+      regen_failed_stage: "visual",
+      visual_committed: false,
+    }),
+  ).toBe("可重试画面；或放弃本次重生、沿用旧画面后再合成");
+  expect(
+    regenFailureHint({
+      regen_failed_stage: "visual",
+      visual_committed: true,
+    }),
+  ).toBe("新画面已保存，请重试画面");
+  // committed 未知（null/缺省）：既不说已保存也不提放弃
+  expect(regenFailureHint({ regen_failed_stage: "visual" })).toBe("请重试画面");
+  expect(
+    regenFailureHint({ regen_failed_stage: "visual", visual_committed: null }),
+  ).toBe("请重试画面");
+  expect(regenFailureHint({ regen_failed_stage: "tts" })).toBe(
+    "画面未受影响，请点「重生配音」重新配音",
+  );
+  expect(regenFailureHint({ regen_failed_stage: "srt" })).toBe(
+    "画面未受影响，请点「重生配音」重新配音",
+  );
+  // stale 折算（无阶段）
+  expect(regenFailureHint({ regen_failed_stage: null })).toBe("请重新生成");
+  expect(regenFailureHint({})).toBe("请重新生成");
 });
 
 test("regenBlockReasonFor routes by stage (visual → retry/dismiss, tts → re-dub)", () => {

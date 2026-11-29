@@ -270,6 +270,57 @@ function parseBody(route: Route): unknown {
 }
 
 /**
+ * 重生终态写到帧上的字段（与后端 `_set_regen_state` 口径一致）：
+ * - done：`visual_committed` 缺省 true（画面已提交、写新版本化路径）；false = 只重生了配音，画面不动；
+ *   `newLocalPath` 为 null = 只有 Provider URL 变化（同路径覆盖）。
+ * - error：带 stage / committed；显式 `regen_failed_stage: null` = stale 折算（无阶段），缺省才是画面阶段；
+ *   committed 的 error 模拟部分成功（新画面已落盘、后续阶段失败）。
+ */
+function regenTerminalPatch(
+  idx: number,
+  outcome: MockRegenOutcome,
+  at: string,
+): Partial<MockStoryboardFrame> {
+  const stamp = Date.now();
+  const pad = String(idx).padStart(4, "0");
+  const newPath = outcome.newLocalPath ?? `visuals/img_${pad}_${stamp}.png`;
+  const settled = { regen_state_at: at, regen_error: null };
+  if (outcome.state === "done") {
+    const committed = outcome.visual_committed ?? true;
+    if (!committed) {
+      return {
+        ...settled,
+        regen_state: "done",
+        regen_failed_stage: null,
+        visual_committed: false,
+      };
+    }
+    const media =
+      outcome.newLocalPath === null
+        ? { visual_url: `https://cdn.example/new-${idx}.png` }
+        : { local_visual_path: newPath };
+    return {
+      ...settled,
+      regen_state: "done",
+      regen_failed_stage: null,
+      visual_committed: true,
+      ...media,
+    };
+  }
+  const committed = outcome.visual_committed ?? false;
+  return {
+    regen_state: "error",
+    regen_state_at: at,
+    regen_error:
+      outcome.regen_error ?? `第 ${idx + 1} 镜画面重生失败：provider down`,
+    regen_failed_stage:
+      "regen_failed_stage" in outcome ? outcome.regen_failed_stage : "visual",
+    visual_committed: committed,
+    ...(committed ? { local_visual_path: newPath } : {}),
+  };
+}
+
+/**
  * Stateful video-gen API mock. All response shapes mirror the routes listed in
  * docs/plans/2026-10-16-frontend-e2e-main-flows-plan.md §1.3.
  */
@@ -302,7 +353,8 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
     { outcome: MockRegenOutcome; pollsLeft: number; servedStale: boolean }
   >();
   // PR3：重新合成脚本化——composing 后第 N 次 task GET 翻 ready 并更新交付时间、清 dirty
-  let pendingRecompose: { taskId: string; pollsLeft: number } | null = null;
+  // 按任务记的重合成脚本（composing 后第 N 次 task GET 翻 ready），多任务互不覆盖
+  const pendingRecompose = new Map<string, number>();
   const bulkDisableRequests: RecordedRequest[] = [];
   const taskDetailRequests: RecordedTaskDetailRequest[] = [];
   let failCreate: { status: 422 | 503; detail: unknown } | undefined;
@@ -524,12 +576,10 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
 
       if (!suffix && method === "GET") {
         taskDetailRequests.push({ taskId, status: task.status });
-        if (
-          pendingRecompose?.taskId === taskId &&
-          task.status === "composing"
-        ) {
-          pendingRecompose.pollsLeft -= 1;
-          if (pendingRecompose.pollsLeft <= 0) {
+        const pollsLeft = pendingRecompose.get(taskId);
+        if (pollsLeft !== undefined && task.status === "composing") {
+          if (pollsLeft - 1 <= 0) {
+            pendingRecompose.delete(taskId);
             setTaskStatus(taskId, "ready", { progress: 100 });
             task.dirty_frames = [];
             task.delivery = {
@@ -541,7 +591,8 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
               }),
               file_updated_at: now(),
             };
-            pendingRecompose = null;
+          } else {
+            pendingRecompose.set(taskId, pollsLeft - 1);
           }
         }
         return json(route, 200, detail(task));
@@ -560,7 +611,7 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         if (failure) return failure;
         setTaskStatus(taskId, "composing", { progress: 35 });
         // PR3：脚本化——composing 后第 2 次 task GET 翻 ready、更新交付时间、清 dirty（成片为新产物）
-        pendingRecompose = { taskId, pollsLeft: 2 };
+        pendingRecompose.set(taskId, 2);
         return json(route, 200, { task_id: taskId, status: "composing" });
       }
 
@@ -569,7 +620,9 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         if (!storyboard) {
           return json(route, 404, { detail: "Storyboard not found" });
         }
-        // PR3：排队中的重生终态在轮询中落到帧上（含「迟到的上一轮 done」乱序序列）
+        // PR3：排队中的重生终态在轮询中落到帧上（含「迟到的上一轮 done」乱序序列）。
+        // 终态同时写回 storyboards 里存的那份（dismiss 端点与后续 GET 看的都是它），
+        // 否则下一次 GET 又把该帧报回 running。
         const payload: MockStoryboard = structuredClone(storyboard);
         for (const [key, entry] of regenQueue) {
           const [qTask, qIdx] = key.split(":");
@@ -579,60 +632,28 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
           if (!f) continue;
           if (entry.outcome.staleDoneFirst && !entry.servedStale) {
             entry.servedStale = true;
+            const base = Date.parse(f.regen_state_at ?? now());
             Object.assign(f, {
               regen_state: "done",
               regen_state_at: new Date(
-                Date.parse(f.regen_state_at ?? now()) - 60_000,
+                (Number.isNaN(base) ? Date.now() : base) - 60_000,
               ).toISOString(),
+              regen_error: null,
+              regen_failed_stage: null,
             });
             continue;
           }
           entry.pollsLeft -= 1;
           if (entry.pollsLeft > 0) continue;
           regenQueue.delete(key);
-          const outcome = entry.outcome;
-          if (outcome.state === "done") {
-            // visual_committed=false = 只重生了配音（audio_only）：画面路径 / URL 原样
-            const committed = outcome.visual_committed ?? true;
-            Object.assign(f, {
-              regen_state: "done",
-              regen_state_at: now(),
-              regen_error: null,
-              regen_failed_stage: null,
-              visual_committed: committed,
-              visual_url:
-                !committed || outcome.newLocalPath !== null
-                  ? f.visual_url
-                  : `https://cdn.example/new-${idx}.png`,
-              local_visual_path:
-                committed && outcome.newLocalPath !== null
-                  ? (outcome.newLocalPath ??
-                    `visuals/img_000${idx}_${Date.now()}.png`)
-                  : f.local_visual_path,
-            });
+          Object.assign(f, regenTerminalPatch(idx, entry.outcome, now()));
+          const stored = storyboard.frames?.find((fr) => fr.index === idx);
+          if (stored) Object.assign(stored, f);
+          if (entry.outcome.state === "done") {
             const task = tasks.get(taskId);
             if (task && !task.dirty_frames?.includes(idx)) {
               task.dirty_frames = [...(task.dirty_frames ?? []), idx];
             }
-          } else {
-            const committed = outcome.visual_committed ?? false;
-            Object.assign(f, {
-              regen_state: "error",
-              regen_state_at: now(),
-              regen_error:
-                outcome.regen_error ??
-                `第 ${idx + 1} 镜画面重生失败：provider down`,
-              // 显式 null = stale 折算（无阶段，与后端 fold_stale_running_states 一致）；缺省才是画面阶段
-              regen_failed_stage:
-                "regen_failed_stage" in outcome
-                  ? outcome.regen_failed_stage
-                  : "visual",
-              visual_committed: committed,
-              // 部分成功（画面已提交、后续阶段失败）：新画面已落盘到版本化路径
-              local_visual_path: committed
-                ? `visuals/img_000${idx}_${Date.now()}.png`
-                : f.local_visual_path,
-            });
           }
         }
         return json(route, 200, payload);
@@ -763,6 +784,12 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
           visual_only: ["visual"],
           audio_only: ["tts", "srt"],
         };
+        const mode = body?.mode ?? "all";
+        const covers = REGEN_STAGE_COVERS[mode];
+        // 与后端 RegenerateFrameRequest.mode（Literal）同口径：非法 mode 422
+        if (!covers) {
+          return json(route, 422, { detail: `Invalid mode: ${mode}` });
+        }
         const unresolved =
           current &&
           (current.regen_state === "error" ||
@@ -770,10 +797,7 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
           current.regen_failed_stage
             ? current.regen_failed_stage
             : null;
-        if (
-          unresolved &&
-          !REGEN_STAGE_COVERS[body?.mode ?? "all"]?.includes(unresolved)
-        ) {
+        if (unresolved && !covers.includes(unresolved)) {
           return json(route, 409, {
             detail:
               unresolved === "visual"

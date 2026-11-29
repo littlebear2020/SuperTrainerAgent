@@ -13,7 +13,7 @@ import {
   useUpdateStoryboardFrame,
   useUploadFrameVisual,
 } from "@/core/video-gen/hooks";
-import { canDismissRegen } from "@/core/video-gen/regenTrack";
+import { canDismissRegen, regenFailureHint } from "@/core/video-gen/regenTrack";
 import type {
   RefInjectionRecord,
   StoryboardFrameData,
@@ -40,7 +40,6 @@ export interface FrameOpsPanelProps {
   onRegenStart?: (frameIndex: number) => void;
   /** H4: 同步校验错误回调（立即释放 pending）。 */
   onRegenSyncError?: (frameIndex: number) => void;
-  /** PR3：202 受理回调（本轮服务端 started_at，父组件据此判代）。 */
   /** 202 受理回传（started/already_running + started_at + mode）：父组件据此判代、定文案。 */
   onRegenAccepted?: (frameIndex: number, accepted: RegenAccepted) => void;
   /**
@@ -332,16 +331,7 @@ export function FrameOpsPanel({
               <p className="text-red-700 dark:text-red-300">
                 {frame.regen_error ?? "重新生成失败"}
               </p>
-              <p className="text-muted-foreground">
-                {frame.regen_failed_stage === "visual"
-                  ? frame.visual_committed === false
-                    ? "可重试画面；或放弃本次重生、沿用旧画面后再合成"
-                    : "新画面已保存，请重试画面"
-                  : frame.regen_failed_stage === "tts" ||
-                      frame.regen_failed_stage === "srt"
-                    ? "画面未受影响，请点「重生配音」重新配音"
-                    : "请重新生成"}
-              </p>
+              <p className="text-muted-foreground">{regenFailureHint(frame)}</p>
               {canDismissRegen(frame) &&
                 (confirmDismiss ? (
                   <div className="flex items-center gap-2">

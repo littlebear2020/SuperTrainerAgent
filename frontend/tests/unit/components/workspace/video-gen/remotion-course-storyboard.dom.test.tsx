@@ -33,6 +33,7 @@ const h = vi.hoisted(() => ({
   addFrameMutate: vi.fn(),
   renderMutate: vi.fn(),
   regenMutate: vi.fn(),
+  regenOpts: undefined as Record<string, unknown> | undefined,
   uploadMutate: vi.fn(),
   invalidateQueries: vi.fn(() => Promise.resolve()),
   reparseCourseStoryboard: vi.fn((..._args: unknown[]) =>
@@ -78,7 +79,10 @@ vi.mock("@/core/video-gen/hooks", () => ({
   useReorderFrames: () => ({ mutate: h.reorderMutate }),
   useAddFrame: () => ({ mutate: h.addFrameMutate }),
   useRenderFromDraft: () => ({ mutate: h.renderMutate, isPending: false }),
-  useRegenerateFrame: () => ({ mutate: h.regenMutate, isPending: false }),
+  useRegenerateFrame: (_taskId: string, opts?: Record<string, unknown>) => {
+    h.regenOpts = opts;
+    return { mutate: h.regenMutate, isPending: false };
+  },
   // PR3：放弃重生 hook——mock 缺它会整体炸
   useDismissFrameRegen: () => ({ mutate: vi.fn(), isPending: false }),
   useUploadFrameVisual: () => ({ mutate: h.uploadMutate, isPending: false }),
@@ -377,6 +381,7 @@ describe("RemotionCourseStoryboard", () => {
         mkFrame(0, {
           regen_state: "done",
           regen_state_at: "2026-11-30T00:01:00Z",
+          visual_committed: true,
         }),
       ],
       { status: "ready" },
@@ -404,6 +409,7 @@ describe("RemotionCourseStoryboard", () => {
         mkFrame(0, {
           regen_state: "error",
           regen_error: "第 1 镜画面重生失败：x",
+          regen_failed_stage: "visual",
           regen_state_at: "2026-11-30T00:01:00Z",
         }),
       ],
@@ -501,6 +507,71 @@ describe("RemotionCourseStoryboard", () => {
       frameIndex: 0,
       mode: "visual_only",
     });
+  });
+
+  it("本页 202 受理直接登记本轮身份：帧从未被观察到 running，done 到达仍提示「画面已更新」", async () => {
+    setStatus("ready");
+    const base = {
+      layout: "ImageTextLeft",
+      local_visual_path: "visuals/img_0003.png",
+      visual_source: "ai_image",
+    };
+    setFrames([mkFrame(0, base)]);
+    await renderStoryboard();
+    await click(findButton(cardOf(container, 1), "重新生成配图"));
+    // worker 在首次轮询前就完成：页面只看到 done（从未 running）
+    const onAccepted = h.regenOpts?.onAccepted as
+      | ((i: number, accepted: unknown) => void)
+      | undefined;
+    expect(typeof onAccepted).toBe("function");
+    act(() => {
+      onAccepted?.(0, {
+        status: "started",
+        mode: "visual_only",
+        started_at: "2026-11-30T00:00:00Z",
+      });
+    });
+    setFrames([
+      mkFrame(0, {
+        ...base,
+        regen_state: "done",
+        regen_state_at: "2026-11-30T00:01:00Z",
+        visual_committed: true,
+      }),
+    ]);
+    await renderStoryboard();
+    expect(toast.success).toHaveBeenCalledWith("帧 1 画面已更新");
+  });
+
+  it("首见 running 的帧（模式未知）：只在画面已提交时提示「画面已更新」，配音完成不刷提示", async () => {
+    setStatus("ready");
+    setFrames(
+      [
+        mkFrame(0, {
+          layout: "ImageTextLeft",
+          local_visual_path: "visuals/img_0003.png",
+          regen_state: "running",
+          regen_state_at: "2026-11-30T00:00:00Z",
+        }),
+      ],
+      { status: "ready" },
+    );
+    await renderStoryboard();
+    setFrames(
+      [
+        mkFrame(0, {
+          layout: "ImageTextLeft",
+          local_visual_path: "visuals/img_0003.png",
+          regen_state: "done",
+          regen_state_at: "2026-11-30T00:01:00Z",
+          visual_committed: false,
+        }),
+      ],
+      { status: "ready" },
+    );
+    await renderStoryboard();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it("「重新生成」入口仅 ready/failed：draft 态即使 AI 素材帧也不显示", async () => {
