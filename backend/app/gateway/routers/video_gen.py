@@ -116,7 +116,7 @@ _DEGRADATION_LABELS = {
     "bgm_failed": "背景音乐混音失败，成片没有背景音乐",
     "bgm_missing": "背景音乐文件缺失，成片没有背景音乐",
     "subtitle_burn_failed": "字幕烧录失败，成片没有字幕",
-    "subtitle_locked_split": "已锁定字幕因单行超宽拆为两条，时间按字宽比例重排",
+    "subtitle_locked_split": "已锁定字幕因单行超宽拆为多条，时间按字宽比例重排",
     "transition_downgraded": "转场特效不可用，已降级为硬切",
     "voice_fallback": "配音音色临时降级为备用音色（可对该帧点「重新生成」恢复）",
     # Task 4（2026-08-03）：视频模型产出短于旁白槽位 → worker 尾部定格补齐。
