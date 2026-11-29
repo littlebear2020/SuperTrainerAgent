@@ -1346,7 +1346,7 @@ def srt_to_ass(
 
 # 标点吸附前置集 / 后置集（Whisper merge_punctuations 思路）
 _PUNCT_PRECEDE = frozenset("'\"¿¡([{「『")
-_PUNCT_FOLLOW = frozenset(".。,，!！?？:：、)」』}]…")
+_PUNCT_FOLLOW = frozenset(".。,，!！?？:：、)」』}]…%％")  # 2026-11-29：百分号归后置集（"50" + "%" → "50%"）
 _LATIN_ONLY_RE = re.compile(r"[A-Za-z0-9.'\-]+")
 _WHOLE_WORD_CACHE: dict[str, re.Pattern[str]] = {}
 
@@ -1456,9 +1456,13 @@ def _adsorb_punctuation(
                 result[i + 1] = (stripped + nxt_text, start, nxt_end)
                 result[i] = ("", start, end)  # 标记为空，后续过滤
             elif i > 0:
-                # 后置标点 → 贴到前一个
-                prev_text, prev_start, prev_end = result[i - 1]
-                result[i - 1] = (prev_text + stripped, prev_start, end)
+                # 后置标点 → 贴到前一个**非空**词（连续标点 token 时前一项可能已被吸空，
+                # 修前会贴到空占位上产出 "%，" 这种游离标点串）
+                j = i - 1
+                while j > 0 and not result[j][0].strip():
+                    j -= 1
+                prev_text, prev_start, prev_end = result[j]
+                result[j] = (prev_text + stripped, prev_start, end)
                 result[i] = ("", start, end)
 
     return [(t, s, e) for t, s, e in result if t.strip()]
