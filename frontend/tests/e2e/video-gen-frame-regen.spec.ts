@@ -201,6 +201,9 @@ test("目标镜失败：无假成功 toast、旧镜保留、错误可见、重�
   await openDetail(page);
   await clickFrame(page);
   const oldThumb = await thumb(page).getAttribute("src");
+  await page.getByTestId("frame-regen-visual").click();
+  await expect(page.getByText(ACCEPTED)).toBeVisible({ timeout: 5_000 });
+  // 受理后再排终态（mock 对新一轮受理会作废该帧旧的排队终态）
   mock.queueRegenOutcome(TASK_ID, FRAME, {
     state: "error",
     regen_error: `第 ${FRAME_LABEL} 镜画面重生失败：image provider down`,
@@ -208,7 +211,6 @@ test("目标镜失败：无假成功 toast、旧镜保留、错误可见、重�
     visual_committed: false,
     afterPolls: 1,
   });
-  await page.getByTestId("frame-regen-visual").click();
   await expect(
     page.getByText(
       `帧 ${FRAME_LABEL} 重新生成失败：第 ${FRAME_LABEL} 镜画面重生失败：image provider down`,
@@ -248,6 +250,8 @@ test("部分成功：画面已提交但配音失败 → 新镜可见、错误可
   await openDetail(page);
   await clickFrame(page);
   const oldThumb = await thumb(page).getAttribute("src");
+  await page.getByTestId("frame-regen-visual").click();
+  await expect(page.getByText(ACCEPTED)).toBeVisible({ timeout: 5_000 });
   mock.queueRegenOutcome(TASK_ID, FRAME, {
     state: "error",
     regen_error: `第 ${FRAME_LABEL} 镜配音失败：doubao down`,
@@ -255,7 +259,6 @@ test("部分成功：画面已提交但配音失败 → 新镜可见、错误可
     visual_committed: true,
     afterPolls: 1,
   });
-  await page.getByTestId("frame-regen-visual").click();
   await expect(
     page.getByText(
       `帧 ${FRAME_LABEL} 重新生成失败：第 ${FRAME_LABEL} 镜配音失败：doubao down`,
@@ -406,8 +409,9 @@ test("进程重启式 stale running（读出折算 error、无阶段）：错误
     new RegExp(`第 ${FRAME_LABEL} 镜重新生成失败未解决：请重试`),
   );
   // 重试 → 受理 → done 结案，重合成恢复可用
-  mock.queueRegenOutcome(TASK_ID, FRAME, { state: "done", afterPolls: 1 });
   await page.getByTestId("frame-regen-visual").click();
+  await expect(page.getByText(ACCEPTED)).toBeVisible({ timeout: 5_000 });
+  mock.queueRegenOutcome(TASK_ID, FRAME, { state: "done", afterPolls: 1 });
   await expect(page.getByText(UPDATED)).toBeVisible({ timeout: 15_000 });
   await expect(recomposeButton(page)).toBeEnabled({ timeout: 10_000 });
 });
@@ -426,13 +430,14 @@ test("迟到的上一轮 done（regen_state_at < started_at）必须被忽略", 
   );
   await openDetail(page);
   await clickFrame(page);
+  await page.getByTestId("frame-regen-visual").click();
+  await expect(page.getByText(ACCEPTED)).toBeVisible({ timeout: 5_000 });
+  // 本轮受理后，服务端先回一次迟到的上一轮 done，再回本轮 done
   mock.queueRegenOutcome(TASK_ID, FRAME, {
     state: "done",
     staleDoneFirst: true,
     afterPolls: 2,
   });
-  await page.getByTestId("frame-regen-visual").click();
-  await expect(page.getByText(ACCEPTED)).toBeVisible({ timeout: 5_000 });
   // 乱序期间不得出现成功提示；最终以本轮 done 结案且成功提示只出现一次
   await expect(page.getByText(UPDATED)).toHaveCount(0, { timeout: 4_000 });
   await expect(page.getByText(UPDATED)).toBeVisible({ timeout: 20_000 });
@@ -506,9 +511,9 @@ test("双击重生：只受理一次，成功提示只出现一次", async ({ pa
   );
   await openDetail(page);
   await clickFrame(page);
-  mock.queueRegenOutcome(TASK_ID, FRAME, { state: "done", afterPolls: 2 });
   await page.getByTestId("frame-regen-visual").dblclick();
   await expect(page.getByText(ACCEPTED)).toBeVisible({ timeout: 5_000 });
+  mock.queueRegenOutcome(TASK_ID, FRAME, { state: "done", afterPolls: 2 });
   await expect(page.getByText(UPDATED)).toBeVisible({ timeout: 20_000 });
   await expect(page.getByText(UPDATED)).toHaveCount(1);
   // 第二击若穿过前端禁用，服务端也只会 already_running（不重复付费受理）
@@ -679,14 +684,14 @@ test("只重生配音（audio_only）：done 提示「配音已更新」，不�
   await openDetail(page);
   await clickFrame(page);
   const thumbBefore = await thumb(page).getAttribute("src");
+  await page.getByTestId("frame-regen-audio").click();
+  await expect(page.getByText("已受理，正在重新生成配音")).toBeVisible({
+    timeout: 5_000,
+  });
   mock.queueRegenOutcome(TASK_ID, FRAME, {
     state: "done",
     visual_committed: false,
     afterPolls: 1,
-  });
-  await page.getByTestId("frame-regen-audio").click();
-  await expect(page.getByText("已受理，正在重新生成配音")).toBeVisible({
-    timeout: 5_000,
   });
   await expect(page.getByText(`帧 ${FRAME_LABEL} 配音已更新`)).toBeVisible({
     timeout: 15_000,

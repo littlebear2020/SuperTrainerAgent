@@ -406,11 +406,12 @@ export function VideoGenDetailPage() {
   // 2026-11-29 PR3：本地 300s 上限需要「时间推进」才判定——服务端一直 running 时轮询结果
   // 深度相同、storyboard 引用不变，只靠数据变化触发 effect 永远到不了超时；在途期间每 5s 推进一次本地时钟。
   const [regenClock, setRegenClock] = useState(() => Date.now());
+  const hasPendingRegen = regenPending.size > 0;
   useEffect(() => {
-    if (regenPending.size === 0) return;
+    if (!hasPendingRegen) return;
     const timer = setInterval(() => setRegenClock(Date.now()), 5_000);
     return () => clearInterval(timer);
-  }, [regenPending]);
+  }, [hasPendingRegen]); // 布尔依赖：登记/释放帧时不重建定时器
 
   // H4: 重生释放——storyboard 轮询到本轮 regen_state 终态（done/error，regen_state_at ≥ started_at）即结案；
   // 迟到的上一轮 done/error 忽略；done 时刷 task（dirty_frames 驱动「重新合成」按钮）、画面提交时破缩略图缓存；

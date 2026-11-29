@@ -109,7 +109,12 @@ export function FrameOpsPanel({
   });
   const dismissMut = useDismissFrameRegen(taskId);
   // PR3：放弃重生二次确认（文案明确“沿用重生前的画面”）
-  const [confirmDismiss, setConfirmDismiss] = useState(false);
+  // 放弃重生的二次确认按「帧 + 本轮失败时间戳」记：切换到别的 error 帧 / 本帧进入新一轮失败时自动复位
+  const dismissKey = `${frame.index}:${frame.regen_state_at ?? ""}`;
+  const [dismissConfirmFor, setDismissConfirmFor] = useState<string | null>(
+    null,
+  );
+  const confirmDismiss = dismissConfirmFor === dismissKey;
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const uploadMut = useUploadFrameVisual(taskId);
   const updateMut = useUpdateStoryboardFrame(taskId);
@@ -344,7 +349,7 @@ export function FrameOpsPanel({
                       data-testid="frame-regen-dismiss-confirm"
                       onClick={() =>
                         dismissMut.mutate(frame.index, {
-                          onSuccess: () => setConfirmDismiss(false),
+                          onSuccess: () => setDismissConfirmFor(null),
                         })
                       }
                     >
@@ -354,7 +359,7 @@ export function FrameOpsPanel({
                       size="sm"
                       variant="ghost"
                       className="h-6 text-xs"
-                      onClick={() => setConfirmDismiss(false)}
+                      onClick={() => setDismissConfirmFor(null)}
                     >
                       取消
                     </Button>
@@ -365,7 +370,7 @@ export function FrameOpsPanel({
                     variant="outline"
                     className="h-6 text-xs"
                     data-testid="frame-regen-dismiss"
-                    onClick={() => setConfirmDismiss(true)}
+                    onClick={() => setDismissConfirmFor(dismissKey)}
                   >
                     放弃重生、沿用旧画面
                   </Button>

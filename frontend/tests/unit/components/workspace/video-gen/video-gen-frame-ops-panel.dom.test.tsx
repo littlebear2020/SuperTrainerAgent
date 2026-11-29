@@ -103,6 +103,26 @@ function renderPanel(
   });
 }
 
+/** 同一 root 重渲（模拟父组件切换选中帧 / 帧数据更新）。 */
+function rerenderPanel(frame: StoryboardFrameData) {
+  act(() => {
+    root!.render(
+      (
+        <FrameOpsPanel
+          taskId="vg_1"
+          frame={frame}
+          taskStatus="ready"
+          onClose={() => undefined}
+          thumbVersion={1}
+          refRecord={undefined}
+          onVisualChanged={() => undefined}
+          regenPending={false}
+        />
+      ) as ReactElement,
+    );
+  });
+}
+
 function findButton(text: string): HTMLButtonElement {
   const btn = Array.from(container!.querySelectorAll("button")).find((b) =>
     b.textContent?.includes(text),
@@ -292,5 +312,42 @@ describe("E5 帧面板未保存编辑禁止付费重生", () => {
       frameIndex: 0,
       mode: "visual_only",
     });
+  });
+});
+
+describe("放弃重生的二次确认按「帧 + 失败时间戳」记（OCR 第 2 轮）", () => {
+  const errorFrame = (index: number, at: string): StoryboardFrameData => ({
+    ...FRAME,
+    index,
+    regen_state: "error",
+    regen_error: `第 ${index + 1} 镜画面重生失败`,
+    regen_failed_stage: "visual",
+    visual_committed: false,
+    regen_state_at: at,
+  });
+  const confirmRow = () =>
+    container!.querySelector('[data-testid="frame-regen-dismiss-confirm"]');
+  const dismissBtn = () =>
+    container!.querySelector('[data-testid="frame-regen-dismiss"]');
+
+  it("帧 A 进入二次确认后切到同为 error 态的帧 B：不复用确认态", () => {
+    renderPanel({ frame: errorFrame(0, "2026-11-30T00:00:00Z") });
+    click(dismissBtn() as HTMLElement);
+    expect(confirmRow()).toBeTruthy();
+    rerenderPanel(errorFrame(1, "2026-11-30T00:00:00Z"));
+    expect(confirmRow()).toBeNull();
+    expect(dismissBtn()).toBeTruthy();
+  });
+
+  it("同一帧进入新一轮失败（regen_state_at 变化）：确认态复位", () => {
+    renderPanel({ frame: errorFrame(0, "2026-11-30T00:00:00Z") });
+    click(dismissBtn() as HTMLElement);
+    expect(confirmRow()).toBeTruthy();
+    rerenderPanel(errorFrame(0, "2026-11-30T00:05:00Z"));
+    expect(confirmRow()).toBeNull();
+    // 同一轮内重渲（父组件其他状态变化）不丢确认态
+    click(dismissBtn() as HTMLElement);
+    rerenderPanel(errorFrame(0, "2026-11-30T00:05:00Z"));
+    expect(confirmRow()).toBeTruthy();
   });
 });

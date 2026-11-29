@@ -269,6 +269,13 @@ function parseBody(route: Route): unknown {
   }
 }
 
+/** 与后端入口规则同口径（R-11）：各 mode 覆盖哪些失败阶段（RegenerateFrameRequest.mode 的 Literal 集）。 */
+const REGEN_STAGE_COVERS: Record<string, string[]> = {
+  all: ["visual", "tts", "srt"],
+  visual_only: ["visual"],
+  audio_only: ["tts", "srt"],
+};
+
 /**
  * 重生终态写到帧上的字段（与后端 `_set_regen_state` 口径一致）：
  * - done：`visual_committed` 缺省 true（画面已提交、写新版本化路径）；false = 只重生了配音，画面不动；
@@ -629,7 +636,11 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
           if (qTask !== taskId) continue;
           const idx = Number(qIdx);
           const f = payload.frames?.find((fr) => fr.index === idx);
-          if (!f) continue;
+          if (!f) {
+            // 帧已不存在（用例重写了 storyboard）：过期终态直接丢弃，避免之后被意外消费
+            regenQueue.delete(key);
+            continue;
+          }
           if (entry.outcome.staleDoneFirst && !entry.servedStale) {
             entry.servedStale = true;
             const base = Date.parse(f.regen_state_at ?? now());
@@ -779,11 +790,6 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         );
         // 与后端入口规则同口径（R-11）：帧有未解决错误阶段时，不覆盖该阶段的操作不得启动——
         // 同步 409、不改状态、不登记在途（文案同 _regen_entry_block_message）
-        const REGEN_STAGE_COVERS: Record<string, string[]> = {
-          all: ["visual", "tts", "srt"],
-          visual_only: ["visual"],
-          audio_only: ["tts", "srt"],
-        };
         const mode = body?.mode ?? "all";
         const covers = REGEN_STAGE_COVERS[mode];
         // 与后端 RegenerateFrameRequest.mode（Literal）同口径：非法 mode 422
@@ -811,6 +817,8 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
             started_at: current.regen_state_at,
           });
         }
+        // 新请求开启新一轮：该帧上一轮尚未被消费的排队终态作废（否则首次 GET 会把旧终态落到新 running 上）
+        regenQueue.delete(`${taskId}:${frameIndex}`);
         const startedAt = now();
         storyboard.frames = storyboard.frames.map((frame) =>
           frame.index === frameIndex
@@ -910,6 +918,8 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
               }
             : f,
         );
+        // 放弃后帧回到干净状态：尚未消费的排队终态作废
+        regenQueue.delete(`${taskId}:${frameIndex}`);
         return json(route, 200, {
           status: "dismissed",
           frame_index: frameIndex,

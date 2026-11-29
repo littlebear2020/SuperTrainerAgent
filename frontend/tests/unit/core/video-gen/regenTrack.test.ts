@@ -6,6 +6,7 @@ import {
   hasRunningRegen,
   isRegenResolved,
   isRegenTimedOut,
+  parseServerIso,
   REGEN_TIMEOUT_MS,
   regenBlockReasonFor,
   regenFailureHint,
@@ -48,6 +49,56 @@ test("clearFrameRegenState also drops stage / timestamp / commit flag (dismiss p
   expect(f?.regen_failed_stage).toBeUndefined();
   expect(f?.regen_state_at).toBeUndefined();
   expect(f?.visual_committed).toBeUndefined();
+});
+
+test("clearFrameRegenState also clears residue of only timestamp / commit flag (no state)", () => {
+  // 旧后端 / 中间态：state 已清但仍留着 visual_committed / regen_state_at —— 也得一并清掉
+  const next = clearFrameRegenState(
+    {
+      frames: [
+        { index: 0, narration: "a", visual_committed: true },
+        {
+          index: 1,
+          narration: "b",
+          regen_state_at: "2026-11-29T00:00:00+00:00",
+        },
+      ],
+    } as unknown as StoryboardData,
+    0,
+  );
+  expect(next?.frames[0]?.visual_committed).toBeUndefined();
+  // 非目标帧不动
+  expect(next?.frames[1]?.regen_state_at).toBe("2026-11-29T00:00:00+00:00");
+});
+
+test("parseServerIso normalizes 6-digit microseconds (Python isoformat) to milliseconds", () => {
+  // 后端 datetime.now(UTC).isoformat() 带 6 位小数秒；ES 规范只定义 3 位，不能依赖引擎宽容解析
+  expect(parseServerIso("2026-11-29T12:34:56.123456+00:00")).toBe(
+    Date.parse("2026-11-29T12:34:56.123Z"),
+  );
+  expect(parseServerIso("2026-11-29T12:34:56+00:00")).toBe(
+    Date.parse("2026-11-29T12:34:56Z"),
+  );
+  expect(Number.isNaN(parseServerIso("not a date"))).toBe(true);
+  // 判代：同一毫秒内的微秒差视为同一时刻（>= 成立），差 1ms 才算更晚
+  expect(
+    isRegenResolved(
+      {
+        regen_state: "done",
+        regen_state_at: "2026-11-29T12:34:56.123456+00:00",
+      },
+      "2026-11-29T12:34:56.123999+00:00",
+    ),
+  ).toBe(true);
+  expect(
+    isRegenResolved(
+      {
+        regen_state: "done",
+        regen_state_at: "2026-11-29T12:34:56.123456+00:00",
+      },
+      "2026-11-29T12:34:56.124000+00:00",
+    ),
+  ).toBe(false);
 });
 
 test("isRegenResolved only on terminal states", () => {
