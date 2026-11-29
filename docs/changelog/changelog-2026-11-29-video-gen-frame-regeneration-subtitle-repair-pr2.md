@@ -41,11 +41,15 @@
 - 已锁定字幕升级会改写 `subtitle.srt`（只做换行折叠/拆分，正文与时间按规则保留）——计划 §6 Task 7「正文/时间保留（超宽拆分除外）」口径。
 - 走规则链的升级路径属已知降级（旧 LLM 缓存不合格或缺失时），不调 LLM 是为了零付费；用户若在意可重新生成配音触发 LLM 重切。
 
+## 评审轮次（CI OCR + 整分支独立评审）
+
+- OCR 第 1 轮（run 46275073725）3 条内联，均成立并修复：① high——升级路径调 `_write_storyboard_srt` 时其内部吞掉 ASS 派生失败，SRT 已重写、版本已落，盘上却留着旧两行 `.ass`（worker 优先烧录、且不再重试）→ `_write_storyboard_srt` 加 `strict_ass`：升级路径上抛；渲染/重生路径不抛但**删掉陈旧 .ass**（worker 回落新 SRT）且不落版本（下次重合成再试）。② medium——锁定分支先改写用户 SRT 再派生 ASS，派生失败即不可逆改写且拆分告知在重试时永久丢失 → 先派生 ASS 成功再改写 SRT。③ medium——`_split_long_cue` 钳制后零时长子片会被下游过滤掉（丢字）→ 零时长子片并入相邻片（开头子片文本带入下一片）。
+
 ## 验收记录
 
-- 新测试 `tests/test_subtitle_single_line.py`（55 条）：Task 4 批次旧实现 `10 failed / 1 passed`（`每条字幕只能一行`、`单片超宽`、`合并上限`）；Task 7/8 批次对 Task 6 末态源码 `11 failed`（policy/升级/锁定拆分/派生阻断/原子写/同值重试/超长词矩阵）；终态 `55 passed`
+- 新测试 `tests/test_subtitle_single_line.py`（55 条）：Task 4 批次旧实现 `10 failed / 1 passed`（`每条字幕只能一行`、`单片超宽`、`合并上限`）；Task 7/8 批次对 Task 6 末态源码 `11 failed`（policy/升级/锁定拆分/派生阻断/原子写/同值重试/超长词矩阵）；终态 `56 passed`；OCR 第 1 轮修复后 `60 passed`
 - `cd backend && uv run pytest tests/test_subtitle_single_line.py tests/test_subtitle_engine.py tests/test_subtitle_wrap.py tests/test_video_gen_subtitle_edit.py tests/test_vimax_narration_alignment.py tests/test_vimax_narration_concat_duration.py tests/test_vimax_narration_fallback.py tests/test_vimax_narration_generator.py tests/test_vimax_narration_orientation_concat.py tests/test_vimax_dubbing_format_repair.py tests/test_recompose_missing_files.py tests/test_video_gen_edit_effectiveness.py tests/test_subtitle_llm_chunks_budget.py tests/test_video_gen_storyboard_writes.py tests/test_video_gen_service.py tests/test_frame_regenerate_target_outcome.py tests/test_frame_regenerate.py tests/test_regenerate_frame_tts_error.py tests/test_video_gen_regenerate_modes.py tests/test_video_gen_preview_state.py tests/test_remotion_course_api.py tests/test_remotion_course_pipeline_split.py tests/test_voice_twin.py tests/test_voice_twin_production.py -q` → `758 passed`
-- `cd backend && uv run pytest tests/ -q`（全量）→ 见「合入记录」
-- `cd docker/production-worker && ../../backend/.venv/bin/python -m pytest tests/ -q` → 见「合入记录」
+- `cd backend && uv run pytest tests/ -q`（全量，a54ad7f2）→ `10572 passed, 98 skipped, 457 warnings`（334s）；评审修复后终态见「合入记录」
+- `cd docker/production-worker && ../../backend/.venv/bin/python -m pytest tests/ -q` → `362 passed`
 - `pre-commit run --files <改动文件>` → `ruff lint / ruff format / gitleaks / docs convention 全 Passed`
 - PR/CI/OCR：见「合入记录」

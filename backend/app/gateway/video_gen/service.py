@@ -945,6 +945,7 @@ def _write_storyboard_srt(
     ass_output: str | None = None,
     *,
     llm_chunks_map: dict[int, list[str]] | None = None,
+    strict_ass: bool = False,
 ) -> None:
     """Build one SRT (canonical) + derived ASS spanning all frames.
 
@@ -954,6 +955,10 @@ def _write_storyboard_srt(
 
     T8: ``llm_chunks_map`` (frame index → pre-computed LLM chunks) enables
     LLM semantic resegment; callers pre-compute via ``_precompute_llm_chunks``.
+
+    ASS 派生失败（2026-11-29 Task 7）：``strict_ass=True`` 上抛（重合成/升级路径据此阻止派发）；
+    缺省不抛但**删掉陈旧 .ass**——worker「ASS 优先」，留着的旧 .ass 会被优先烧录成假成功；
+    删掉后 worker 回落到本次新写的 SRT。
     """
     from app.gateway.video_gen.subtitle_engine import (
         Cue,
@@ -982,8 +987,11 @@ def _write_storyboard_srt(
         if ass_output and Path(output).exists():
             try:
                 srt_to_ass(output, out_path=ass_output, video_w=w, video_h=h, style=style)
-            except Exception:
-                logger.warning("subtitle ASS derivation from locked SRT failed", exc_info=True)
+            except Exception as e:
+                if strict_ass:
+                    raise
+                _drop_stale_ass(ass_output)
+                logger.warning("subtitle ASS derivation from locked SRT failed; stale .ass removed (worker falls back to SRT): %s", e)
         return
 
     def _parse_srt_timestamp(ts: str) -> float:
@@ -1059,8 +1067,21 @@ def _write_storyboard_srt(
     if ass_output:
         try:
             write_ass(all_cues, out_path=ass_output, video_w=w, video_h=h, style=style)
-        except Exception:
-            logger.warning("subtitle ASS generation failed, falling back to SRT-only", exc_info=True)
+        except Exception as e:
+            if strict_ass:
+                raise
+            _drop_stale_ass(ass_output)
+            logger.warning("subtitle ASS generation failed; stale .ass removed, falling back to SRT-only: %s", e)
+
+
+def _drop_stale_ass(ass_output: str | None) -> None:
+    """ASS 派生失败时删掉陈旧 .ass（worker「ASS 优先」，旧 .ass 不删会被优先烧录）。"""
+    if not ass_output:
+        return
+    try:
+        Path(ass_output).unlink(missing_ok=True)
+    except OSError:
+        logger.warning("failed to remove stale subtitle.ass %s", ass_output)
 
 
 def _refresh_ass_from_existing_srt(storyboard: Storyboard, task_dir: Path) -> None:
@@ -4800,9 +4821,14 @@ class VideoGenService(BaseTaskService):
         await self._update_storyboard(task_dir, lambda data: data.__setitem__("subtitle_policy_version", version))
 
     async def _write_storyboard_srt_v1(self, task_dir: Path, storyboard: Storyboard, output: str, *, llm_chunks_map: dict[int, list[str]] | None = None) -> None:
-        """现行策略（单行 + 字符级词对齐）写字幕产物，成功后落版本号。"""
+        """现行策略（单行 + 字符级词对齐）写字幕产物；SRT 与 ASS 都成功（或 none 样式不派生）才落版本号。
+
+        渲染/重生路径不因 ASS 派生失败中断任务：此时陈旧 .ass 已被删掉（worker 回落新 SRT），
+        版本不落——下次重合成会再试一次派生。"""
         _write_storyboard_srt(storyboard, output, llm_chunks_map=llm_chunks_map)
-        await self._mark_subtitle_policy(task_dir, storyboard)
+        ass_ok = storyboard.config.subtitle_style == "none" or (task_dir / "subtitle.ass").exists()
+        if ass_ok:
+            await self._mark_subtitle_policy(task_dir, storyboard)
 
     async def _upgrade_subtitle_policy(self, task_dir: Path, storyboard: Storyboard) -> None:
         """旧版本（0）任务重合成时的一次性零付费升级（计划 §6 Task 7）。
@@ -4828,9 +4854,11 @@ class VideoGenService(BaseTaskService):
                 raise ValueError("字幕升级失败：已锁定字幕的 subtitle.srt 缺失，请重新编辑字幕后合成")
             try:
                 cues, splits = fold_locked_cues(_parse_srt(str(srt_path)), max_width)
-                write_srt(cues, out_path=str(srt_path))
+                # 先派生 ASS、成功后再改写用户锁定 SRT：派生失败时用户的 SRT 原样未动，
+                # 下次重试仍能折叠并记录拆分告知（先写 SRT 会让告知在重试时永久丢失）
                 if not none_style:
                     write_ass(cues, out_path=str(task_dir / "subtitle.ass"), video_w=w, video_h=h, style=style)
+                write_srt(cues, out_path=str(srt_path))
             except ValueError:
                 raise
             except Exception as e:
@@ -4860,7 +4888,12 @@ class VideoGenService(BaseTaskService):
                     offset += frame.duration
                 write_srt(all_cues, out_path=str(srt_path))
             else:
-                _write_storyboard_srt(storyboard, str(srt_path), llm_chunks_map=llm_chunks_map or None)
+                # strict：ASS 派生失败必须上抛——否则 SRT 已重写、版本已落，盘上却留着旧两行 .ass
+                _write_storyboard_srt(storyboard, str(srt_path), llm_chunks_map=llm_chunks_map or None, strict_ass=True)
+        except ValueError as e:
+            if "字幕生成失败" in str(e):
+                raise
+            raise ValueError(f"字幕生成失败，未重新合成：{e}") from e
         except Exception as e:
             raise ValueError(f"字幕生成失败，未重新合成：{type(e).__name__}: {e}") from e
         await self._mark_subtitle_policy(task_dir, storyboard)

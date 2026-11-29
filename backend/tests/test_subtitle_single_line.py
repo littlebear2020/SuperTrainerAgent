@@ -593,3 +593,81 @@ def test_normalize_word_cues_covers_digits_percent_punct_tokens_and_gapped_words
     # 有间隙（>20ms）的中文二字词不合并；连续 CJK 二字词也不合并
     gapped = [("第一", 0.0, 0.5), ("第二", 0.6, 1.1), ("第三", 1.1, 1.6)]
     assert normalize_word_cues(gapped, "第一第二第三") == gapped
+
+
+# ── OCR 第 1 轮（PR #72）：升级路径的 ASS 失败语义、零时长子片丢字 ─────────────────
+
+
+@pytest.mark.asyncio
+async def test_locked_upgrade_ass_failure_leaves_user_srt_untouched(tmp_path, monkeypatch):
+    """锁定分支：ASS 派生失败 → 不改写用户 SRT、不落版本、不记降级（下次重试仍能记录拆分告知）。"""
+    from test_video_gen_edit_effectiveness import _make_service, _run_recompose
+
+    locked_srt = "1\n00:00:00,000 --> 00:00:02,000\n" + "一" * 8 + "\n" + "二" * 8 + "\n"
+    task_dir = _legacy_task(tmp_path, locked=True, frames=[{"index": 0, "narration": "x", "duration": 2.0, "speech_duration": 2.0}], srt=locked_srt)
+
+    def _boom(*a, **k):
+        raise RuntimeError("libass exploded")
+
+    monkeypatch.setattr("app.gateway.video_gen.subtitle_engine.write_ass", _boom)
+    with pytest.raises(ValueError, match="字幕生成失败，未重新合成"):
+        await _run_recompose(_make_service(tmp_path), task_dir, monkeypatch, drift=False)
+    assert (task_dir / "subtitle.srt").read_text(encoding="utf-8") == locked_srt, "派生失败不得改写用户锁定 SRT"
+    assert json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8")).get("subtitle_policy_version", 0) == 0
+    assert not (task_dir / "degradations.json").exists()
+    # 重试成功 → 拆分告知仍能记录
+    monkeypatch.undo()
+    await _run_recompose(_make_service(tmp_path), task_dir, monkeypatch, drift=False)
+    items = json.loads((task_dir / "degradations.json").read_text(encoding="utf-8"))["items"]
+    assert any(i["kind"] == "subtitle_locked_split" for i in items)
+
+
+@pytest.mark.asyncio
+async def test_unlocked_upgrade_ass_failure_blocks_dispatch_without_marking_version(tmp_path, monkeypatch):
+    """非 none 升级分支：_write_storyboard_srt 内部吞 ASS 失败 → 不得落版本、不得派发（旧两行 ASS 会被 worker 优先烧录）。"""
+    from test_video_gen_edit_effectiveness import _make_service, _run_recompose
+
+    task_dir = _legacy_task(tmp_path, frames=[{"index": 0, "narration": "甲乙丙丁戊己庚辛壬癸甲乙丙丁", "duration": 4.0, "speech_duration": 4.0}])
+    (task_dir / "subtitle.ass").write_text("STALE TWO-LINE ASS", encoding="utf-8")
+
+    def _boom(*a, **k):
+        raise RuntimeError("libass exploded")
+
+    monkeypatch.setattr("app.gateway.video_gen.subtitle_engine.write_ass", _boom)
+    built = []
+    monkeypatch.setattr("app.gateway.video_gen.service.build_worker_payload", lambda *a, **k: built.append(1))
+    with pytest.raises(ValueError, match="字幕生成失败，未重新合成"):
+        await _run_recompose(_make_service(tmp_path), task_dir, monkeypatch, drift=False)
+    assert built == []
+    assert json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8")).get("subtitle_policy_version", 0) == 0, "ASS 没派生成功不得落版本"
+
+
+@pytest.mark.asyncio
+async def test_render_path_ass_failure_removes_stale_ass_and_skips_version(tmp_path, monkeypatch):
+    """渲染/重生路径（非阻断）：ASS 派生失败 → 不抛，但删掉陈旧 .ass（worker 回落到新 SRT）、不落版本（下次重合成可重试）。"""
+    from test_video_gen_edit_effectiveness import _make_service, _task_dir, _write_storyboard
+
+    task_dir = _task_dir(tmp_path)
+    _write_storyboard(task_dir, config_extra={"subtitle_style": "default"}, frames=[{"index": 0, "narration": "甲乙丙丁戊己庚辛壬癸甲乙丙丁", "duration": 4.0, "speech_duration": 4.0}])
+    (task_dir / "subtitle.ass").write_text("STALE ASS", encoding="utf-8")
+    sb = Storyboard.from_dict(json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8")))
+    svc = _make_service(tmp_path)
+
+    def _boom(*a, **k):
+        raise RuntimeError("libass exploded")
+
+    monkeypatch.setattr("app.gateway.video_gen.subtitle_engine.write_ass", _boom)
+    await svc._write_storyboard_srt_v1(task_dir, sb, str(task_dir / "subtitle.srt"))
+    assert not (task_dir / "subtitle.ass").exists(), "派生失败时陈旧 .ass 必须删掉，否则 worker 优先烧旧 ASS"
+    assert json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8")).get("subtitle_policy_version", 0) == 0
+    assert (task_dir / "subtitle.srt").exists(), "SRT（canonical）照常写出"
+
+
+def test_split_long_cue_never_drops_text_on_clamped_zero_duration_pieces():
+    """词时间超出 cue 窗口时钳制出的零时长子片要并入相邻片，不得被下游过滤掉（丢字）。"""
+    from app.gateway.video_gen.subtitle_engine import _split_long_cue
+
+    out = _split_long_cue(Cue("甲乙丙丁", 1.0, 2.0), 16.0, 9.0, 1.0, 0.5, word_cues=[("甲乙丙丁", 0.5, 1.5)])
+    assert "".join(c.text for c in out) == "甲乙丙丁"
+    assert all(c.end - c.start >= 0.01 for c in out), out
+    assert all(b.start >= a.end for a, b in zip(out, out[1:], strict=False)), out
