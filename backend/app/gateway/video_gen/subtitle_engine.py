@@ -556,7 +556,7 @@ def segment(
     cues = _align(chunks, word_cues, audio_duration, max_width)
 
     # 5. post guards
-    cues = _post_guard(cues, min_dur, max_dur, max_cps, max_width, max_join_width=max_join_width)
+    cues = _post_guard(cues, min_dur, max_dur, max_cps, max_width, max_join_width=max_join_width, word_cues=word_cues)
 
     # 6. two-line layout（单行模式不折行：超宽已在上一步拆成新 cue）
     if not single:
@@ -578,7 +578,7 @@ def _enforce_single_line_chunks(chunks: list[str], max_width: float) -> list[str
             if ch:
                 out.append(ch)
             continue
-        out.extend(c for c in (clean(c) for c in cut_chunks(tokenize(ch), max_width=max_width, rebalance_tails=True)) if c)
+        out.extend(c for c in cut_chunks(tokenize(ch), max_width=max_width, rebalance_tails=True) if c.strip())
     return out
 
 
@@ -617,6 +617,48 @@ def _align(
     return cues
 
 
+def _map_chunks_to_words(chunks: list[str], word_cues: list[tuple[str, float, float]]) -> list[Cue] | None:
+    """字符偏移映射（2026-11-29 计划 §6 Task 6，替代宽度比例猜时间）。
+
+    正文（去空白/标点、小写）的每个字符偏移 ↔ Provider 词的字符区间 ↔ 词的 start/end。
+    每个 chunk 的边界 = 其末字符所属词的终点；边界落在长词内部时按词内字符占比插值。
+    要求映射完整、顺序、无重复覆盖（拼接等值），失配返回 None 由调用方回退宽度比例。
+    """
+    body = normalize_loose("".join(chunks))
+    words_norm = [normalize_loose(w) for w, _, _ in word_cues]
+    if not body or "".join(words_norm) != body:
+        return None
+    spans: list[tuple[int, int, float, float]] = []  # (char_start, char_end, t_start, t_end)
+    pos = 0
+    for wn, (_, ws, we) in zip(words_norm, word_cues, strict=True):
+        if wn:
+            spans.append((pos, pos + len(wn), float(ws), float(we)))
+            pos += len(wn)
+
+    def _boundary(k: int) -> float:
+        for cs, ce, ws, we in spans:
+            if cs <= k <= ce:
+                if k == cs:
+                    return ws
+                if k == ce:
+                    return we
+                return ws + (we - ws) * (k - cs) / (ce - cs)
+        return spans[-1][3]
+
+    cues: list[Cue] = []
+    off = 0
+    for ch in chunks:
+        n = len(normalize_loose(ch))
+        if n == 0:
+            continue
+        start, end = _boundary(off), _boundary(off + n)
+        off += n
+        if cues:
+            start = max(start, cues[-1].end)
+        cues.append(Cue(text=ch, start=start, end=max(end, start)))
+    return cues
+
+
 def _align_word_cues(
     chunks: list[str],
     word_cues: list[tuple[str, float, float]],
@@ -624,12 +666,15 @@ def _align_word_cues(
 ) -> list[Cue]:
     """将 chunks 映射到 word_cues 的真实时间戳——保留逐词时间戳优势。
 
-    按 chunk 的累计显示宽度比例，在 word_cues 序列中定位每个 chunk 对应的
-    词区间，取该区间首词 start → 末词 end 作为 cue 时间戳。
-    回退：宽度比例估算（仅当 word_cues 太少无法对齐）。
+    优先按字符对应（``_map_chunks_to_words``）：chunk 首字符所属词起点 → 末字符所属词终点。
+    回退：宽度比例估算（词与正文失配/词耗尽时）。
     """
     if not word_cues:
         return [Cue(text=ch, start=0.0, end=0.0) for ch in chunks]
+    mapped = _map_chunks_to_words(chunks, word_cues)
+    if mapped is not None:
+        return mapped
+    logger.info("subtitle word-cue text mismatch → width-ratio fallback (%d chunks / %d words)", len(chunks), len(word_cues))
 
     total_start = word_cues[0][1]
     total_end = word_cues[-1][2]
@@ -695,6 +740,7 @@ def _finalize_guards(
     max_cps: float,
     max_width: float,
     max_join_width: float | None = None,
+    word_cues: list[tuple[str, float, float]] | None = None,
 ) -> tuple[list[Cue], bool]:
     """收尾复查一遍（P1-6 + P1-2）：拆分/合并产物统一复检。
 
@@ -710,7 +756,7 @@ def _finalize_guards(
         dur = max(cue.end - cue.start, 0.001)
         cps = text_w / dur
         if dur > max_dur or cps > max_cps:
-            out.extend(_split_long_cue(cue, max_width, max_cps, min_dur, max_dur))
+            out.extend(_split_long_cue(cue, max_width, max_cps, min_dur, max_dur, word_cues=word_cues))
         else:
             out.append(cue)
 
@@ -755,6 +801,7 @@ def _post_guard(
     max_width: float,
     *,
     max_join_width: float | None = None,
+    word_cues: list[tuple[str, float, float]] | None = None,
 ) -> list[Cue]:
     """post 护栏：
 
@@ -807,7 +854,7 @@ def _post_guard(
         # 超密/超长 → 再拆（P0-6：无宽度前置——正常宽度 cue 超时同样拆）
         cps = text_w / dur if dur > 0 else 0
         if cps > max_cps or dur > max_dur:
-            sub_cues = _split_long_cue(cue, max_width, max_cps, min_dur, max_dur)
+            sub_cues = _split_long_cue(cue, max_width, max_cps, min_dur, max_dur, word_cues=word_cues)
             result.extend(sub_cues)
             continue
 
@@ -818,18 +865,19 @@ def _post_guard(
 
     # 收尾复查（P1-6/P1-2）：拆分/合并产物统一复检，深度上限 2 防死循环
     for _ in range(2):
-        result, changed = _finalize_guards(result, min_dur, max_dur, max_cps, max_width, max_join_width=max_join_width)
+        result, changed = _finalize_guards(result, min_dur, max_dur, max_cps, max_width, max_join_width=max_join_width, word_cues=word_cues)
         if not changed:
             break
 
     return result
 
 
-def _split_long_cue(cue: Cue, max_width: float, max_cps: float, min_dur: float, max_dur: float = 7.0) -> list[Cue]:
+def _split_long_cue(cue: Cue, max_width: float, max_cps: float, min_dur: float, max_dur: float = 7.0, word_cues: list[tuple[str, float, float]] | None = None) -> list[Cue]:
     """将一个过长的 cue 在标点/词边界再拆，按宽度占比重分配时间。
 
     首选标点/空格断点（≤max_width）；无标点可断时按 max_dur 目标片数硬切
-    （CJK 字边界是合法断点——cut_chunks 硬切语义；不可拆 token 整词保留）。
+    （P0-6：否则 max_dur 门槛对纯 CJK 长 cue 形同虚设；不可拆 token 整词保留）。
+    有词级时间戳时（2026-11-29 Task 6）子片时间复用同一字符偏移映射，不再回到宽度比例；
     拆不动（无任何可拆边界）返回原 cue。
     """
     text = cue.text.replace("\\N", "")
@@ -837,7 +885,7 @@ def _split_long_cue(cue: Cue, max_width: float, max_cps: float, min_dur: float, 
     chunks = cut_chunks(tokens, max_width=max_width)
     chunks = [c for c in (clean(ch) for ch in chunks) if c]
     if len(chunks) <= 1:
-        # 无标点断点 → 按 max_dur 目标片数硬切（P0-6：否则 max_dur 门槛对纯 CJK 长 cue 形同虚设）
+        # 无标点断点 → 按 max_dur 目标片数硬切
         dur = cue.end - cue.start
         if dur > max_dur:
             n = math.ceil(dur / max_dur)
@@ -847,6 +895,18 @@ def _split_long_cue(cue: Cue, max_width: float, max_cps: float, min_dur: float, 
                 chunks = [c for c in (clean(ch) for ch in chunks) if c]
         if len(chunks) <= 1:
             return [cue]
+
+    if word_cues:
+        window = [w for w in word_cues if w[2] > cue.start + 1e-6 and w[1] < cue.end - 1e-6]
+        if window:
+            mapped = _map_chunks_to_words(chunks, window)
+            if mapped is not None:
+                for c in mapped:
+                    c.start = max(cue.start, min(c.start, cue.end))
+                    c.end = max(cue.start, min(c.end, cue.end))
+                mapped[0].start = cue.start
+                mapped[-1].end = cue.end
+                return mapped
 
     dur = cue.end - cue.start
     widths = [_text_display_width(ch) for ch in chunks]
@@ -1178,6 +1238,17 @@ def srt_to_ass(
 # 标点吸附前置集 / 后置集（Whisper merge_punctuations 思路）
 _PUNCT_PRECEDE = frozenset("'\"¿¡([{「『")
 _PUNCT_FOLLOW = frozenset(".。,，!！?？:：、)」』}]…")
+_LATIN_ONLY_RE = re.compile(r"[A-Za-z0-9.'\-]+")
+_WHOLE_WORD_CACHE: dict[str, re.Pattern[str]] = {}
+
+
+def _whole_word_re(word: str) -> re.Pattern[str]:
+    """整词匹配（前后不能是字母/数字）：合并后的片段必须是原文里的一个完整词。"""
+    pat = _WHOLE_WORD_CACHE.get(word)
+    if pat is None:
+        pat = re.compile(rf"(?<![A-Za-z0-9]){re.escape(word)}(?![A-Za-z0-9])")
+        _WHOLE_WORD_CACHE[word] = pat
+    return pat
 
 
 def normalize_word_cues(
@@ -1196,16 +1267,25 @@ def normalize_word_cues(
     if not word_cues:
         return None
 
-    # Step 1: 合并极近 token（end≈start <20ms）
+    # Step 1: 合并极近 token（end≈start <20ms）——仅限相邻 Latin 片段在原文中确属同一个词
+    # （2026-11-29 计划 §2.5：修前对任意相邻 token 一律合并，连续中文词塌成一个词）。
     merged: list[tuple[str, float, float]] = []
+    _search_from = 0
     for text, start, end in word_cues:
         text = text.strip()
         if not text:
             continue
+        _joined = False
         if merged and start - merged[-1][2] < 0.02:
-            # 合并到上一个
-            merged[-1] = (merged[-1][0] + text, merged[-1][1], end)
-        else:
+            prev_text = merged[-1][0]
+            combined = prev_text + text
+            if _LATIN_ONLY_RE.fullmatch(prev_text) and _LATIN_ONLY_RE.fullmatch(text):
+                m = _whole_word_re(combined).search(reference_text, _search_from)
+                if m:
+                    merged[-1] = (combined, merged[-1][1], end)
+                    _search_from = m.end()
+                    _joined = True
+        if not _joined:
             merged.append((text, start, end))
 
     # Step 2: 标点吸附——游离标点贴到相邻词
@@ -1282,20 +1362,84 @@ def _adsorb_punctuation(
 _LLM_RESegment_SYSTEM = """你是一个字幕切分助手。将旁白文本按语义意群切片，用于视频字幕显示。
 
 规则：
-1. 每片宽度不超过指定上限（CJK 每字计 1 宽度当量，ASCII 字母/数字每字计 0.5）
-2. 片首不得为标点
-3. 不得切开英文单词或数字串
+1. 每一片就是一条单行字幕：宽度不超过指定上限（CJK 每字计 1 宽度当量，ASCII 字母/数字每字计 0.5），超宽请拆成多片
+2. 片首不得为标点——标点紧跟在它前面的正文之后，留在上一片末尾
+3. 不得切开英文单词或数字串，也不得拆开括号/引号配对
 4. 中英文交界处保留一个空格
-5. 优先在句号、逗号、分号等标点后切分
+5. 优先在句号、逗号、分号等标点后切分；无标点时在连词、语义边界处切分
 6. 拼接所有片去空白后必须完全等于原文——不得增删任何字符
 
 输出格式：JSON 字符串数组，如 ["第一片", "第二片"]
 """
 
+# 缓存键版本（2026-11-29 单行计划）：算法/提示词变更时递增，旧键条目不再命中
+_LLM_CHUNK_ALGO_VERSION = "v2-single-line"
+
+
+def _llm_cache_key(narration: str, max_width: float, max_lines: int = 1) -> str:
+    return hashlib.sha256(f"{narration}|{max_width}|{max_lines}|{_LLM_CHUNK_ALGO_VERSION}".encode()).hexdigest()[:16]
+
+
+def legacy_llm_cache_key(narration: str, max_width: float) -> str:
+    """旧版缓存键（sha256(narration|max_width)）：旧任务零付费升级时按它查旧缓存（计划 §6 Task 7 / §12 R-3）。"""
+    return hashlib.sha256(f"{narration}|{max_width}".encode()).hexdigest()[:16]
+
+
+# 文本等值比较时忽略的字符：空白 + 行首/行尾标点清洗集 + 避头避尾 + 中西文引号（R-9：缓存存的是 clean() 后文本）
+_LOOSE_STRIP_RE = re.compile(r"[\s" + re.escape("".join(sorted(set(_TRAILING_PUNCT + _LEADING_PUNCT + "“”‘’") | _NO_LINE_START | _NO_LINE_END))) + "]")
+
+
+def normalize_loose(text: str) -> str:
+    """去空白 + 去标点的正文等值归一（非标点正文须逐字等值）。"""
+    return _LOOSE_STRIP_RE.sub("", text).lower()
+
+
+def repair_llm_chunks(chunks: list[str], max_width: float) -> list[str] | None:
+    """LLM 切分结果的确定性校验与修复（不因一片超宽放弃全部语义边界）。
+
+    - 空片丢弃；片首闭标点（避头）挪到上一片尾；片尾开括号/引号（避尾）挪到下一片首
+    - 单片 > max_width 按规则链再拆（尾段重平衡）
+    - 只挪/只拆不删正文；全部为空 → None
+    """
+    fixed = [c for c in chunks if c and c.strip()]
+    if not fixed:
+        return None
+    for i in range(1, len(fixed)):
+        while fixed[i] and fixed[i][0] in _NO_LINE_START:
+            fixed[i - 1] += fixed[i][0]
+            fixed[i] = fixed[i][1:]
+    for i in range(len(fixed) - 1):
+        while fixed[i] and fixed[i][-1] in _NO_LINE_END:
+            fixed[i + 1] = fixed[i][-1] + fixed[i + 1]
+            fixed[i] = fixed[i][:-1]
+    out: list[str] = []
+    for c in fixed:
+        if not c.strip():
+            continue
+        if _text_display_width(c) <= max_width:
+            out.append(c)
+            continue
+        # 这里不 clean：清洗留给调用方在正文等值校验之后做，先清洗会丢句末标点导致等值校验失败
+        parts = [p for p in cut_chunks(tokenize(c), max_width=max_width, rebalance_tails=True) if p.strip()]
+        if not parts:
+            return None
+        out.extend(parts)
+    return out or None
+
 
 def _normalize_for_compare(text: str) -> str:
     """归一化用于不变量校验：去所有空白。"""
     return re.sub(r"\s+", "", text)
+
+
+def _valid_cached_chunks(entry, narration: str, max_width: float) -> list[str] | None:
+    """缓存命中也必须过同一套校验：修复后正文须与原文等值（R-9 宽松归一），否则视为未命中。"""
+    if not isinstance(entry, list) or not entry or not all(isinstance(x, str) for x in entry):
+        return None
+    repaired = repair_llm_chunks(entry, max_width)
+    if repaired is None or normalize_loose("".join(repaired)) != normalize_loose(narration):
+        return None
+    return repaired
 
 
 async def llm_resegment(
@@ -1304,11 +1448,13 @@ async def llm_resegment(
     max_width: float,
     llm,
     cache_path: str | None = None,
+    max_lines: int = 1,
 ) -> list[str] | None:
     """用 LLM 按语义意群重切旁白。
 
     成功返回切分后的文本片段列表；失败（超时/坏 JSON/校验不过）返回 None → 规则链兜底。
-    按 ``sha256(narration+max_width)`` 缓存到 ``cache_path``（re-render 命中不重调）。
+    按 ``sha256(narration|max_width|max_lines|算法版本)`` 缓存到 ``cache_path``（re-render 命中不重调）；
+    缓存写入原子替换。命中条目同样过 ``repair_llm_chunks`` 校验（超宽片修复、正文等值），不合格视为未命中。
 
     硬不变量：``normalize(concat(chunks)) == normalize(narration)``
     """
@@ -1316,16 +1462,16 @@ async def llm_resegment(
         return None
 
     # 缓存命中（多帧共享同一 cache 文件，按 cache_key 字典索引）
-    cache_key = hashlib.sha256(f"{narration}|{max_width}".encode()).hexdigest()[:16]
+    cache_key = _llm_cache_key(narration, max_width, max_lines)
     if cache_path:
         cp = Path(cache_path)
         if cp.exists():
             try:
                 cache = json.loads(cp.read_text(encoding="utf-8"))
-                # N2 修复：支持多帧缓存 {cache_key: chunks} 字典结构
                 entry = cache.get(cache_key) if isinstance(cache, dict) else None
-                if isinstance(entry, list):
-                    return entry
+                hit = _valid_cached_chunks(entry, narration, max_width)
+                if hit is not None:
+                    return hit
             except (json.JSONDecodeError, TypeError):
                 pass
 
@@ -1352,39 +1498,39 @@ async def llm_resegment(
         logger.warning("LLM resegment returned unparseable JSON, falling back to rules")
         return None
 
-    # 校验不变量：拼接去空白 == 原文去空白
-    joined = _normalize_for_compare("".join(chunks))
+    # 校验 + 确定性修复：避头/避尾挪标点、超宽片按规则再拆；正文等值仍须成立（否则回退规则链）
+    repaired = repair_llm_chunks(chunks, max_width)
+    if repaired is None:
+        return None
+    joined = _normalize_for_compare("".join(repaired))
     ref = _normalize_for_compare(narration)
     if joined != ref:
         logger.warning("LLM resegment content mismatch (got %d chars, expected %d), falling back", len(joined), len(ref))
         return None
 
     # 逐片过 kinsoku clean 兜底
-    cleaned_chunks = [c for c in (clean(ch) for ch in chunks) if c]
+    cleaned_chunks = [c for c in (clean(ch) for ch in repaired) if c]
     if not cleaned_chunks:
         return None
 
-    # 写缓存（N2: 多帧共享——追加到 {cache_key: chunks} 字典）
+    # 写缓存（N2: 多帧共享——追加到 {cache_key: chunks} 字典；同目录临时文件 + 原子替换）
     if cache_path:
         try:
+            import os
+
             cp = Path(cache_path)
             existing: dict = {}
             if cp.exists():
                 loaded = json.loads(cp.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict) and cache_key not in loaded:
-                    # 是旧式 {"key":...} 还是新式 {hash: chunks}？
-                    # 旧式只有 "key" 和 "chunks" 键；新式键是 hash 字符串
+                if isinstance(loaded, dict):
                     if "key" in loaded and "chunks" in loaded and len(loaded) <= 2:
                         existing = {}  # 旧格式——丢弃
                     else:
                         existing = loaded
-                elif isinstance(loaded, dict):
-                    existing = loaded
             existing[cache_key] = cleaned_chunks
-            cp.write_text(
-                json.dumps(existing, ensure_ascii=False),
-                encoding="utf-8",
-            )
+            tmp = cp.with_name(cp.name + ".tmp")
+            tmp.write_text(json.dumps(existing, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, cp)
         except OSError:
             pass
 

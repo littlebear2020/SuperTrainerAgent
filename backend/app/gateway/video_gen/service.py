@@ -1011,6 +1011,10 @@ def _write_storyboard_srt(
                     continue
                 word_cues.append(("\n".join(lines[2:]), _parse_srt_timestamp(parts[0]), _parse_srt_timestamp(parts[1])))
             normalized = normalize_word_cues(word_cues, frame.narration)
+            if normalized is None:
+                # 对齐失配回退时长分配（2026-11-29 Task 6）：记帧号与原因，不记用户正文；
+                # 估算结果不得标成精确词级对齐
+                logger.info("subtitle word cues mismatch for frame %s -> duration-ratio fallback (estimated timing)", frame.index)
             # P0-2：edge 分支同样消费预计算的 LLM chunks——文本边界来自 LLM 重切，
             # 时间戳仍由 word_cues 区间映射（segment 天然支持 word_cues + llm_chunks 联用）。
             llm_chunks = llm_chunks_map.get(frame.index) if llm_chunks_map else None
