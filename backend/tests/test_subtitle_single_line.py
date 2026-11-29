@@ -939,3 +939,16 @@ def test_locked_fold_splits_each_line_to_single_line_width():
     assert all(_text_display_width(c.text) <= 13.0 for c in out), out
     # 第一行 20 宽占 20/28 → 2.0s，内部分 13:7 → 1.3s / 0.7s；第二行 0.8s
     assert [(c.start, c.end) for c in out] == [(0.0, 1.3), (1.3, 2.0), (2.0, 2.8)], out
+
+
+def test_rules_chain_ignores_word_bounds_when_word_text_mismatches_narration(caplog):
+    """TTS 词文本与旁白不一致（"五十" vs "50"）时两套偏移不同坐标系：规则链不得拿词边界当切点，记日志。"""
+    from app.gateway.video_gen.subtitle_engine import segment
+
+    text = "今年的增长率达到了50%左右然后继续讲解后续的内容要点。"
+    words = [("今年的增长率达到了", 0.0, 1.0), ("五十", 1.0, 1.3), ("%", 1.3, 1.4), ("左右然后继续讲解后续的内容要点。", 1.4, 6.0)]
+    with caplog.at_level(logging.INFO, logger="app.gateway.video_gen.subtitle_engine"):
+        cues = segment(text, word_cues=words, orientation="landscape", max_lines=1)
+    _assert_single_line(cues, 16.0)
+    assert _strip("".join(c.text for c in cues)) == _strip(text), "不丢字"
+    assert any("ignores word bounds" in r.getMessage() for r in caplog.records), "规则链失配须留日志并忽略词边界"

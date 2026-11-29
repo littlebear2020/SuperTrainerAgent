@@ -54,9 +54,11 @@
 
 - OCR 第 5 轮（run 46278415342）4 条 medium，均成立并修复：`_write_storyboard_srt_v1` 的旧缓存复用改为按帧补齐（`_precompute_llm_chunks` 关闭/预算耗尽返回 `{}` 或部分 dict，整体替换会漏掉）；括号/引号配对标记改字符粒度（栈存 `(token, 开符号)`，孤引号 token 整体不计深度）；`_collapse_zero_duration` 开头零时长 prefix 并入前检宽、放不下保留为 10ms 独立 cue、全部零时长也合成一条（不丢字）；已锁定字幕拆条后每行再过单行宽度（原行自身超宽按规则再拆、时间按子片宽度细分）。
 
+- OCR 第 6 轮（run 46279077284）1 条 medium：规则链把词边界当切点前没校验词文本与旁白等值（TTS 常有「五十」vs「50」等不一致 → 两套坐标系、切点随机落到词中间）→ 失配则忽略词边界并记 info 日志（与 `_split_long_cue` 口径一致）。
+
 ## 验收记录
 
-- 新测试 `tests/test_subtitle_single_line.py`（55 条）：Task 4 批次旧实现 `10 failed / 1 passed`（`每条字幕只能一行`、`单片超宽`、`合并上限`）；Task 7/8 批次对 Task 6 末态源码 `11 failed`（policy/升级/锁定拆分/派生阻断/原子写/同值重试/超长词矩阵）；终态 `56 passed`；OCR 第 1 轮修复后 `60 passed`；评审修复后 `68 passed`；OCR 第 4 轮修复后 `72 passed`；OCR 第 5 轮修复后 `76 passed`
+- 新测试 `tests/test_subtitle_single_line.py`（55 条）：Task 4 批次旧实现 `10 failed / 1 passed`（`每条字幕只能一行`、`单片超宽`、`合并上限`）；Task 7/8 批次对 Task 6 末态源码 `11 failed`（policy/升级/锁定拆分/派生阻断/原子写/同值重试/超长词矩阵）；终态 `56 passed`；OCR 第 1 轮修复后 `60 passed`；评审修复后 `68 passed`；OCR 第 4 轮修复后 `72 passed`；OCR 第 5 轮修复后 `76 passed`；OCR 第 6 轮修复后 `77 passed`
 - `cd backend && uv run pytest tests/test_subtitle_single_line.py tests/test_subtitle_engine.py tests/test_subtitle_wrap.py tests/test_video_gen_subtitle_edit.py tests/test_vimax_narration_alignment.py tests/test_vimax_narration_concat_duration.py tests/test_vimax_narration_fallback.py tests/test_vimax_narration_generator.py tests/test_vimax_narration_orientation_concat.py tests/test_vimax_dubbing_format_repair.py tests/test_recompose_missing_files.py tests/test_video_gen_edit_effectiveness.py tests/test_subtitle_llm_chunks_budget.py tests/test_video_gen_storyboard_writes.py tests/test_video_gen_service.py tests/test_frame_regenerate_target_outcome.py tests/test_frame_regenerate.py tests/test_regenerate_frame_tts_error.py tests/test_video_gen_regenerate_modes.py tests/test_video_gen_preview_state.py tests/test_remotion_course_api.py tests/test_remotion_course_pipeline_split.py tests/test_voice_twin.py tests/test_voice_twin_production.py -q` → `758 passed`
 - `cd backend && uv run pytest tests/ -q`（全量，a54ad7f2）→ `10572 passed, 98 skipped, 457 warnings`（334s）；评审修复后 `6f7f4e77` → `10584 passed`、`222d32b7` → `10585 passed`、`30ea32ea` → `10588 passed, 98 skipped`（终态见「合入记录」）
 - `cd docker/production-worker && ../../backend/.venv/bin/python -m pytest tests/ -q` → `362 passed`
