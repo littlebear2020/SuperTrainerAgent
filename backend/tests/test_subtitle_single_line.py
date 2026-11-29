@@ -995,3 +995,14 @@ def test_vimax_write_srt_removes_stale_ass_when_derivation_fails(tmp_path, monke
     monkeypatch.setattr("app.gateway.video_gen.subtitle_engine.write_ass", _boom)
     ng._write_srt([("台词", 0.0, 2.0)], srt, orientation="portrait", video_w=1080, video_h=1920)
     assert srt.exists() and not ass.exists(), "派生失败须删陈旧 .ass（worker ASS 优先）"
+
+
+def test_collapse_splits_overwide_accumulated_pending():
+    from app.gateway.video_gen.subtitle_engine import _collapse_zero_duration
+
+    # 两条连续零时长 cue 累加 20 宽 > 13，后面接一条 12 宽的正常 cue → pending 放不下也带不进 → 再拆成 ≤13 的 10ms cue
+    cues = [Cue("一" * 10, 0.0, 0.0), Cue("二" * 10, 0.0, 0.0), Cue("三" * 12, 0.0, 2.0)]
+    out = _collapse_zero_duration(cues, max_width=13.0, floor_start=0.0, floor_end=2.0)
+    assert "".join(c.text for c in out) == "一" * 10 + "二" * 10 + "三" * 12
+    assert all(_text_display_width(c.text) <= 13.0 for c in out), out
+    assert all(c.end - c.start >= 0.01 for c in out), out
