@@ -67,6 +67,23 @@ export interface MockStoryboardFrame {
   regen_state?: "running" | "done" | "error";
   regen_error?: string | null;
   regen_state_at?: string;
+  /** PR3（2026-11-29）：失败阶段 / 新视觉是否已提交（后端 PR1 字段）。 */
+  regen_failed_stage?: "visual" | "tts" | "srt" | null;
+  visual_committed?: boolean | null;
+}
+
+/** 单镜重生脚本化终态（PR3）：由用例排队，mock 在轮询 N 次后落到帧上。 */
+export interface MockRegenOutcome {
+  state: "done" | "error";
+  regen_error?: string | null;
+  regen_failed_stage?: "visual" | "tts" | "srt" | null;
+  visual_committed?: boolean | null;
+  /** 落终态前先让 GET storyboard 返回一次「迟到的上一轮 done」（regen_state_at 早于 started_at）。 */
+  staleDoneFirst?: boolean;
+  /** 受理后第几次 storyboard GET 落终态（缺省 2）。 */
+  afterPolls?: number;
+  /** done 时写入的新本地路径（缺省 visuals/img_000X_<ts>.png）；null = 只有 URL 变化。 */
+  newLocalPath?: string | null;
 }
 
 export interface MockStoryboard {
@@ -106,6 +123,22 @@ export interface MockVideoAPI {
   readonly projectRequests: RecordedRequest[];
   /** POST /tasks/{id}/frames/{i}/regenerate（付费重生——零请求断言用）。 */
   readonly regenerateRequests: RecordedRequest[];
+  /** PR3：POST /frames/{i}/regenerate/dismiss（放弃重生）记录。 */
+  readonly dismissRequests: RecordedRequest[];
+  /** PR3：排队一次重生终态（mock 在轮询中落到帧上，驱动 running→done/error）。 */
+  queueRegenOutcome(
+    taskId: string,
+    frameIndex: number,
+    outcome: MockRegenOutcome,
+  ): void;
+  /** PR3：字幕夹具（GET /subtitle 返回；PUT 保存后置锁）。 */
+  seedSubtitle(
+    taskId: string,
+    cues: Array<{ start: string; end: string; text: string }>,
+  ): void;
+  /** PR3：下一次 PUT /subtitle 返回 ass_warning（SRT 已保存但 ASS 派生失败）。 */
+  warnNextSubtitleAss(warning: string): void;
+  readonly subtitleSaveRequests: RecordedRequest[];
   /** POST /tasks/{id}/storyboard/visual-source/bulk（一键关闭图文镜）。 */
   readonly bulkDisableRequests: RecordedRequest[];
   /** GET /tasks/{id}（任务详情轮询）。 */
@@ -252,6 +285,23 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
   const deleteRequests: RecordedRequest[] = [];
   const projectRequests: RecordedRequest[] = [];
   const regenerateRequests: RecordedRequest[] = [];
+  const dismissRequests: RecordedRequest[] = [];
+  const subtitles = new Map<
+    string,
+    {
+      cues: Array<{ start: string; end: string; text: string }>;
+      locked: boolean;
+    }
+  >();
+  let subtitleAssWarning: string | null = null;
+  const subtitleSaveRequests: RecordedRequest[] = [];
+  // PR3：排队中的重生终态（按 taskId:frameIndex），每次 storyboard GET 递减 afterPolls
+  const regenQueue = new Map<
+    string,
+    { outcome: MockRegenOutcome; pollsLeft: number; servedStale: boolean }
+  >();
+  // PR3：重新合成脚本化——composing 后第 N 次 task GET 翻 ready 并更新交付时间、清 dirty
+  let pendingRecompose: { taskId: string; pollsLeft: number } | null = null;
   const bulkDisableRequests: RecordedRequest[] = [];
   const taskDetailRequests: RecordedTaskDetailRequest[] = [];
   let failCreate: { status: 422 | 503; detail: unknown } | undefined;
@@ -473,6 +523,26 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
 
       if (!suffix && method === "GET") {
         taskDetailRequests.push({ taskId, status: task.status });
+        if (
+          pendingRecompose?.taskId === taskId &&
+          task.status === "composing"
+        ) {
+          pendingRecompose.pollsLeft -= 1;
+          if (pendingRecompose.pollsLeft <= 0) {
+            setTaskStatus(taskId, "ready", { progress: 100 });
+            task.dirty_frames = [];
+            task.delivery = {
+              ...(task.delivery ?? {
+                file_name: "output.mp4",
+                file_size: 1024,
+                media_kind: "video" as const,
+                exists: true,
+              }),
+              file_updated_at: now(),
+            };
+            pendingRecompose = null;
+          }
+        }
         return json(route, 200, detail(task));
       }
 
@@ -488,6 +558,8 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         const failure = consumeFailure(route, "recompose");
         if (failure) return failure;
         setTaskStatus(taskId, "composing", { progress: 35 });
+        // PR3：脚本化——composing 后第 2 次 task GET 翻 ready、更新交付时间、清 dirty（成片为新产物）
+        pendingRecompose = { taskId, pollsLeft: 2 };
         return json(route, 200, { task_id: taskId, status: "composing" });
       }
 
@@ -496,7 +568,67 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         if (!storyboard) {
           return json(route, 404, { detail: "Storyboard not found" });
         }
-        return json(route, 200, storyboard);
+        // PR3：排队中的重生终态在轮询中落到帧上（含「迟到的上一轮 done」乱序序列）
+        const payload: MockStoryboard = structuredClone(storyboard);
+        for (const [key, entry] of regenQueue) {
+          const [qTask, qIdx] = key.split(":");
+          if (qTask !== taskId) continue;
+          const idx = Number(qIdx);
+          const f = payload.frames?.find((fr) => fr.index === idx);
+          if (!f) continue;
+          if (entry.outcome.staleDoneFirst && !entry.servedStale) {
+            entry.servedStale = true;
+            Object.assign(f, {
+              regen_state: "done",
+              regen_state_at: new Date(
+                Date.parse(f.regen_state_at ?? now()) - 60_000,
+              ).toISOString(),
+            });
+            continue;
+          }
+          entry.pollsLeft -= 1;
+          if (entry.pollsLeft > 0) continue;
+          regenQueue.delete(key);
+          const outcome = entry.outcome;
+          if (outcome.state === "done") {
+            Object.assign(f, {
+              regen_state: "done",
+              regen_state_at: now(),
+              regen_error: null,
+              regen_failed_stage: null,
+              visual_committed: true,
+              visual_url:
+                outcome.newLocalPath === null
+                  ? `https://cdn.example/new-${idx}.png`
+                  : f.visual_url,
+              local_visual_path:
+                outcome.newLocalPath === null
+                  ? f.local_visual_path
+                  : (outcome.newLocalPath ??
+                    `visuals/img_000${idx}_${Date.now()}.png`),
+            });
+            const task = tasks.get(taskId);
+            if (task && !task.dirty_frames?.includes(idx)) {
+              task.dirty_frames = [...(task.dirty_frames ?? []), idx];
+            }
+          } else {
+            const committed = outcome.visual_committed ?? false;
+            Object.assign(f, {
+              regen_state: "error",
+              regen_state_at: now(),
+              regen_error:
+                outcome.regen_error ??
+                `第 ${idx + 1} 镜画面重生失败：provider down`,
+              regen_failed_stage: outcome.regen_failed_stage ?? "visual",
+              visual_committed: committed,
+              // 部分成功（画面已提交、后续阶段失败）：新画面已落盘到版本化路径
+              local_visual_path: committed
+                ? `visuals/img_000${idx}_${Date.now()}.png`
+                : f.local_visual_path,
+            });
+          }
+        }
+        return json(route, 200, payload);
       }
 
       if (suffix === "thumbnail" && method === "GET") {
@@ -611,16 +743,120 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
             })`,
           });
         }
-        // 202 受理后帧停在 regen_state=running：本 mock 只服务「零请求 / 受理」断言，
-        // 终态（done / error）须由用例经 upsertStoryboard 整体覆盖
+        // 与后端路由同口径：在途帧 → already_running（带该帧当前 started_at）；
+        // 否则同步写 running + regen_state_at 并把该时间作为 started_at 返回。
+        // 终态（done / error）由用例 queueRegenOutcome 排队，mock 在轮询中落到帧上。
+        const current = storyboard.frames.find(
+          (frame) => frame.index === frameIndex,
+        );
+        if (current?.regen_state === "running" && current.regen_state_at) {
+          return json(route, 202, {
+            status: "already_running",
+            started_at: current.regen_state_at,
+          });
+        }
+        const startedAt = now();
         storyboard.frames = storyboard.frames.map((frame) =>
           frame.index === frameIndex
-            ? { ...frame, regen_state: "running" as const }
+            ? {
+                ...frame,
+                regen_state: "running" as const,
+                regen_state_at: startedAt,
+                regen_error: null,
+                regen_failed_stage: null,
+                visual_committed:
+                  (body?.mode ?? "all") === "audio_only"
+                    ? frame.visual_committed
+                    : false,
+              }
             : frame,
         );
         return json(route, 202, {
           status: "started",
           mode: body?.mode ?? "all",
+          started_at: startedAt,
+        });
+      }
+
+      // PR3：帧画面缩略图（帧条 / 操作面板共用）——回样例图 / 样例视频（按帧 visual_type），
+      // 让 <img>/<video> 真正加载，用例才能观察 src（?v= 版本号）变化；
+      // 缺省 404 会让缩略图回落成图标、src 不可观察。
+      if (/^frames\/\d+\/visual$/.test(suffix) && method === "GET") {
+        const visualIdx = Number(suffix.split("/")[1]);
+        const isVideo =
+          storyboards.get(taskId)?.frames?.find((fr) => fr.index === visualIdx)
+            ?.visual_type === "video";
+        return route.fulfill(
+          isVideo
+            ? {
+                status: 200,
+                path: `${process.cwd()}/public/course-samples/image-motion.mp4`,
+                contentType: "video/mp4",
+              }
+            : {
+                status: 200,
+                path: `${process.cwd()}/public/course-samples/knowledge-card.webp`,
+                contentType: "image/webp",
+              },
+        );
+      }
+
+      // PR3：字幕 GET / PUT（PUT 保存后置锁；可脚本化 ass_warning）
+      if (suffix === "subtitle" && method === "GET") {
+        const sub = subtitles.get(taskId) ?? { cues: [], locked: false };
+        return json(route, 200, { cues: sub.cues, locked: sub.locked });
+      }
+      if (suffix === "subtitle" && method === "PUT") {
+        const body = parseBody(route) as
+          | { cues?: Array<{ start: string; end: string; text: string }> }
+          | undefined;
+        subtitleSaveRequests.push({ method, url: path, body });
+        const cues = body?.cues ?? [];
+        subtitles.set(taskId, { cues, locked: true });
+        const warning = subtitleAssWarning;
+        subtitleAssWarning = null;
+        return json(route, 200, {
+          locked: true,
+          cues,
+          ...(warning ? { ass_warning: warning } : {}),
+        });
+      }
+
+      // PR3：放弃重生、沿用旧画面（后端 PR1 端点）——仅 visual 阶段且 visual_committed === false 可放弃
+      if (
+        suffix.startsWith("frames/") &&
+        suffix.endsWith("/regenerate/dismiss") &&
+        method === "POST"
+      ) {
+        dismissRequests.push({ method, url: path, body: undefined });
+        const storyboard = storyboards.get(taskId);
+        const frameIndex = Number(suffix.split("/")[1]);
+        const frame = storyboard?.frames?.find((f) => f.index === frameIndex);
+        const dismissable =
+          frame?.regen_state === "error" &&
+          frame.regen_failed_stage === "visual" &&
+          frame.visual_committed === false;
+        if (!dismissable) {
+          return json(route, 409, {
+            detail:
+              "该镜没有可放弃的画面阶段失败（仅画面阶段失败且新画面未提交时可放弃）",
+          });
+        }
+        storyboard!.frames = storyboard!.frames!.map((f) =>
+          f.index === frameIndex
+            ? {
+                ...f,
+                regen_state: undefined,
+                regen_error: undefined,
+                regen_failed_stage: undefined,
+                regen_state_at: undefined,
+                visual_committed: undefined,
+              }
+            : f,
+        );
+        return json(route, 200, {
+          status: "dismissed",
+          frame_index: frameIndex,
         });
       }
 
@@ -714,8 +950,23 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
     deleteRequests,
     projectRequests,
     regenerateRequests,
+    dismissRequests,
     bulkDisableRequests,
     taskDetailRequests,
+    queueRegenOutcome(taskId, frameIndex, outcome) {
+      regenQueue.set(`${taskId}:${frameIndex}`, {
+        outcome,
+        pollsLeft: outcome.afterPolls ?? 2,
+        servedStale: false,
+      });
+    },
+    seedSubtitle(taskId, cues) {
+      subtitles.set(taskId, { cues, locked: false });
+    },
+    warnNextSubtitleAss(warning) {
+      subtitleAssWarning = warning;
+    },
+    subtitleSaveRequests,
     get createdTaskId() {
       return createdTaskId;
     },
