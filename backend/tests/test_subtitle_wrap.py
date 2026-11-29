@@ -115,11 +115,11 @@ def test_fallback_entries_within_line_limits(tmp_path):
     _write_storyboard_srt(sb, str(out))
     entries = _parse_entries(Path(out).read_text(encoding="utf-8"))
     for _, _, _, text in entries:
-        # D1（2026-08-13）：允许两行，每行 ≤16 全角当量
+        # 2026-11-29 单行计划：每条 cue 恒为单行，单片 ≤ 竖屏 13 全角当量（config 1080x1920）
         lines = text.split("\n")
-        assert len(lines) <= 2, f"最多两行: {text!r}"
-        for line in lines:
-            assert len(line) <= 20, f"单行超宽: {line!r} ({len(line)}字)"
+        assert len(lines) == 1, f"每条字幕只能一行: {text!r}"
+        assert "\\N" not in text
+        assert len(lines[0]) <= 13, f"单片超宽: {lines[0]!r} ({len(lines[0])}字)"
 
 
 def test_fallback_entries_do_not_overflow_frame_bounds(tmp_path):
@@ -149,19 +149,21 @@ def test_fallback_no_text_loss_after_wrap_for_pathological_merge(tmp_path):
     assert joined == _strip_ws_punct(narration), f"字幕丢字: 缺 {_strip_ws_punct(narration)[len(joined) :]!r}"
 
 
-def test_fallback_srt_entries_are_two_lines_max(tmp_path):
-    """端到端：fallback SRT 每条 cue 最多两行（D1 放宽 2026-08-13）。"""
+def test_fallback_srt_entries_are_single_line(tmp_path):
+    """端到端（2026-11-29 单行计划）：fallback SRT 每条 cue 恒为单行、单片 ≤ 13 全角当量、不丢字。"""
     narration = "嗯。好。首先介绍视频生成的整体架构和核心流程以及各个模块的职责划分。然后演示如何创建第一个任务并等待草稿完成。最后收尾。"
     sb = _make_sb([StoryboardFrame(index=0, narration=narration, duration=12.0, speech_duration=12.0)])
     out = tmp_path / "t.srt"
     _write_storyboard_srt(sb, str(out))
     entries = _parse_entries(Path(out).read_text(encoding="utf-8"))
     assert len(entries) > 1
+    joined = ""
     for _, _, _, text in entries:
         lines = text.split("\n")
-        assert len(lines) <= 2, f"最多两行: {text!r}"
-        for line in lines:
-            assert len(line) <= 20, f"单行超宽: {line!r}"
+        assert len(lines) == 1 and "\\N" not in text, f"每条字幕只能一行: {text!r}"
+        assert len(lines[0]) <= 13, f"单片超宽: {lines[0]!r}"
+        joined += lines[0]
+    assert _strip_ws_punct(joined) == _strip_ws_punct(narration), "不丢字"
 
 
 # ---------------------------------------------------------------------------

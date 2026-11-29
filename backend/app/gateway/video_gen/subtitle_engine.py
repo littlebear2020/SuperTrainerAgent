@@ -280,13 +280,15 @@ def join_tokens(tokens: list[Token]) -> str:
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-def cut_chunks(tokens: list[Token], *, max_width: float) -> list[str]:
+def cut_chunks(tokens: list[Token], *, max_width: float, rebalance_tails: bool = False) -> list[str]:
     """贪心按显示宽度切分 tokens 为 chunk 字符串列表。
 
     优先级：句末标点 > 子句标点 > 空格 > 连词/语气词 > 硬切
     硬切永不落在 Latin 原子/不可拆 token 内。
     切点后首字符 ∈ 避头集 → 并入上段。
     上段末字符 ∈ 避尾集 → 移入下段。
+    rebalance_tails（单行模式）：尾段折后显示宽度 < 2 全角当量时改选前一个切点——把前段末尾的
+    token 挪给尾段（两段仍 ≤ max_width），避免"啊/好/文"独立成 cue；缺省不开（voice_twin 两行口径不变）。
     """
     if not tokens:
         return []
@@ -335,28 +337,89 @@ def cut_chunks(tokens: list[Token], *, max_width: float) -> list[str]:
 
     # kinsoku 后处理：确保避头/避尾规则
     chunks = _apply_kinsoku(chunks)
+    if rebalance_tails:
+        chunks = _rebalance_short_tails(chunks, max_width)
 
     # join_tokens 每个 chunk
     return [join_tokens(ch) for ch in chunks if ch]
+
+
+def _rebalance_short_tails(chunks: list[list[Token]], max_width: float) -> list[list[Token]]:
+    """尾段 clean 后显示宽度 < 2 全角当量 → 从前一段末尾挪 token 过来（改选前一个合法切点）。
+
+    约束：挪过去的 token 若是避头标点（闭标点）则连同它前面的 token 一起挪，尾段不得以闭标点开头；
+    挪后任一段超过 max_width 或前段被掏到 < 2 宽则停。只挪 token 不删 token（不丢字）。
+    """
+    if len(chunks) < 2:
+        return chunks
+    result = [list(c) for c in chunks]
+    prev, tail = result[-2], result[-1]
+
+    def _w(toks: list[Token]) -> float:
+        t = clean(join_tokens(toks))
+        return _text_display_width(t) if t else 0.0
+
+    while _w(tail) < 2.0 and len(prev) > 1:
+        moved = prev[-1]
+        if moved.no_line_start:
+            if len(prev) < 3:
+                break
+            if _w(tail) + prev[-2].width + moved.width > max_width:
+                break
+            tail.insert(0, prev.pop())
+            tail.insert(0, prev.pop())
+            continue
+        if _w(tail) + moved.width > max_width:
+            break
+        tail.insert(0, prev.pop())
+        if _w(prev) < 2.0:
+            prev.append(tail.pop(0))
+            break
+    return result
+
+
+# 括号/引号对（开 → 闭）：切点不得落在配对内部（2026-11-29 计划 §6 Task 5）
+_PAIR_OPEN = "（(【《「『“‘["
+_PAIR_CLOSE = {")": "(", "）": "（", "】": "【", "》": "《", "」": "「", "』": "『", "”": "“", "’": "‘", "]": "["}
+
+
+def _depth_after(tokens: list[Token]) -> list[int]:
+    """tokens 前缀的括号/引号嵌套深度：depth[i] = tokens[:i+1] 的未闭合开符号数。"""
+    out: list[int] = []
+    stack: list[str] = []
+    for tok in tokens:
+        for ch in tok.text:
+            if ch in _PAIR_OPEN:
+                stack.append(ch)
+            elif ch in _PAIR_CLOSE and stack and stack[-1] == _PAIR_CLOSE[ch]:
+                stack.pop()
+        out.append(len(stack))
+    return out
 
 
 def _find_best_break(buf: list[Token], max_width: float) -> int | None:
     """在 buf 内找最佳断点索引（在该索引后断开）。
 
     优先级：句末标点 > 子句标点 > 空格 > 连词/语气词 > 硬切
+    任一层都跳过落在括号/引号配对内部的候选（深度 > 0），整段都在配对内时才退到硬切。
     返回 None 表示无法在 buf 内找到好的断点。
     """
+    depth = _depth_after(buf)
+
+    def _ok(i: int) -> bool:
+        return depth[i] == 0
+
     # 从后往前找句末标点
     for i in range(len(buf) - 1, -1, -1):
-        if buf[i].kind == "punct" and buf[i].text in _SENTENCE_END:
+        if _ok(i) and buf[i].kind == "punct" and buf[i].text in _SENTENCE_END:
             return i
     # 从后往前找子句标点
     for i in range(len(buf) - 1, -1, -1):
-        if buf[i].kind == "punct" and buf[i].text in _CLAUSE_END:
+        if _ok(i) and buf[i].kind == "punct" and buf[i].text in _CLAUSE_END:
             return i
     # 从后往前找空格
     for i in range(len(buf) - 1, -1, -1):
-        if buf[i].kind == "space":
+        if _ok(i) and buf[i].kind == "space":
             return i
     # P2-A: 连词/语气词边界——断在连词前（连词归属后句）。从后往前找最后一个
     # 连词起点 j（buf[j]+buf[j+1] 命中词表且均为普通 CJK token），断点 = j-1；
@@ -364,9 +427,12 @@ def _find_best_break(buf: list[Token], max_width: float) -> int | None:
     # 不在避头集。
     for j in range(len(buf) - 2, 0, -1):
         a, b = buf[j], buf[j + 1]
-        if a.kind == "cjk" and b.kind == "cjk" and not a.unbreakable and not b.unbreakable and (a.text + b.text) in _CONJUNCTIONS:
+        if _ok(j - 1) and a.kind == "cjk" and b.kind == "cjk" and not a.unbreakable and not b.unbreakable and (a.text + b.text) in _CONJUNCTIONS:
             return j - 1
-    # 无标点/空格 → 硬切：找最后一个非不可拆 token 的位置
+    # 无标点/空格 → 硬切：找最后一个非不可拆 token 的位置（优先配对外）
+    for i in range(len(buf) - 1, -1, -1):
+        if _ok(i) and not buf[i].unbreakable:
+            return i
     for i in range(len(buf) - 1, -1, -1):
         if not buf[i].unbreakable:
             return i
@@ -453,17 +519,23 @@ def segment(
     max_dur: float = 7.0,
     max_cps: float = 9.0,
     llm_chunks: list[str] | None = None,
+    max_lines: int = 2,
 ) -> list[Cue]:
     """将旁白文本切分为字幕 Cue 列表。
 
     流水线：[LLM 重切(T8)] → tokenize → cut_chunks → clean → align → post → layout_two_lines
     llm_chunks 提供时（由 async llm_resegment 预计算）跳过规则切分直接进 align+post；
     未提供时走规则链。护栏照常生效——LLM 只决定文本切点，不管时间。
+
+    max_lines（2026-11-29 单行计划）：2 = 缺省两行口径（voice_twin，短 cue 可并到两行宽再折行）；
+    1 = video_gen 普通成片 / ViMax 单行硬约束——不折行、合并上限收到单行宽、尾段过短改选前一切点。
     """
     if not narration or not narration.strip():
         return []
 
     max_width = _MAX_WIDTH.get(orientation, 16.0)
+    single = max_lines == 1
+    max_join_width = max_width if single else max_width * 2
 
     # T8: LLM 语义重切（llm_chunks 由 async 调用方预计算传入）；未提供走规则链
     chunks: list[str] | None = llm_chunks
@@ -472,8 +544,10 @@ def segment(
         tokens = tokenize(narration)
         if not tokens:
             return []
-        raw_chunks = cut_chunks(tokens, max_width=max_width)
+        raw_chunks = cut_chunks(tokens, max_width=max_width, rebalance_tails=single)
         chunks = [c for c in (clean(ch) for ch in raw_chunks) if c]
+    elif single:
+        chunks = _enforce_single_line_chunks(chunks, max_width)
 
     if not chunks:
         return []
@@ -482,17 +556,30 @@ def segment(
     cues = _align(chunks, word_cues, audio_duration, max_width)
 
     # 5. post guards
-    cues = _post_guard(cues, min_dur, max_dur, max_cps, max_width)
+    cues = _post_guard(cues, min_dur, max_dur, max_cps, max_width, max_join_width=max_join_width)
 
-    # 6. two-line layout
-    for cue in cues:
-        cue.text = layout_two_lines(cue.text, max_width)
+    # 6. two-line layout（单行模式不折行：超宽已在上一步拆成新 cue）
+    if not single:
+        for cue in cues:
+            cue.text = layout_two_lines(cue.text, max_width)
 
     # P2-D: 零时长 cue 出口过滤（引擎层兜底——PPT 路径 P0-5 已在上游挡 dur<=0，
     # 其他调用方传无效时长时 _align/_align_word_cues 会产出 start==end 的 cue，
     # libass 静默丢弃不可见且难排查）。过滤后为空则返回空列表；阈值 0.01s
     # 远小于 min_dur=1.0，不会误杀极短合法 cue。
     return [cue for cue in cues if cue.end - cue.start >= 0.01]
+
+
+def _enforce_single_line_chunks(chunks: list[str], max_width: float) -> list[str]:
+    """单行模式下对已有 chunks（LLM 重切结果）做最后一道硬约束：单片 > max_width 按规则再拆、空片丢弃。"""
+    out: list[str] = []
+    for ch in chunks:
+        if _text_display_width(ch) <= max_width:
+            if ch:
+                out.append(ch)
+            continue
+        out.extend(c for c in (clean(c) for c in cut_chunks(tokenize(ch), max_width=max_width, rebalance_tails=True)) if c)
+    return out
 
 
 def _align(
@@ -607,12 +694,14 @@ def _finalize_guards(
     max_dur: float,
     max_cps: float,
     max_width: float,
+    max_join_width: float | None = None,
 ) -> tuple[list[Cue], bool]:
     """收尾复查一遍（P1-6 + P1-2）：拆分/合并产物统一复检。
 
     顺序：先拆（>max_dur / CPS 超标）→ 后并（<min_dur 且可并）→ 再补间隙。
     返回 (新列表, 是否变化)——调用方以深度上限 2 重入防死循环。
     """
+    join_limit = max_join_width if max_join_width is not None else max_width * 2
     out: list[Cue] = []
 
     # 1) 拆：超长/超密 → _split_long_cue（拆不动返回原 cue，天然安全）
@@ -637,7 +726,7 @@ def _finalize_guards(
         if merged:
             prev = merged[-1]
             cand = join_tokens(tokenize(prev.text.replace("\\N", "")) + tokenize(cue.text.replace("\\N", "")))
-            if _text_display_width(cand) <= max_width * 2:
+            if _text_display_width(cand) <= join_limit:
                 prev.text = cand
                 prev.end = cue.end
                 i += 1
@@ -645,7 +734,7 @@ def _finalize_guards(
         if i + 1 < len(out):
             nxt = out[i + 1]
             cand = join_tokens(tokenize(cue.text.replace("\\N", "")) + tokenize(nxt.text.replace("\\N", "")))
-            if _text_display_width(cand) <= max_width * 2:
+            if _text_display_width(cand) <= join_limit:
                 nxt.text = cand
                 nxt.start = cue.start
                 i += 1
@@ -664,6 +753,8 @@ def _post_guard(
     max_dur: float,
     max_cps: float,
     max_width: float,
+    *,
+    max_join_width: float | None = None,
 ) -> list[Cue]:
     """post 护栏：
 
@@ -675,6 +766,7 @@ def _post_guard(
     if not cues:
         return cues
 
+    join_limit = max_join_width if max_join_width is not None else max_width * 2
     result: list[Cue] = []
     for ci, cue in enumerate(cues):
         text_w = _text_display_width(cue.text.replace("\\N", ""))
@@ -686,7 +778,7 @@ def _post_guard(
         if text_w <= 3.0 and result:
             prev = result[-1]
             merged_text = join_tokens(tokenize(prev.text.replace("\\N", "")) + tokenize(cue.text.replace("\\N", "")))
-            if _text_display_width(merged_text) <= max_width * 2:
+            if _text_display_width(merged_text) <= join_limit:
                 prev.text = merged_text
                 prev.end = cue.end
                 continue
@@ -698,7 +790,7 @@ def _post_guard(
                 merged_text = join_tokens(tokenize(prev.text.replace("\\N", "")) + tokenize(cue.text.replace("\\N", "")))
                 # 合并上限=两行总宽（不再被单行 16 字钳制——R4 修复关键）；
                 # 按 join 后实宽判断（P2-1：join 可能插入空格）
-                if _text_display_width(merged_text) <= max_width * 2:
+                if _text_display_width(merged_text) <= join_limit:
                     # 用 join_tokens 保持 CJK↔Latin 空格 + 标点边界
                     prev.text = merged_text
                     prev.end = cue.end
@@ -707,7 +799,7 @@ def _post_guard(
                 # 第一个 cue 过短：并入下一个 cue
                 nxt = cues[ci + 1]
                 merged_text = join_tokens(tokenize(cue.text.replace("\\N", "")) + tokenize(nxt.text.replace("\\N", "")))
-                if _text_display_width(merged_text) <= max_width * 2:
+                if _text_display_width(merged_text) <= join_limit:
                     nxt.text = merged_text
                     nxt.start = cue.start
                     continue
@@ -726,7 +818,7 @@ def _post_guard(
 
     # 收尾复查（P1-6/P1-2）：拆分/合并产物统一复检，深度上限 2 防死循环
     for _ in range(2):
-        result, changed = _finalize_guards(result, min_dur, max_dur, max_cps, max_width)
+        result, changed = _finalize_guards(result, min_dur, max_dur, max_cps, max_width, max_join_width=max_join_width)
         if not changed:
             break
 

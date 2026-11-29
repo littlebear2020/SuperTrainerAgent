@@ -510,9 +510,10 @@ async def test_alignment_failure_keeps_cue_scale_one(tmp_path, monkeypatch):
         await generate_vimax_narration(working_dir=working, task_dir=tmp_path, original_script="故事", llm=MagicMock(), voice_id="doubao:zh_female_vv_uranus_bigtts")
     cues = _parse_cues((tmp_path / "subtitle.srt").read_text(encoding="utf-8"))
     assert cues, "应有字幕"
-    # 对齐失败 → cue_scale=1：词时间 0-2s 原样映射到镜起点（不按 1.54 压缩）
+    # 对齐失败 → cue_scale=1：词时间 0-2s 原样映射到镜起点（不按 1.54 压缩）。
+    # 2026-11-29 单行计划：14 字 > 竖屏 13 宽拆成两条，首条 end 为词时间 2.0s 让出 80ms 间隙（1.92）。
     first = cues[0]
-    assert abs(first[0] - 0.0) < 0.05 and abs(first[1] - 2.0) < 0.05, f"对齐失败时字级时间不得预除：{first}"
+    assert abs(first[0] - 0.0) < 0.05 and abs(first[1] - 2.0) < 0.1, f"对齐失败时字级时间不得预除：{first}"
 
 
 @pytest.mark.asyncio

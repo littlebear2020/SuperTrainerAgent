@@ -114,7 +114,7 @@ def _merge_cue_text(a: str, b: str) -> str:
     return a + b
 
 
-def _enforce_sequential(cues: list, orientation: str = "portrait") -> list:
+def _enforce_sequential(cues: list, orientation: str = "portrait", *, max_lines: int = 2) -> list:
     """T2（2026-10-14 字幕重影修复）：相邻 cue 硬约束 ``end_i <= start_{i+1}``。
 
     修前镜内 cue 为宽度比估算，segment 后处理（min_dur 合并/让步间隙）可能
@@ -135,7 +135,8 @@ def _enforce_sequential(cues: list, orientation: str = "portrait") -> list:
     from app.gateway.video_gen.subtitle_engine import _MAX_WIDTH, Cue, _text_display_width, layout_two_lines
 
     max_line_width = _MAX_WIDTH.get(orientation, _MAX_WIDTH["portrait"])
-    max_join_width = max_line_width * 2
+    # max_lines（2026-11-29 单行计划）：ViMax 传 1——合并上限 = 单行宽且不折行；缺省 2 = 存量两行口径
+    max_join_width = max_line_width * max_lines
     ordered = sorted(cues, key=lambda c: c.start)
     out: list = []
     for cue in ordered:
@@ -149,7 +150,8 @@ def _enforce_sequential(cues: list, orientation: str = "portrait") -> list:
                 prev = out[-1]  # 钳不动的极短 cue 并入前 cue
                 merged_flat = _merge_cue_text(prev.text.replace("\\N", ""), cue.text.replace("\\N", ""))
                 if _text_display_width(merged_flat) <= max_join_width:
-                    out[-1] = Cue(text=layout_two_lines(merged_flat, max_line_width), start=prev.start, end=max(prev.end, end))
+                    merged_text = layout_two_lines(merged_flat, max_line_width) if max_lines > 1 else merged_flat
+                    out[-1] = Cue(text=merged_text, start=prev.start, end=max(prev.end, end))
                     continue
                 # 超宽不并：保留独立钳制 cue（极短但可读），绝不产出溢屏字幕
                 start = prev.end
@@ -195,15 +197,15 @@ def _write_srt(entries: list[tuple], output_path: Path, *, orientation: str = "p
             continue
         if word_cues:
             # T7c：字级时间戳已是全局时间轴，直接映射（不再按镜偏移）
-            frame_cues = segment(text, word_cues=word_cues, audio_duration=shot_dur, orientation=orientation)
+            frame_cues = segment(text, word_cues=word_cues, audio_duration=shot_dur, orientation=orientation, max_lines=1)
             all_cues.extend(frame_cues)
         else:
-            frame_cues = segment(text, audio_duration=shot_dur, orientation=orientation)
+            frame_cues = segment(text, audio_duration=shot_dur, orientation=orientation, max_lines=1)
             for cue in frame_cues:
                 all_cues.append(Cue(text=cue.text, start=cue.start + start, end=cue.end + start))
 
     # T2：cue 时间硬约束——相邻不重叠（修字幕重影）；宽度口径同朝向（T3）
-    all_cues = _enforce_sequential(all_cues, orientation=orientation)
+    all_cues = _enforce_sequential(all_cues, orientation=orientation, max_lines=1)
 
     if not all_cues:
         logger.warning("ViMax narration: 切分后 0 个有效 cue（台词全为标点/空白）→ 不写 subtitle.srt，避免空 SRT 让 libass 崩。")

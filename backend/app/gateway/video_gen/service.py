@@ -1020,6 +1020,7 @@ def _write_storyboard_srt(
                     word_cues=normalized,
                     orientation=orientation,
                     llm_chunks=llm_chunks,
+                    max_lines=1,  # video_gen 普通成片单行硬约束（2026-11-29 计划 §6）
                 )
             else:
                 # normalize mismatch -> fall back to width ratio (T5 fallback rule)
@@ -1029,6 +1030,7 @@ def _write_storyboard_srt(
                     audio_duration=basis,
                     orientation=orientation,
                     llm_chunks=llm_chunks,
+                    max_lines=1,
                 )
         else:
             # doubao/360 path: width ratio (no word-level timestamps)
@@ -1039,6 +1041,7 @@ def _write_storyboard_srt(
                 audio_duration=basis,
                 orientation=orientation,
                 llm_chunks=llm_chunks_map.get(frame.index) if llm_chunks_map else None,
+                max_lines=1,
             )
 
         for cue in frame_cues:
