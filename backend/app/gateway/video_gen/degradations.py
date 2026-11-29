@@ -62,6 +62,7 @@ KIND_MODEL_ROSTER_MISS = "model_roster_miss"
 # visual_shortfall：功能上出了图但与请求规格有偏差，用户应可见。
 KIND_IMAGE_SIZE_MAPPED = "image_size_mapped"
 KIND_SUBTITLE_LLM_FALLBACK = "subtitle_llm_fallback"
+KIND_SUBTITLE_LOCKED_SPLIT = "subtitle_locked_split"  # 2026-11-29：已锁定字幕升级单行时折后超宽，在原换行处拆为两条
 # 2026-10-14 vimax 配音修复批：T4 无标签音效启发式命中（防误杀旁白的审计位）；
 # T6 配音格式漂移守门（未识别 [...] 前缀标签，detail 含样本前 80 字）。
 KIND_SFX_HEURISTIC = "sfx_heuristic"

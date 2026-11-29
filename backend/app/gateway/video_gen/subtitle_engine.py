@@ -127,6 +127,7 @@ class Token:
     no_line_start: bool = False
     no_line_end: bool = False
     unbreakable: bool = False
+    norm_end: int | None = None  # 规范化（去空白/标点）正文中的字符偏移：本 token 末字符之后的位置（词边界切点用）
 
     @property
     def width(self) -> float:
@@ -263,9 +264,11 @@ def join_tokens(tokens: list[Token]) -> str:
             parts.append(tok.text)
             continue
 
-        # ASCII↔ASCII 词边界 → 插单个空格（P1-4：切分/合并造出的英文词间空格被吞）
+        # ASCII↔ASCII 词边界 → 插单个空格（P1-4：切分/合并造出的英文词间空格被吞）；
+        # 超宽原子被硬切开来的碎片之间不插（否则 "Supercalifragilist icexpialidocious" 词身被拆散）
         if prev_last.isascii() and prev_last.isalnum() and cur_first.isascii() and cur_first.isalnum():
-            parts.append(" ")
+            if not (tok.kind == "latin_frag" and tokens[idx - 1].kind in ("latin", "latin_frag")):
+                parts.append(" ")
             parts.append(tok.text)
             continue
 
@@ -280,7 +283,26 @@ def join_tokens(tokens: list[Token]) -> str:
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-def cut_chunks(tokens: list[Token], *, max_width: float, rebalance_tails: bool = False) -> list[str]:
+def _annotate_token_offsets(tokens: list[Token]) -> None:
+    """给 token 打规范化正文偏移（norm_end）。"""
+    off = 0
+    for tok in tokens:
+        off += len(normalize_loose(tok.text))
+        tok.norm_end = off
+
+
+def _word_boundary_offsets(word_cues: list[tuple[str, float, float]]) -> set[int]:
+    """Provider 每个词在规范化正文中的起始偏移（= 上一词结束处）。"""
+    bounds: set[int] = set()
+    off = 0
+    for i, (w, _, _) in enumerate(word_cues):
+        if i > 0:
+            bounds.add(off)
+        off += len(normalize_loose(w))
+    return bounds
+
+
+def cut_chunks(tokens: list[Token], *, max_width: float, rebalance_tails: bool = False, word_bounds: set[int] | None = None) -> list[str]:
     """贪心按显示宽度切分 tokens 为 chunk 字符串列表。
 
     优先级：句末标点 > 子句标点 > 空格 > 连词/语气词 > 硬切
@@ -295,6 +317,26 @@ def cut_chunks(tokens: list[Token], *, max_width: float, rebalance_tails: bool =
 
     # 过滤纯空白 token（不产生输出但影响宽度计算）
     # 实际上空白需要保留用于 Latin 词间分隔
+
+    # 硬切例外（2026-11-29 计划 §6 Task 4）：自身超宽的不可拆原子（超长英文词/数字串）按显示宽度
+    # 切成碎片——每片 ≤ max_width、不丢字；碎片 kind="latin_frag"，join_tokens 不在碎片间插空格。
+    expanded: list[Token] = []
+    for tok in tokens:
+        if tok.unbreakable and tok.width > max_width and len(tok.text) > 1:
+            piece = ""
+            piece_w = 0.0
+            for ch in tok.text:
+                ch_w = _display_width(ch)
+                if piece and piece_w + ch_w > max_width:
+                    expanded.append(Token(piece, kind="latin_frag", unbreakable=True))
+                    piece, piece_w = "", 0.0
+                piece += ch
+                piece_w += ch_w
+            if piece:
+                expanded.append(Token(piece, kind="latin_frag", unbreakable=True))
+        else:
+            expanded.append(tok)
+    tokens = expanded
 
     chunks: list[list[Token]] = []
     buf: list[Token] = []
@@ -314,7 +356,7 @@ def cut_chunks(tokens: list[Token], *, max_width: float, rebalance_tails: bool =
         if buf and buf_w + tok_w > max_width:
             # 需要在这里断行——尝试找到最佳断点
             # 先尝试在 buf 内找标点断点
-            cut_idx = _find_best_break(buf, max_width)
+            cut_idx = _find_best_break(buf, max_width, word_bounds=word_bounds)
             if cut_idx is not None and cut_idx > 0:
                 # 断在 cut_idx 之后
                 chunks.append(buf[: cut_idx + 1])
@@ -397,10 +439,10 @@ def _depth_after(tokens: list[Token]) -> list[int]:
     return out
 
 
-def _find_best_break(buf: list[Token], max_width: float) -> int | None:
+def _find_best_break(buf: list[Token], max_width: float, *, word_bounds: set[int] | None = None) -> int | None:
     """在 buf 内找最佳断点索引（在该索引后断开）。
 
-    优先级：句末标点 > 子句标点 > 空格 > 连词/语气词 > 硬切
+    优先级：句末标点 > 子句标点 > 空格 > 连词/语气词 > Provider 词边界（有词级时间戳时）> 硬切
     任一层都跳过落在括号/引号配对内部的候选（深度 > 0），整段都在配对内时才退到硬切。
     返回 None 表示无法在 buf 内找到好的断点。
     """
@@ -429,6 +471,12 @@ def _find_best_break(buf: list[Token], max_width: float) -> int | None:
         a, b = buf[j], buf[j + 1]
         if _ok(j - 1) and a.kind == "cjk" and b.kind == "cjk" and not a.unbreakable and not b.unbreakable and (a.text + b.text) in _CONJUNCTIONS:
             return j - 1
+    # Provider 词边界（2026-11-29 Task 6）：有词级时间戳时，切点优先落在 TTS 词的边界——
+    # 不在 "继续说下去哦" 这样的长词中间硬切（词内切点只能靠插值估时间）
+    if word_bounds:
+        for i in range(len(buf) - 1, -1, -1):
+            if _ok(i) and buf[i].norm_end in word_bounds:
+                return i
     # 无标点/空格 → 硬切：找最后一个非不可拆 token 的位置（优先配对外）
     for i in range(len(buf) - 1, -1, -1):
         if _ok(i) and not buf[i].unbreakable:
@@ -544,7 +592,11 @@ def segment(
         tokens = tokenize(narration)
         if not tokens:
             return []
-        raw_chunks = cut_chunks(tokens, max_width=max_width, rebalance_tails=single)
+        word_bounds = None
+        if word_cues:
+            _annotate_token_offsets(tokens)
+            word_bounds = _word_boundary_offsets(word_cues)
+        raw_chunks = cut_chunks(tokens, max_width=max_width, rebalance_tails=single, word_bounds=word_bounds)
         chunks = [c for c in (clean(ch) for ch in raw_chunks) if c]
     elif single:
         chunks = _enforce_single_line_chunks(chunks, max_width)
@@ -882,7 +934,14 @@ def _split_long_cue(cue: Cue, max_width: float, max_cps: float, min_dur: float, 
     """
     text = cue.text.replace("\\N", "")
     tokens = tokenize(text)
-    chunks = cut_chunks(tokens, max_width=max_width)
+    _wb = None
+    if word_cues:
+        # 子片切点优先落在该 cue 时间窗内 Provider 词的边界（窗内词拼接须与本 cue 正文等值）
+        _win = [w for w in word_cues if w[2] > cue.start + 1e-6 and w[1] < cue.end - 1e-6]
+        if _win and normalize_loose("".join(w for w, _, _ in _win)) == normalize_loose(text):
+            _annotate_token_offsets(tokens)
+            _wb = _word_boundary_offsets(_win)
+    chunks = cut_chunks(tokens, max_width=max_width, word_bounds=_wb)
     chunks = [c for c in (clean(ch) for ch in chunks) if c]
     if len(chunks) <= 1:
         # 无标点断点 → 按 max_dur 目标片数硬切
@@ -1155,7 +1214,57 @@ def write_ass(
         safe_text = cue.text.replace("{", "｛").replace("}", "｝")
         lines.append(f"Dialogue: 0,{_format_ass_time(cue.start)},{_format_ass_time(cue.end)},{style_cap},,0,0,0,,{safe_text}")
 
-    Path(out_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _atomic_write_text(Path(out_path), "\n".join(lines) + "\n")
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """同目录临时文件 + os.replace（2026-11-29 Task 7）：读者要么看到旧文件要么看到新文件，无半写窗口。"""
+    import os
+
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def merge_cue_text(a: str, b: str) -> str:
+    """D2 契约的 cue 文本拼接：CJK 相邻直接拼；任一侧为拉丁/数字即补空格（"好 OK"、"hello world"）。"""
+    if a and b:
+        a_lat = a[-1].isascii() and a[-1].isalnum()
+        b_lat = b[0].isascii() and b[0].isalnum()
+        if a_lat or b_lat:
+            return a + " " + b
+    return a + b
+
+
+def fold_locked_cues(cues: list[Cue], max_width: float) -> tuple[list[Cue], int]:
+    """已锁定字幕的单行升级（计划 §6 Task 7 / §12 R-2）：每条 cue 的换行折叠为一行。
+
+    - 折后 ≤ max_width：正文（折叠规则 = D2）与原时间不变
+    - 折后超宽：在原换行处拆为两条，时间按两行显示宽度比例分配（WrapStyle: 2 禁自动折行，不拆即溢出）
+    - 本就单行的 cue 原样保留（用户自己写的超宽单行不动）
+    返回 (新 cue 列表, 拆分条数)。
+    """
+    out: list[Cue] = []
+    splits = 0
+    for cue in cues:
+        lines = [ln.strip() for ln in cue.text.replace("\\N", "\n").split("\n") if ln.strip()]
+        if len(lines) <= 1:
+            out.append(cue)
+            continue
+        folded = lines[0]
+        for ln in lines[1:]:
+            folded = merge_cue_text(folded, ln)
+        if _text_display_width(folded) <= max_width:
+            out.append(Cue(text=folded, start=cue.start, end=cue.end))
+            continue
+        total_w = sum(_text_display_width(ln) for ln in lines) or 1.0
+        t = cue.start
+        for i, ln in enumerate(lines):
+            end = cue.end if i == len(lines) - 1 else t + (cue.end - cue.start) * (_text_display_width(ln) / total_w)
+            out.append(Cue(text=ln, start=t, end=end))
+            t = end
+        splits += 1
+    return out, splits
 
 
 def _format_srt_time(sec: float) -> str:
@@ -1184,7 +1293,7 @@ def write_srt(cues: list[Cue], *, out_path: str) -> None:
         lines.append(text)
         lines.append("")
         seq += 1
-    Path(out_path).write_text("\n".join(lines), encoding="utf-8")
+    _atomic_write_text(Path(out_path), "\n".join(lines))
 
 
 def _parse_srt_time(ts: str) -> float:

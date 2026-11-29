@@ -116,6 +116,7 @@ _DEGRADATION_LABELS = {
     "bgm_failed": "背景音乐混音失败，成片没有背景音乐",
     "bgm_missing": "背景音乐文件缺失，成片没有背景音乐",
     "subtitle_burn_failed": "字幕烧录失败，成片没有字幕",
+    "subtitle_locked_split": "已锁定字幕因单行超宽拆为两条，时间按字宽比例重排",
     "transition_downgraded": "转场特效不可用，已降级为硬切",
     "voice_fallback": "配音音色临时降级为备用音色（可对该帧点「重新生成」恢复）",
     # Task 4（2026-08-03）：视频模型产出短于旁白槽位 → worker 尾部定格补齐。
@@ -1577,6 +1578,8 @@ async def update_storyboard_config(
         _cur_cfg = json.loads(_sb_path.read_text(encoding="utf-8")).get("config") or {}
     _payload_voice_write = "voice_id" in edits and edits["voice_id"] != _cur_cfg.get("voice_id")
     _style_changed = "subtitle_style" in edits and edits["subtitle_style"] != _cur_cfg.get("subtitle_style")
+    if "subtitle_style" in edits and edits["subtitle_style"] != "none" and not (task_dir / "subtitle.ass").exists():
+        _style_changed = True  # 2026-11-29 Task 7：上次派生失败留下 ass_warning 后，同值重试必须能真正重试派生
     _ass_warning: list[str | None] = [None]
 
     def _cfg_updater(data: dict) -> None:

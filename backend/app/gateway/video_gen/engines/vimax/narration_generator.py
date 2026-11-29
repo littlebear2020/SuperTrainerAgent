@@ -100,18 +100,13 @@ def _format_srt_time(seconds: float) -> str:
 
 
 def _merge_cue_text(a: str, b: str) -> str:
-    """极短 cue 并入前 cue 的文本拼接（AI 评审 #4 + 七轮 low）。
+    """极短 cue 并入前 cue 的文本拼接：D2 契约（CJK 相邻直接拼、任一侧拉丁/数字补空格）。
 
-    CJK 相邻直接拼（中文无词间空格）；任一侧为拉丁/数字即补空格——与
-    subtitle_engine 的 D2 契约一致（Latin↔Latin "worldhello" 词粘连 +
-    CJK↔Latin "好OK" 观感割裂，全引擎统一 "好 OK" 口径）。
+    2026-11-29：实现下沉到 subtitle_engine.merge_cue_text（已锁定字幕单行升级复用同一规则）。
     """
-    if a and b:
-        a_lat = a[-1].isascii() and a[-1].isalnum()
-        b_lat = b[0].isascii() and b[0].isalnum()
-        if a_lat or b_lat:
-            return a + " " + b
-    return a + b
+    from app.gateway.video_gen.subtitle_engine import merge_cue_text
+
+    return merge_cue_text(a, b)
 
 
 def _enforce_sequential(cues: list, orientation: str = "portrait", *, max_lines: int = 2) -> list:

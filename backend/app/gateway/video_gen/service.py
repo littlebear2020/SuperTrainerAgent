@@ -43,7 +43,7 @@ from .audio_flow import (
     reconcile_durations_with_audio as _reconcile_durations_with_audio,
 )
 from .config import StallBudgetScalars, VideoGenConfig
-from .degradations import KIND_FRAME_SPLIT, KIND_MODEL_ROSTER_MISS, KIND_SUBTITLE_LLM_FALLBACK, KIND_VOICE_FALLBACK, record_degradation
+from .degradations import KIND_FRAME_SPLIT, KIND_MODEL_ROSTER_MISS, KIND_SUBTITLE_LLM_FALLBACK, KIND_SUBTITLE_LOCKED_SPLIT, KIND_VOICE_FALLBACK, record_degradation
 from .frame_ops import frames_to_regenerate, remap_shot_table_after_delete, remap_shot_table_after_insert
 from .orchestration.visual_routing import _OFF_VALUES  # C5: off 值口径单一来源（勿统一旧开关 == "1" 形态）
 from .pipeline_result import PipelineCompleted, PipelineDraft, PipelineGatewayDone
@@ -1080,15 +1080,50 @@ def _refresh_ass_from_existing_srt(storyboard: Storyboard, task_dir: Path) -> No
     w = storyboard.config.width or 1920
     h = storyboard.config.height or 1080
     if srt_path.exists():
-        try:
-            from app.gateway.video_gen.subtitle_engine import srt_to_ass
+        from app.gateway.video_gen.subtitle_engine import srt_to_ass
 
+        # 2026-11-29 Task 7：派生失败必须阻止本次派发——worker「ASS 优先」，带着旧 .ass 出片是假成功
+        try:
             srt_to_ass(str(srt_path), out_path=str(task_dir / "subtitle.ass"), video_w=w, video_h=h, style=style)
-        except Exception:
-            logger.warning("recompose: ASS refresh from existing SRT failed", exc_info=True)
+        except Exception as e:
+            raise ValueError(f"字幕生成失败，未重新合成：ASS 派生失败（{type(e).__name__}: {e}）") from e
         return
     # 兜底：SRT 缺失（无字幕可保）→ 接受规则链重切的全量重建
     _write_storyboard_srt(storyboard, str(srt_path))
+
+
+SUBTITLE_POLICY_VERSION = 1  # 当前字幕策略版本：单行语义 + 字符级词对齐
+
+
+def _legacy_llm_chunks_for_upgrade(task_dir: Path, storyboard: Storyboard) -> dict[int, list[str]]:
+    """旧任务零付费升级：按旧缓存键 sha256(narration|max_width) 查旧 LLM chunks，逐片过新规则校验（R-3/R-9）。
+
+    校验：正文按"去空白 + 去首尾标点"归一化等值（缓存存的是 clean() 后文本，严格等值会误杀带句末标点的
+    正常缓存）、单片 ≤ max_width、避头避尾。不合格或缺失的帧不进 map → 规则链。
+    """
+    from app.gateway.video_gen.subtitle_engine import _MAX_WIDTH, legacy_llm_cache_key, normalize_loose, repair_llm_chunks
+
+    cache_path = task_dir / "subtitle_llm_cache.json"
+    if not cache_path.exists():
+        return {}
+    try:
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(cache, dict):
+        return {}
+    orientation = "portrait" if (storyboard.config.height or 0) > (storyboard.config.width or 0) else "landscape"
+    max_width = _MAX_WIDTH.get(orientation, 16.0)
+    out: dict[int, list[str]] = {}
+    for frame in storyboard.frames:
+        entry = cache.get(legacy_llm_cache_key(frame.narration, max_width))
+        if not isinstance(entry, list) or not entry:
+            continue
+        repaired = repair_llm_chunks(entry, max_width)
+        if repaired is None or normalize_loose("".join(repaired)) != normalize_loose(frame.narration):
+            continue
+        out[frame.index] = repaired
+    return out
 
 
 class _SynthFrameCtx:
@@ -2172,7 +2207,7 @@ class VideoGenService(BaseTaskService):
             # 传参）——裸调会让 LLM 断句退化为规则链。
             if not is_remotion:
                 llm_chunks = await _precompute_llm_chunks(storyboard, self._config, task_dir)
-                _write_storyboard_srt(storyboard, str(task_dir / "subtitle.srt"), llm_chunks_map=llm_chunks)
+                await self._write_storyboard_srt_v1(task_dir, storyboard, str(task_dir / "subtitle.srt"), llm_chunks_map=llm_chunks)
 
         # payload 终态：无失败帧置 audio_ready；有失败帧汇总清单（不置 ready）
         pl = json.loads(task.payload) if isinstance(task.payload, str) else (task.payload or {})
@@ -2840,8 +2875,12 @@ class VideoGenService(BaseTaskService):
                 # 否则视频按旧时长、音频按新时长 → 音画漂移 + tpad 末帧定格（vg_93e83a7ee259）
                 if _reconcile_durations_with_audio(storyboard, task_dir):
                     logger.warning("recompose: frame durations drifted from audio files — reconciled")
-                    _write_storyboard_srt(storyboard, str(task_dir / "subtitle.srt"))
+                    await self._write_storyboard_srt_v1(task_dir, storyboard, str(task_dir / "subtitle.srt"))
                     await self._merge_audio_into_storyboard(storyboard, task_dir)
+                elif storyboard.subtitle_policy_version < SUBTITLE_POLICY_VERSION:
+                    # 2026-11-29 计划 §6 Task 7：旧版本任务一次性零付费升级（与 _refresh_ass_from_existing_srt
+                    # 的 v2「不重切」决策相反，仅对版本 0 执行一次）；派生失败抛错阻止本次派发。
+                    await self._upgrade_subtitle_policy(task_dir, storyboard)
                 else:
                     # B1（R1a，2026-09-28）：无漂移也要刷新 ASS——worker「ASS 优先」恒烧
                     # 旧 .ass，修前无漂移分支零字幕产物动作，改样式/改文本永不生效。
@@ -3576,7 +3615,7 @@ class VideoGenService(BaseTaskService):
                 stage_hook("subtitle")
             # T8: LLM 语义重切（config 开启时预计算；失败静默回退规则链）
             llm_chunks = await _precompute_llm_chunks(storyboard, self._config, task_dir)
-            _write_storyboard_srt(storyboard, subtitle_path, llm_chunks_map=llm_chunks)
+            await self._write_storyboard_srt_v1(task_dir, storyboard, subtitle_path, llm_chunks_map=llm_chunks)
 
             return audio_concat_path, subtitle_path
 
@@ -4755,6 +4794,77 @@ class VideoGenService(BaseTaskService):
 
         await self._update_storyboard(task_dir, _updater)
 
+    async def _mark_subtitle_policy(self, task_dir: Path, storyboard: Storyboard, version: int = SUBTITLE_POLICY_VERSION) -> None:
+        """SRT/ASS/storyboard.json 三者都成功后才写 subtitle_policy_version（根字段经 _update_storyboard 原子写）。"""
+        storyboard.subtitle_policy_version = version
+        await self._update_storyboard(task_dir, lambda data: data.__setitem__("subtitle_policy_version", version))
+
+    async def _write_storyboard_srt_v1(self, task_dir: Path, storyboard: Storyboard, output: str, *, llm_chunks_map: dict[int, list[str]] | None = None) -> None:
+        """现行策略（单行 + 字符级词对齐）写字幕产物，成功后落版本号。"""
+        _write_storyboard_srt(storyboard, output, llm_chunks_map=llm_chunks_map)
+        await self._mark_subtitle_policy(task_dir, storyboard)
+
+    async def _upgrade_subtitle_policy(self, task_dir: Path, storyboard: Storyboard) -> None:
+        """旧版本（0）任务重合成时的一次性零付费升级（计划 §6 Task 7）。
+
+        未锁定：用现有 narration / frame.srt / 音频时长按新规则重建 SRT+ASS——优先复用旧 LLM 缓存
+        （经新规则校验，零付费保住原语义断句），不合格或缺失才走规则链（已知降级）；不调 LLM/TTS、不重生视觉。
+        已锁定：只做每条 cue 的换行折叠与 ASS 派生；折后超宽的 cue 在原换行处拆两条 + degradation sidecar 告知。
+        连音频时长都没有（speech_duration 与 duration 均缺）→ 可操作错误，不用零时长冒充升级完成。
+        """
+        from app.gateway.video_gen.subtitle_engine import _MAX_WIDTH, _parse_srt, fold_locked_cues, write_ass, write_srt
+
+        srt_path = task_dir / "subtitle.srt"
+        w = storyboard.config.width or 1920
+        h = storyboard.config.height or 1080
+        orientation = "portrait" if h > w else "landscape"
+        max_width = _MAX_WIDTH.get(orientation, 16.0)
+        style = storyboard.config.subtitle_style or "default"
+
+        none_style = storyboard.config.subtitle_style == "none"  # none 闸：不派生/不动 .ass（下发闸兜底）
+
+        if storyboard.subtitle_locked:
+            if not srt_path.exists():
+                raise ValueError("字幕升级失败：已锁定字幕的 subtitle.srt 缺失，请重新编辑字幕后合成")
+            try:
+                cues, splits = fold_locked_cues(_parse_srt(str(srt_path)), max_width)
+                write_srt(cues, out_path=str(srt_path))
+                if not none_style:
+                    write_ass(cues, out_path=str(task_dir / "subtitle.ass"), video_w=w, video_h=h, style=style)
+            except ValueError:
+                raise
+            except Exception as e:
+                raise ValueError(f"字幕生成失败，未重新合成：锁定字幕单行升级失败（{type(e).__name__}: {e}）") from e
+            if splits:
+                record_degradation(task_dir, kind=KIND_SUBTITLE_LOCKED_SPLIT, detail=f"{splits} 条已锁定字幕因单行超宽拆为两条，时间按字宽比例重排")
+            await self._mark_subtitle_policy(task_dir, storyboard)
+            return
+
+        missing = [f.index for f in storyboard.frames if not f.speech_duration and not f.duration]
+        if missing:
+            raise ValueError(f"字幕升级失败：第 {missing[0] + 1} 镜等 {len(missing)} 镜缺少音频时长，无法重排字幕；请重新生成配音后再合成")
+        llm_chunks_map = _legacy_llm_chunks_for_upgrade(task_dir, storyboard)
+        if llm_chunks_map:
+            logger.info("subtitle policy upgrade: reusing %d legacy LLM chunk entr(ies), %d frame(s) via rules", len(llm_chunks_map), len(storyboard.frames) - len(llm_chunks_map))
+        try:
+            if none_style:
+                # none：只重切 SRT（canonical），不派生 .ass——_write_storyboard_srt 的 ASS 派生对 none 也会写
+                from app.gateway.video_gen.subtitle_engine import Cue, segment, write_srt
+
+                all_cues: list[Cue] = []
+                offset = 0.0
+                for frame in storyboard.frames:
+                    basis = min(frame.speech_duration or frame.duration, frame.duration)
+                    for cue in segment(frame.narration, audio_duration=basis, orientation=orientation, max_lines=1, llm_chunks=(llm_chunks_map or {}).get(frame.index)):
+                        all_cues.append(Cue(text=cue.text, start=cue.start + offset, end=cue.end + offset))
+                    offset += frame.duration
+                write_srt(all_cues, out_path=str(srt_path))
+            else:
+                _write_storyboard_srt(storyboard, str(srt_path), llm_chunks_map=llm_chunks_map or None)
+        except Exception as e:
+            raise ValueError(f"字幕生成失败，未重新合成：{type(e).__name__}: {e}") from e
+        await self._mark_subtitle_policy(task_dir, storyboard)
+
     async def _set_preview_state(self, task_id: str, frame_index: int, user_id: str, state: str, error: str | None = None) -> None:
         """单帧预览状态写 storyboard.json（2026-09-07 preview_state 状态机，对齐 _set_regen_state）。
 
@@ -5216,7 +5326,7 @@ class VideoGenService(BaseTaskService):
                     if audio_drifted:
                         _set_regen_stage(_stage, "srt")
                         await run_ffmpeg(_concat_audio, [f.audio_path for f in storyboard.frames], audio_concat_path, expected_seconds=sum(f.duration for f in storyboard.frames))
-                        _write_storyboard_srt(storyboard, subtitle_path)
+                        await self._write_storyboard_srt_v1(task_dir, storyboard, subtitle_path)
                 else:
                     try:
                         # T-E11：section_id 仅挂项目任务传（None 不传，窄签名桩零变化）
@@ -5300,7 +5410,7 @@ class VideoGenService(BaseTaskService):
 
                     _set_regen_stage(_stage, "srt")
                     await run_ffmpeg(_concat_audio, [f.audio_path for f in storyboard.frames], audio_concat_path, expected_seconds=sum(f.duration for f in storyboard.frames))
-                    _write_storyboard_srt(storyboard, subtitle_path)
+                    await self._write_storyboard_srt_v1(task_dir, storyboard, subtitle_path)
 
         # BGM
         bgm_id = payload.get("bgm")
