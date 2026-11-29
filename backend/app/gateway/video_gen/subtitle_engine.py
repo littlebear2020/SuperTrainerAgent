@@ -626,8 +626,13 @@ def segment(
             return []
         word_bounds = None
         if word_cues:
-            _annotate_token_offsets(tokens)
-            word_bounds = _word_boundary_offsets(word_cues)
+            # 词边界只在词文本与旁白正文等值时可用（TTS 常有 "五十" vs "50"、大小写/缩写展开等不一致）——
+            # 否则 token 偏移与词偏移是两套坐标系，切点会随机命中词中间；失配则忽略词边界（对齐阶段另行回退）
+            if "".join(normalize_loose(w) for w, _, _ in word_cues) == "".join(normalize_loose(t.text) for t in tokens):
+                _annotate_token_offsets(tokens)
+                word_bounds = _word_boundary_offsets(word_cues)
+            else:
+                logger.info("subtitle word-cue text mismatch -> rule chain ignores word bounds")
         raw_chunks = cut_chunks(tokens, max_width=max_width, rebalance_tails=single, word_bounds=word_bounds)
         chunks = [c for c in (clean(ch) for ch in raw_chunks) if c]
         if single:
