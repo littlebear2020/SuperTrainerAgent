@@ -1578,8 +1578,10 @@ async def update_storyboard_config(
         _cur_cfg = json.loads(_sb_path.read_text(encoding="utf-8")).get("config") or {}
     _payload_voice_write = "voice_id" in edits and edits["voice_id"] != _cur_cfg.get("voice_id")
     _style_changed = "subtitle_style" in edits and edits["subtitle_style"] != _cur_cfg.get("subtitle_style")
-    if "subtitle_style" in edits and edits["subtitle_style"] != "none" and not (task_dir / "subtitle.ass").exists():
-        _style_changed = True  # 2026-11-29 Task 7：上次派生失败留下 ass_warning 后，同值重试必须能真正重试派生
+    # 2026-11-29 Task 7：上次派生失败留下 ass_warning 后，同值重试必须能真正重试派生——
+    # 只影响 _cfg_updater 内的 ASS 派生，不得复用 _style_changed（它还驱动 payload 双写，
+    # 会把继承自项目的样式冻结成任务级——正是 voice_id 门控特意避免的回归）
+    _ass_retry = "subtitle_style" in edits and edits["subtitle_style"] != "none" and not (task_dir / "subtitle.ass").exists()
     _ass_warning: list[str | None] = [None]
 
     def _cfg_updater(data: dict) -> None:
@@ -1587,7 +1589,7 @@ async def update_storyboard_config(
         cfg.update(edits)
         if _explicit_voice_null:
             cfg.pop("voice_id", None)
-        if not _style_changed:
+        if not (_style_changed or _ass_retry):
             return
         srt_path = task_dir / "subtitle.srt"
         ass_path = task_dir / "subtitle.ass"

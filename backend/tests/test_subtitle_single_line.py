@@ -504,6 +504,8 @@ async def test_config_save_same_value_retries_ass_derivation_when_ass_missing(tm
 
     assert "ass_warning" not in resp, resp
     assert (task_dir / "subtitle.ass").exists()
+    # 同值重试只重派生 ASS：不得顺带把样式双写进 DB payload（会把继承自项目的样式冻结成任务级）
+    svc.repo.update.assert_not_awaited()
 
 
 # ── Task 8：行为验收（真实 _write_storyboard_srt + 本地 FFmpeg 烧录）─────────────
