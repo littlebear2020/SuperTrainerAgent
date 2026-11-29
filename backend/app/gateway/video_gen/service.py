@@ -4834,8 +4834,13 @@ class VideoGenService(BaseTaskService):
         渲染/重生路径不因 ASS 派生失败中断任务：此时陈旧 .ass 已被删掉（worker 回落新 SRT），
         版本不落——下次重合成会再试一次派生。旧版本（0）任务经此路径重切时（如漂移重合成）同样
         优先复用旧 LLM 缓存（R-3），不会因为走了漂移分支就永久丢失语义断句。"""
-        if storyboard.subtitle_policy_version < SUBTITLE_POLICY_VERSION and llm_chunks_map is None:
-            llm_chunks_map = _legacy_llm_chunks_for_upgrade(task_dir, storyboard) or None
+        if storyboard.subtitle_policy_version < SUBTITLE_POLICY_VERSION:
+            # 按帧补齐：_precompute_llm_chunks 在 LLM 关闭/预算耗尽时返回 {} 或部分 dict（非 None），
+            # 只在 map 为 None 时整体替换会漏掉旧缓存复用（v0 任务经此路径重切会退回规则链并永久落版本）
+            legacy = _legacy_llm_chunks_for_upgrade(task_dir, storyboard)
+            for idx, chunks in legacy.items():
+                if not (llm_chunks_map or {}).get(idx):
+                    llm_chunks_map = {**(llm_chunks_map or {}), idx: chunks}
         _write_storyboard_srt(storyboard, output, llm_chunks_map=llm_chunks_map)
         if storyboard.subtitle_locked:
             return  # 锁定 SRT 仍是用户的两行口径：版本号交给重合成的 _upgrade_subtitle_policy 折叠路径落
