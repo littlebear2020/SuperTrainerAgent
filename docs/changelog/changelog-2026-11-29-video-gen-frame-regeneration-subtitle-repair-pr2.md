@@ -1,6 +1,6 @@
 # Video-gen 单行语义字幕、字符级词对齐与旧任务零付费升级（PR2/3）
 
-> **状态**：已执行（2026-11-29；分支 `video-gen-subtitle-single-line-pr2`，PR 见下方链接；未部署，未调用付费 API）。计划：`docs/plans/2026-11-29-video-gen-frame-regeneration-subtitle-repair-plan.md` §6（Task 4–8）；执行基线 commit `ff614585`（PR1 合入）。
+> **状态**：已执行（2026-11-29；PR #72 https://github.com/littlebear2020/SuperTrainerAgent/pull/72；未部署，未调用付费 API）。计划：`docs/plans/2026-11-29-video-gen-frame-regeneration-subtitle-repair-plan.md` §6（Task 4–8）；执行基线 commit `ff614585`（PR1 合入）。
 > **TL;DR**：字幕此前被引擎主动折成两行（无条件 `layout_two_lines` + 短 cue 合并到两行宽），连续中文词时间戳被错误合并、切点按宽度比例猜。本批：`segment()` 新增内部 `max_lines`（缺省 2 = voice_twin 不变），video_gen 普通成片与 ViMax 传 1——不折行、合并上限收到单行宽、尾段过短改选前一切点、切点跳过括号/引号配对内部、有词级时间戳时优先落在 TTS 词边界；LLM 切分结果确定性验收修复 + 版本化缓存；字符偏移映射替代宽度比例对齐；`subtitle_policy_version` 让旧任务重合成时一次性零付费升级（优先复用旧 LLM 缓存），已锁定字幕只做换行折叠（超宽拆两条 + 降级告知）；ASS 原子写、派生失败阻断重合成。影响面 = `backend/app/gateway/video_gen/{subtitle_engine,storyboard,service,degradations}.py`、`engines/vimax/narration_generator.py`、`routers/video_gen.py` 字幕保存/样式端点段与 `_DEGRADATION_LABELS`、backend/worker 测试；不改数据库、Provider 配置、Remotion 模板/props、voice_twin 行为、前端（PR3）。
 
 ## Task 4：单行硬约束
@@ -66,7 +66,7 @@
 
 - 新测试 `tests/test_subtitle_single_line.py`（55 条）：Task 4 批次旧实现 `10 failed / 1 passed`（`每条字幕只能一行`、`单片超宽`、`合并上限`）；Task 7/8 批次对 Task 6 末态源码 `11 failed`（policy/升级/锁定拆分/派生阻断/原子写/同值重试/超长词矩阵）；终态 `56 passed`；OCR 第 1 轮修复后 `60 passed`；评审修复后 `68 passed`；OCR 第 4 轮修复后 `72 passed`；OCR 第 5 轮修复后 `76 passed`；OCR 第 6 轮修复后 `77 passed`；OCR 第 7 轮修复后 `78 passed`；OCR 第 8 轮修复后 `80 passed`；OCR 第 9 轮修复后 `80 passed`（同值重试测试加断言）
 - `cd backend && uv run pytest tests/test_subtitle_single_line.py tests/test_subtitle_engine.py tests/test_subtitle_wrap.py tests/test_video_gen_subtitle_edit.py tests/test_vimax_narration_alignment.py tests/test_vimax_narration_concat_duration.py tests/test_vimax_narration_fallback.py tests/test_vimax_narration_generator.py tests/test_vimax_narration_orientation_concat.py tests/test_vimax_dubbing_format_repair.py tests/test_recompose_missing_files.py tests/test_video_gen_edit_effectiveness.py tests/test_subtitle_llm_chunks_budget.py tests/test_video_gen_storyboard_writes.py tests/test_video_gen_service.py tests/test_frame_regenerate_target_outcome.py tests/test_frame_regenerate.py tests/test_regenerate_frame_tts_error.py tests/test_video_gen_regenerate_modes.py tests/test_video_gen_preview_state.py tests/test_remotion_course_api.py tests/test_remotion_course_pipeline_split.py tests/test_voice_twin.py tests/test_voice_twin_production.py -q` → `758 passed`
-- `cd backend && uv run pytest tests/ -q`（全量，a54ad7f2）→ `10572 passed, 98 skipped, 457 warnings`（334s）；评审修复后 `6f7f4e77` → `10584 passed`、`222d32b7` → `10585 passed`、`30ea32ea` → `10588 passed`、`dc916005` → `10594 passed, 98 skipped`（终态见「合入记录」）
-- `cd docker/production-worker && ../../backend/.venv/bin/python -m pytest tests/ -q` → `362 passed`
+- `cd backend && uv run pytest tests/ -q`（全量，a54ad7f2）→ `10572 passed, 98 skipped, 457 warnings`（334s）；评审修复后 `6f7f4e77` → `10584 passed`、`222d32b7` → `10585 passed`、`30ea32ea` → `10588 passed`、`dc916005` → `10594 passed`、终态 `a1311b80` → `10594 passed, 98 skipped, 457 warnings`（312s）
+- `cd docker/production-worker && ../../backend/.venv/bin/python -m pytest tests/ -q`（a1311b80）→ `362 passed in 21.9s`
 - `pre-commit run --files <改动文件>` → `ruff lint / ruff format / gitleaks / docs convention 全 Passed`
-- PR/CI/OCR：见「合入记录」
+- PR #72：CI `quick-checks / backend-unit-tests / review` 终态全绿；OCR 共 10 轮（3 内联 → 2 → 1 → 1 high+2 medium → 4 medium → 1 medium → 1 medium → 零内联+low 批量 → 3 medium → 零内联+low 批量 → `0 finding(s)`），medium 及以上全部修复，low 修复或留处置；`gh pr merge --rebase` 合入 main
