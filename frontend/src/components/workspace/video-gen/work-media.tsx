@@ -34,7 +34,8 @@ function resolveCoverState(
   return file ? "default" : "empty";
 }
 
-function withVersionParam(
+/** 给媒体 URL 追加版本参数（重合成/重生后同名文件已被覆盖，浏览器启发式缓存会短时给旧内容）。 */
+export function withVersionParam(
   url: string | null | undefined,
   version: string | null | undefined,
 ): string | null {

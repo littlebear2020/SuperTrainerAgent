@@ -19,7 +19,7 @@ import type { WorkFile, WorkSummary } from "@/core/works/types";
 import type { WorkCapability } from "@/core/workspace/video-assets-route";
 import { cn } from "@/lib/utils";
 
-import { formatFileSize, MEDIA_ICONS } from "./work-media";
+import { formatFileSize, MEDIA_ICONS, withVersionParam } from "./work-media";
 import { WorkTypeCover, type WorkCoverState } from "./work-type-cover";
 
 const DETAILS_SURFACE =
@@ -75,6 +75,10 @@ function CurrentFileMedia({
 }) {
   const { t } = useI18n();
   const [legacyImageFallback, setLegacyImageFallback] = useState(false);
+  // 2026-11-30 PR3：媒体 key/URL 随当前交付时间更新——重合成后同名成片已是新产物，
+  // 固定 key + 固定 src 会让浏览器继续用启发式缓存的旧文件
+  const mediaUrl = withVersionParam(file.previewUrl, file.modifiedAt);
+  const mediaKey = `${file.id}:${file.modifiedAt ?? ""}`;
   if (!file.exists) {
     return (
       <div role="status" className={DETAILS_SURFACE}>
@@ -106,15 +110,11 @@ function CurrentFileMedia({
       </div>
     );
   }
-  if (
-    legacyImageFallback &&
-    file.mediaKindGuessed === true &&
-    file.previewUrl
-  ) {
+  if (legacyImageFallback && file.mediaKindGuessed === true && mediaUrl) {
     return (
       <div className="flex max-h-[60vh] justify-center overflow-hidden rounded-xl bg-black">
         <img
-          src={file.previewUrl}
+          src={mediaUrl}
           alt={t.workspace.works.byDownloadResponse}
           onError={onError}
           className="max-h-[60vh] max-w-full object-contain"
@@ -122,11 +122,11 @@ function CurrentFileMedia({
       </div>
     );
   }
-  if (file.mediaKind === "video" && file.previewUrl) {
+  if (file.mediaKind === "video" && mediaUrl) {
     return (
       <video
-        key={file.id}
-        src={file.previewUrl}
+        key={mediaKey}
+        src={mediaUrl}
         controls
         preload="metadata"
         onError={
@@ -138,7 +138,7 @@ function CurrentFileMedia({
       />
     );
   }
-  if (file.mediaKind === "audio" && file.previewUrl) {
+  if (file.mediaKind === "audio" && mediaUrl) {
     return (
       <div className="flex flex-col gap-4">
         <div className="mx-auto w-full max-w-md">
@@ -150,8 +150,8 @@ function CurrentFileMedia({
           />
         </div>
         <audio
-          key={file.id}
-          src={file.previewUrl}
+          key={mediaKey}
+          src={mediaUrl}
           controls
           preload="metadata"
           onError={onError}
@@ -160,12 +160,12 @@ function CurrentFileMedia({
       </div>
     );
   }
-  if (file.mediaKind === "image" && file.previewUrl) {
+  if (file.mediaKind === "image" && mediaUrl) {
     return (
       <div className="flex max-h-[60vh] justify-center overflow-hidden rounded-xl bg-black">
         <img
-          key={file.id}
-          src={file.previewUrl}
+          key={mediaKey}
+          src={mediaUrl}
           alt={file.name ?? ""}
           onError={onError}
           className="max-h-[60vh] max-w-full object-contain"

@@ -225,20 +225,24 @@ export async function updateStory(
  * `started_at` = 服务端写 running 时的 `regen_state_at`，前端据此判代（只接受不早于它的终态）；
  * `already_running` 也带该帧当前的 `started_at`（他标签页在跑 / 刷新页面场景）。
  */
+/** 单镜重生模式：all（画面+配音）/ visual_only（只重画面）/ audio_only（只重配音）。 */
+export type RegenMode = "all" | "audio_only" | "visual_only";
+
 export type RegenAccepted =
   | {
       status: "started";
-      mode: "all" | "audio_only" | "visual_only";
+      mode: RegenMode;
       started_at: string;
     }
-  | { status: "already_running"; started_at: string };
+  // already_running 的 started_at 读自 storyboard，后端不可读时可为 null（前端按「任一终态释放」兜底）
+  | { status: "already_running"; started_at: string | null };
 
 /** Regenerate visual for a single frame in a completed task.
  * mode（2026-07-27 音视频分离）：all（默认，画面+音频）/ audio_only（只重配音）/ visual_only（只重画面）。 */
 export async function regenerateFrame(
   taskId: string,
   frameIndex: number,
-  mode: "all" | "audio_only" | "visual_only" = "all",
+  mode: RegenMode = "all",
 ): Promise<RegenAccepted> {
   const res = await fetch(
     `${BASE}/tasks/${encodeURIComponent(taskId)}/frames/${frameIndex}/regenerate`,

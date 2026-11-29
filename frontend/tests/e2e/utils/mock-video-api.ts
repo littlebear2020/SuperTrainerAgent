@@ -77,6 +77,7 @@ export interface MockRegenOutcome {
   state: "done" | "error";
   regen_error?: string | null;
   regen_failed_stage?: "visual" | "tts" | "srt" | null;
+  /** done 缺省 true（画面已提交、写新路径）；传 false = 只重生了配音（画面路径/URL 不变）。 */
   visual_committed?: boolean | null;
   /** 落终态前先让 GET storyboard 返回一次「迟到的上一轮 done」（regen_state_at 早于 started_at）。 */
   staleDoneFirst?: boolean;
@@ -591,21 +592,23 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
           regenQueue.delete(key);
           const outcome = entry.outcome;
           if (outcome.state === "done") {
+            // visual_committed=false = 只重生了配音（audio_only）：画面路径 / URL 原样
+            const committed = outcome.visual_committed ?? true;
             Object.assign(f, {
               regen_state: "done",
               regen_state_at: now(),
               regen_error: null,
               regen_failed_stage: null,
-              visual_committed: true,
+              visual_committed: committed,
               visual_url:
-                outcome.newLocalPath === null
-                  ? `https://cdn.example/new-${idx}.png`
-                  : f.visual_url,
+                !committed || outcome.newLocalPath !== null
+                  ? f.visual_url
+                  : `https://cdn.example/new-${idx}.png`,
               local_visual_path:
-                outcome.newLocalPath === null
-                  ? f.local_visual_path
-                  : (outcome.newLocalPath ??
-                    `visuals/img_000${idx}_${Date.now()}.png`),
+                committed && outcome.newLocalPath !== null
+                  ? (outcome.newLocalPath ??
+                    `visuals/img_000${idx}_${Date.now()}.png`)
+                  : f.local_visual_path,
             });
             const task = tasks.get(taskId);
             if (task && !task.dirty_frames?.includes(idx)) {
@@ -619,7 +622,11 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
               regen_error:
                 outcome.regen_error ??
                 `第 ${idx + 1} 镜画面重生失败：provider down`,
-              regen_failed_stage: outcome.regen_failed_stage ?? "visual",
+              // 显式 null = stale 折算（无阶段，与后端 fold_stale_running_states 一致）；缺省才是画面阶段
+              regen_failed_stage:
+                "regen_failed_stage" in outcome
+                  ? outcome.regen_failed_stage
+                  : "visual",
               visual_committed: committed,
               // 部分成功（画面已提交、后续阶段失败）：新画面已落盘到版本化路径
               local_visual_path: committed
@@ -749,6 +756,31 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         const current = storyboard.frames.find(
           (frame) => frame.index === frameIndex,
         );
+        // 与后端入口规则同口径（R-11）：帧有未解决错误阶段时，不覆盖该阶段的操作不得启动——
+        // 同步 409、不改状态、不登记在途（文案同 _regen_entry_block_message）
+        const REGEN_STAGE_COVERS: Record<string, string[]> = {
+          all: ["visual", "tts", "srt"],
+          visual_only: ["visual"],
+          audio_only: ["tts", "srt"],
+        };
+        const unresolved =
+          current &&
+          (current.regen_state === "error" ||
+            current.regen_state === "running") &&
+          current.regen_failed_stage
+            ? current.regen_failed_stage
+            : null;
+        if (
+          unresolved &&
+          !REGEN_STAGE_COVERS[body?.mode ?? "all"]?.includes(unresolved)
+        ) {
+          return json(route, 409, {
+            detail:
+              unresolved === "visual"
+                ? `第 ${frameIndex + 1} 镜画面重生失败未解决，请先重试画面或放弃重生、沿用旧画面`
+                : `第 ${frameIndex + 1} 镜配音/字幕重生失败未解决，请先重配配音`,
+          });
+        }
         if (current?.regen_state === "running" && current.regen_state_at) {
           return json(route, 202, {
             status: "already_running",

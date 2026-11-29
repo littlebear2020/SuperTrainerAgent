@@ -34,6 +34,25 @@ describe("storyboardRefetchInterval", () => {
     ).toBe(false);
   });
 
+  it("task 已失败但有在途重生（hasPendingPreview）→ 仍 3s 轮询（PR3：failed 也显示分镜条，重生终态靠轮询到达）", () => {
+    expect(
+      storyboardRefetchInterval(
+        q({ audio_ready: true }, null),
+        false,
+        true,
+        true,
+      ),
+    ).toBe(3000);
+    expect(
+      storyboardRefetchInterval(
+        q({ audio_ready: true }, null),
+        false,
+        true,
+        false,
+      ),
+    ).toBe(false);
+  });
+
   it("audio_ready 后停止", () => {
     expect(
       storyboardRefetchInterval(q({ audio_ready: true }, null), true, false),

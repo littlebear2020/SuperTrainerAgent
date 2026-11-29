@@ -55,21 +55,11 @@ export function isRegenResolved(
   return terminal >= started;
 }
 
-/** 分镜里是否有帧仍在重生 running（他标签页 / 刷新页面场景：本地 pending 为空也要轮询）。
- *  `exclude` = 本地已等待超时的帧下标——服务端仍 running 也不该再驱动轮询（300s 上限自停）。 */
+/** 分镜里是否有帧仍在重生 running（他标签页 / 刷新页面场景：本地 pending 为空也要轮询）。 */
 export function hasRunningRegen(
-  storyboard:
-    | { frames?: Array<{ index?: number; regen_state?: string | null }> }
-    | undefined,
-  exclude?: ReadonlySet<number>,
+  storyboard: { frames?: Array<{ regen_state?: string | null }> } | undefined,
 ): boolean {
-  return Boolean(
-    storyboard?.frames?.some(
-      (f) =>
-        f.regen_state === "running" &&
-        !(exclude && f.index !== undefined && exclude.has(f.index)),
-    ),
-  );
+  return Boolean(storyboard?.frames?.some((f) => f.regen_state === "running"));
 }
 
 /** 可放弃重生、沿用旧画面：仅画面阶段失败且新视觉从未提交（visual_committed === false）。 */

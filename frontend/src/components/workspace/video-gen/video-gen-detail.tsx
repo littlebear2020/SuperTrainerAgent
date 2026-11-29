@@ -36,6 +36,7 @@ import { RecomposeConfirmDialog } from "@/components/workspace/video-gen/video-g
 import { formatDateTime } from "@/core/utils/datetime";
 import { formatCost } from "@/core/utils/format";
 import { getStoryboard, getVideoDownloadUrl } from "@/core/video-gen/api";
+import type { RegenAccepted, RegenMode } from "@/core/video-gen/api";
 import { resolveBgmLabel } from "@/core/video-gen/bgm-filter";
 import {
   useBGMList,
@@ -240,15 +241,18 @@ export function VideoGenDetailPage() {
     release: releaseRegen,
   } = usePreviewTracker();
   // 2026-11-29 PR3：本轮身份 = 服务端 started_at（202 响应 / 帧 regen_state_at），不再用本地点击时间判代
-  const regenStartedAtRef = useRef(new Map<number, string>());
+  const regenStartedAtRef = useRef(new Map<number, string | undefined>());
   const regenSeenAtRef = useRef(new Map<number, number>());
-  // 本地 300s 超时放弃跟踪的帧：服务端仍 running 也不再驱动轮询 / 不被「首见 running」重新跟踪，
-  // 直到用户对本帧再次发起重生（新一轮）
+  // 本轮模式（202 started 带 mode；already_running / 首见 running 未知）：决定 done 的提示文案与是否刷画面
+  const regenModeRef = useRef(new Map<number, RegenMode | undefined>());
+  // 本地 300s 已超时提示过的帧：不再重复提示、不被「首见 running」重新计时，但轮询仍跟到服务端终态
+  //（done/error 到达照常结案）；用户对本帧再次发起重生时清除（新一轮重新计时）
   const regenTimedOutRef = useRef(new Set<number>());
   const trackRegen = useCallback(
     (i: number) => {
       regenSeenAtRef.current.set(i, Date.now());
       regenTimedOutRef.current.delete(i);
+      regenModeRef.current.delete(i);
       qc.setQueryData<StoryboardData>([STORYBOARD_KEY, params.taskId], (old) =>
         clearFrameRegenState(old, i),
       );
@@ -256,10 +260,18 @@ export function VideoGenDetailPage() {
     },
     [qc, params.taskId, trackRegenRaw],
   );
-  const trackRegenAccepted = useCallback((i: number, startedAt: string) => {
-    regenStartedAtRef.current.set(i, startedAt);
-    regenTimedOutRef.current.delete(i);
-  }, []);
+  const trackRegenAccepted = useCallback(
+    (i: number, accepted: RegenAccepted) => {
+      // already_running 的 started_at 可能为 null（后端不可读）→ 不判代，任一终态释放
+      regenStartedAtRef.current.set(i, accepted.started_at ?? undefined);
+      regenTimedOutRef.current.delete(i);
+      regenModeRef.current.set(
+        i,
+        accepted.status === "started" ? accepted.mode : undefined,
+      );
+    },
+    [],
+  );
   // FP1-10: draft 任务音频在后台生成——audioGenerating=false 时也要轮询到就绪，
   // 否则详情页 AudioPreviewBar 永远显示「旁白音频未准备」。
   // storyboardRefetchInterval 在 audio_ready/audio_error 后自停，不会空转。
@@ -267,15 +279,19 @@ export function VideoGenDetailPage() {
     STORYBOARD_KEY,
     params.taskId,
   ]);
+  // 批量重生配音在途（音频设置区发起）：逐帧 running 由它自己的 watcher 负责反馈，
+  // 详情页不再把这些帧当「首见 running」逐帧跟踪（否则每帧弹一次成功、帧条反复刷新）
+  const batchAudioRunning = Boolean(
+    (task?.payload as Record<string, unknown> | null | undefined)
+      ?.audio_regen_running,
+  );
   const { data: storyboard } = useStoryboardWithAudioPolling(
     showTimeline ? params.taskId : undefined,
     audioGenerating || task?.status === "draft",
-    false,
+    task?.status === "failed",
     // 轮询条件：本地有 pending regen，或分镜里任一帧仍在 running（他标签页已 running / 运行中刷新页面）；
-    // 本地已超时放弃的帧不算（300s 上限自停）
-    () =>
-      regenPending.size > 0 ||
-      hasRunningRegen(storyboardCache, regenTimedOutRef.current),
+    // 本地 300s 超时只停提示，不停轮询——服务端 10min 折算保证它一定会离开 running
+    () => regenPending.size > 0 || hasRunningRegen(storyboardCache),
   );
   // 2026-10-20 Task 4：帧数走服务端摘要（盘面 storyboard），镜头数来自渲染 manifest。
   const storyboardCounts = resolveStoryboardCounts(task, storyboard);
@@ -372,21 +388,22 @@ export function VideoGenDetailPage() {
   }, [storyboard?.audio_ready, audioGenerating]);
 
   // PR3：首见某帧 running（本页没有 POST 响应）→ 以其 regen_state_at 记为本页跟踪的 started_at，
-  // 之后只接受不早于它的终态；本地 300s 上限自停，不让所有任务永久轮询。
+  // 之后只接受不早于它的终态；本地 300s 超时只停提示不停轮询（服务端 10min 折算保证终态会来）。
+  // 批量重生配音在途的帧不在此跟踪（音频设置区 watcher 负责反馈）。
   useEffect(() => {
+    if (batchAudioRunning) return;
     const frames = storyboard?.frames ?? [];
     for (const f of frames) {
       if (f.regen_state !== "running" || regenPending.has(f.index)) continue;
-      // 本地已超时放弃的帧不重新跟踪（否则每 300s 循环一次「超时→重跟→轮询」）
+      // 本地已超时提示过的帧不重新计时（否则每 300s 循环一次提示）
       if (regenTimedOutRef.current.has(f.index)) continue;
-      regenStartedAtRef.current.set(
-        f.index,
-        f.regen_state_at ?? new Date().toISOString(),
-      );
+      // 缺 regen_state_at（旧后端）不用客户端时钟补——交给 isRegenResolved 的「任一终态释放」兜底
+      regenStartedAtRef.current.set(f.index, f.regen_state_at ?? undefined);
+      regenModeRef.current.set(f.index, undefined);
       regenSeenAtRef.current.set(f.index, Date.now());
       trackRegenRaw(f.index);
     }
-  }, [storyboard, regenPending, trackRegenRaw]);
+  }, [storyboard, regenPending, trackRegenRaw, batchAudioRunning]);
 
   // 2026-11-29 PR3：本地 300s 上限需要「时间推进」才判定——服务端一直 running 时轮询结果
   // 深度相同、storyboard 引用不变，只靠数据变化触发 effect 永远到不了超时；在途期间每 5s 推进一次本地时钟。
@@ -398,43 +415,61 @@ export function VideoGenDetailPage() {
   }, [regenPending]);
 
   // H4: 重生释放——storyboard 轮询到本轮 regen_state 终态（done/error，regen_state_at ≥ started_at）即结案；
-  // 迟到的上一轮 done/error 忽略；done 时破缩略图缓存 + 刷 task（dirty_frames 驱动「重新合成」按钮）；超时兜底。
+  // 迟到的上一轮 done/error 忽略；done 时刷 task（dirty_frames 驱动「重新合成」按钮）、画面提交时破缩略图缓存；
+  // 本地 300s 超时只提示一次并停止计时，终态仍按同一规则结案。
   useEffect(() => {
-    if (regenPending.size === 0) return;
+    if (regenPending.size === 0 && regenTimedOutRef.current.size === 0) return;
     const frames = storyboard?.frames ?? [];
-    for (const idx of Array.from(regenPending)) {
+    const tracked = new Set<number>([
+      ...Array.from(regenPending),
+      ...Array.from(regenTimedOutRef.current),
+    ]);
+    for (const idx of tracked) {
       const f = frames.find((fr) => fr.index === idx);
       if (isRegenResolved(f, regenStartedAtRef.current.get(idx))) {
+        const mode = regenModeRef.current.get(idx);
         regenStartedAtRef.current.delete(idx);
         regenSeenAtRef.current.delete(idx);
+        regenModeRef.current.delete(idx);
+        regenTimedOutRef.current.delete(idx);
         releaseRegen(idx);
+        // 画面是否本轮提交：audio_only 一定没有；其余看数据（PR1 与 done 同次写 visual_committed）
+        const visualUpdated =
+          mode !== "audio_only" && f?.visual_committed === true;
         if (f?.regen_state === "error") {
           toast.error(
             `帧 ${idx + 1} 重新生成失败：${f.regen_error ?? "未知错误"}`,
           );
           // 部分成功（画面已提交、后续阶段失败）：新画面已落盘，帧条/面板同样要破缓存显示新镜
-          if (f.visual_committed === true) setThumbVersion(Date.now());
+          if (visualUpdated) setThumbVersion(Date.now());
           // P2-2: 重生失败 -> 高亮保留（口径与后端 D1 拦截一致：error 仍拦）
         } else {
-          // 202 已改为「已受理」提示，成功只在本次 done 到达时提示
-          toast.success(`帧 ${idx + 1} 画面已更新`);
-          setThumbVersion(Date.now());
-          // P2-2: 重生成功 -> 精确移除该帧的冲突高亮（不清全部，避免误伤其他待修帧）
-          setConflictFrames((prev) => prev.filter((x) => x !== idx));
+          // 202 已改为「已受理」提示，成功只在本次 done 到达时提示；文案按本轮实际更新了什么
+          if (mode === "audio_only") {
+            toast.success(`帧 ${idx + 1} 配音已更新`);
+          } else if (visualUpdated) {
+            toast.success(`帧 ${idx + 1} 画面已更新`);
+            setThumbVersion(Date.now());
+            // P2-2: 重生成功 -> 精确移除该帧的冲突高亮（不清全部，避免误伤其他待修帧）
+            setConflictFrames((prev) => prev.filter((x) => x !== idx));
+          } else {
+            // 模式未知（already_running / 刷新后首见）且画面未提交：不冒「画面已更新」
+            toast.success(`帧 ${idx + 1} 重新生成完成`);
+          }
           void qc.invalidateQueries({
             queryKey: [VIDEO_KEY, params.taskId],
           });
         }
         continue;
       }
+      // 已超时提示过的帧不再计时（终态到达照常结案）
+      if (!regenPending.has(idx)) continue;
       const seenAt = regenSeenAtRef.current.get(idx) ?? regenClock;
       if (isRegenTimedOut(seenAt, regenClock)) {
-        regenStartedAtRef.current.delete(idx);
         regenSeenAtRef.current.delete(idx);
         regenTimedOutRef.current.add(idx);
         releaseRegen(idx);
-        // 本地等待超时：明确提示可重试，不得永久停在 running（后端 stale 折算为 10 分钟）；
-        // 该帧不再驱动轮询，直到用户对它再次发起重生
+        // 本地等待超时：明确提示可重试；轮询继续跟到服务端终态（后端 stale 折算为 10 分钟）
         toast.warning(`帧 ${idx + 1} 等待超时，可重试`);
       }
     }

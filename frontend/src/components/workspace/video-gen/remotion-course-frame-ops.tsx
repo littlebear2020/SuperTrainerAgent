@@ -14,6 +14,7 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import type { RegenAccepted } from "@/core/video-gen/api";
 import {
   useRegenerateFrame,
   useUpdateFrameLayout,
@@ -37,7 +38,7 @@ export interface RemotionCourseFrameOpsProps {
   regenPending?: boolean;
   onRegenStart?: (frameIndex: number) => void;
   onRegenSyncError?: (frameIndex: number) => void;
-  onRegenAccepted?: (frameIndex: number, startedAt: string) => void;
+  onRegenAccepted?: (frameIndex: number, accepted: RegenAccepted) => void;
   onVisualChanged?: () => void;
 }
 

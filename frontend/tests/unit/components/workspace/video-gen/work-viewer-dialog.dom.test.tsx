@@ -30,6 +30,16 @@ function iconClass(scope: Element | null): string | undefined {
   return scope?.querySelector("svg")?.getAttribute("class") ?? undefined;
 }
 
+/** 与 work-media.withVersionParam 同算法（测试侧独立实现，避免把实现细节当断言依据）。 */
+function versioned(
+  url: string | null | undefined,
+  version: string | null | undefined,
+): string | null {
+  if (!url) return null;
+  if (!version) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}v=${encodeURIComponent(version)}`;
+}
+
 function makeFile(
   name: string,
   mediaKind: WorkMediaKind,
@@ -149,7 +159,10 @@ describe("WorkViewerDialog", () => {
     expect(videoElement?.controls).toBe(true);
     expect(videoElement?.autoplay).toBe(false);
     expect(videoElement?.getAttribute("preload")).toBe("metadata");
-    expect(videoElement?.src).toBe(video.previewUrl);
+    // PR3：预览 URL 带 delivery.file_updated_at 版本参数（重合成后不再拿浏览器缓存的旧成片）
+    expect(videoElement?.src).toBe(
+      versioned(video.previewUrl, video.modifiedAt),
+    );
     expect(button("lesson.mp4").getAttribute("aria-pressed")).toBe("true");
     expect(button("voice.mp3").getAttribute("aria-pressed")).toBe("false");
 
@@ -159,8 +172,30 @@ describe("WorkViewerDialog", () => {
     expect(document.querySelector("video")).toBeNull();
     expect(audioElement?.controls).toBe(true);
     expect(audioElement?.autoplay).toBe(false);
-    expect(audioElement?.src).toBe(audio.previewUrl);
+    expect(audioElement?.src).toBe(
+      versioned(audio.previewUrl, audio.modifiedAt),
+    );
     expect(button("voice.mp3").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("versions the media by delivery time and remounts when it changes (PR3：查看器媒体 key/URL 随交付时间更新)", async () => {
+    const video = makeFile("lesson.mp4", "video", {
+      modifiedAt: "2026-01-02T00:00:00Z",
+    });
+    await render(makeWork([video]));
+    const first = document.querySelector("video");
+    expect(first?.src).toBe(
+      "https://media.test/lesson.mp4?v=2026-01-02T00%3A00%3A00Z",
+    );
+
+    // 重合成后交付时间变化 → 同名文件已是新产物：元素必须重挂（key 随交付时间），src 版本变化
+    const newer = { ...video, modifiedAt: "2026-01-03T00:00:00Z" };
+    await render(makeWork([newer]));
+    const second = document.querySelector("video");
+    expect(second).not.toBe(first);
+    expect(second?.src).toBe(
+      "https://media.test/lesson.mp4?v=2026-01-03T00%3A00%3A00Z",
+    );
   });
 
   it("contains images and offers honest downloads for documents and other files", async () => {
@@ -231,7 +266,7 @@ describe("WorkViewerDialog", () => {
       document.querySelector("video")?.dispatchEvent(new Event("error"));
     });
     const image = document.querySelector("img");
-    expect(image?.src).toBe(legacy.previewUrl);
+    expect(image?.src).toBe(versioned(legacy.previewUrl, legacy.modifiedAt));
     expect(document.body.textContent).not.toContain("媒体暂时无法播放");
 
     await act(async () => {
@@ -252,7 +287,9 @@ describe("WorkViewerDialog", () => {
       document.querySelector("video")?.dispatchEvent(new Event("error"));
     });
 
-    expect(document.querySelector("img")?.src).toBe(legacy.previewUrl);
+    expect(document.querySelector("img")?.src).toBe(
+      versioned(legacy.previewUrl, legacy.modifiedAt),
+    );
     expect(document.body.textContent).not.toContain("媒体暂时无法播放");
   });
 
@@ -260,9 +297,13 @@ describe("WorkViewerDialog", () => {
     const first = makeFile("first.mp4", "video");
     const second = makeFile("second.mp4", "video");
     await render(makeWork([first, second]));
-    expect(document.querySelector("video")?.src).toBe(first.previewUrl);
+    expect(document.querySelector("video")?.src).toBe(
+      versioned(first.previewUrl, first.modifiedAt),
+    );
     await act(async () => button("second.mp4").click());
-    expect(document.querySelector("video")?.src).toBe(second.previewUrl);
+    expect(document.querySelector("video")?.src).toBe(
+      versioned(second.previewUrl, second.modifiedAt),
+    );
 
     await render(makeWork([first, second]), false);
     expect(document.querySelector("video, audio")).toBeNull();
@@ -270,11 +311,15 @@ describe("WorkViewerDialog", () => {
     const replacement = makeFile("replacement.mp4", "video");
     const alternate = makeFile("alternate.mp4", "video");
     await render(makeWork([replacement, alternate]));
-    expect(document.querySelector("video")?.src).toBe(replacement.previewUrl);
+    expect(document.querySelector("video")?.src).toBe(
+      versioned(replacement.previewUrl, replacement.modifiedAt),
+    );
     expect(button("replacement.mp4").getAttribute("aria-pressed")).toBe("true");
 
     await render(makeWork([first, second]));
-    expect(document.querySelector("video")?.src).toBe(first.previewUrl);
+    expect(document.querySelector("video")?.src).toBe(
+      versioned(first.previewUrl, first.modifiedAt),
+    );
     expect(button("first.mp4").getAttribute("aria-pressed")).toBe("true");
   });
 

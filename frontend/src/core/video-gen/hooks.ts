@@ -298,7 +298,9 @@ export function storyboardRefetchInterval(
   taskFailed: boolean,
   hasPendingPreview = false,
 ): number | false {
-  if (taskFailed) return false; // B2
+  // B2：失败任务不轮询 storyboard（404 永不落盘）；2026-11-30 PR3：failed 也显示分镜条，
+  // 有在途重生时仍要跟到终态
+  if (taskFailed) return hasPendingPreview ? 3000 : false;
   const d = query.state.data;
   if (d?.audio_ready) return hasPendingPreview ? 3000 : false;
   if (pollAudioReady) return 3000; // F2③：先于 error 早退（见上）
@@ -470,6 +472,9 @@ export function useRegenerateFrame(
       toast.error(
         `重新生成失败：${err instanceof Error ? err.message : "未知错误"}`,
       );
+      // onMutate 已乐观清掉该帧的 regen 状态；服务端没改状态（如非覆盖操作 409）→ 回读恢复
+      // 错误块 / 放弃入口 / 重合成阻断原因，否则要等窗口聚焦才回来
+      void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
     },
   });
 }

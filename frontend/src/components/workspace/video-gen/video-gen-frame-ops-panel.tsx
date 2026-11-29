@@ -6,6 +6,7 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { getFrameVisualUrl } from "@/core/video-gen/api";
+import type { RegenAccepted } from "@/core/video-gen/api";
 import {
   useDismissFrameRegen,
   useRegenerateFrame,
@@ -40,7 +41,8 @@ export interface FrameOpsPanelProps {
   /** H4: 同步校验错误回调（立即释放 pending）。 */
   onRegenSyncError?: (frameIndex: number) => void;
   /** PR3：202 受理回调（本轮服务端 started_at，父组件据此判代）。 */
-  onRegenAccepted?: (frameIndex: number, startedAt: string) => void;
+  /** 202 受理回传（started/already_running + started_at + mode）：父组件据此判代、定文案。 */
+  onRegenAccepted?: (frameIndex: number, accepted: RegenAccepted) => void;
   /**
    * T13（2026-09-10 独立管线计划，决策 14）：任务类型——remotion_course 换专属形态
    * （版式切换 + 静帧预览 + 素材区，替换「重生画面」三件套）。缺省走 AI 管线形态
@@ -104,7 +106,7 @@ export function FrameOpsPanel({
   const regenMut = useRegenerateFrame(taskId, {
     onMutate: (i) => onRegenStart?.(i),
     onSyncError: (i) => onRegenSyncError?.(i),
-    onAccepted: (i, accepted) => onRegenAccepted?.(i, accepted.started_at),
+    onAccepted: (i, accepted) => onRegenAccepted?.(i, accepted),
   });
   const dismissMut = useDismissFrameRegen(taskId);
   // PR3：放弃重生二次确认（文案明确“沿用重生前的画面”）
@@ -274,6 +276,7 @@ export function FrameOpsPanel({
               size="sm"
               variant="outline"
               className="h-7 w-full min-w-0 text-xs"
+              data-testid="frame-regen-audio"
               disabled={!canRegen || !!regenPending || narrationDirty}
               onClick={() =>
                 regenMut.mutate(
