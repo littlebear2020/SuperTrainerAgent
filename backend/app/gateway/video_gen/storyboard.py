@@ -178,6 +178,7 @@ class Storyboard:
     scene_groups: list[SceneGroup] = field(default_factory=list)
     total_duration: float = 0.0
     subtitle_locked: bool = False  # 用户手改字幕后置锁：recompose 用用户 SRT；旁白变更清锁重新生成
+    subtitle_policy_version: int = 0  # 字幕策略版本（2026-11-29）：0 = 旧两行/宽度比例对齐；1 = 单行语义 + 字符级词对齐。recompose 对 0 做一次零付费升级
     # T5（2026-08-18 两反馈批）：全片锚定卡——plan_course 分块前一次锚定调用产出
     # {anchor_card, style_string}，注入每块 system + IR style 槽统一覆写消费。
     # 2026-08-19 起**持久化**（to_dict/from_dict）：「落盘无消费方」前提已被打破——
@@ -208,6 +209,7 @@ class Storyboard:
             "scene_groups": [asdict(g) for g in self.scene_groups],
             "total_duration": self.total_duration,
             "subtitle_locked": self.subtitle_locked,
+            "subtitle_policy_version": self.subtitle_policy_version,
             # T5b：版式卡持久化（渲染/预览重读 storyboard.json 消费）。
             "graphic_layout_card": self.graphic_layout_card,
             # 2026-08-19：锚定卡持久化（重生端点/兜底链风格守卫重读消费——见字段注释）。
@@ -243,6 +245,7 @@ class Storyboard:
             scene_groups=scene_groups,
             total_duration=data.get("total_duration", 0.0),
             subtitle_locked=data.get("subtitle_locked", False),
+            subtitle_policy_version=int(data.get("subtitle_policy_version", 0) or 0),
             # T5b：旧 storyboard 无该键 → None（渲染回落确定性默认版式卡）。
             graphic_layout_card=data.get("graphic_layout_card"),
             # 2026-08-19：旧 storyboard 无该键 → None（风格守卫/重生端点跳过锚注入）。

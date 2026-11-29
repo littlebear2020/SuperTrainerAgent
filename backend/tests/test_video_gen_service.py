@@ -66,13 +66,11 @@ def test_write_storyboard_srt(tmp_path):
 
 
 def test_write_storyboard_srt_uses_word_level_when_available(tmp_path):
-    """Word-level SRT from TTS drives the cues (2026-07-31 T2; 2026-08-13 engine R4 修订).
+    """Word-level SRT from TTS drives the cues (2026-07-31 T2; 2026-08-13 engine R4 修订；2026-11-29 单行计划).
 
-    旧契约是「词级 cue 逐条透传」（断言 4 条）；T2 起相邻词合并以消除逐词闪烁。
-    2026-08-13 字幕引擎（subtitle_engine.segment）把合并上限放宽为两行总宽
-    （portrait 13/行 → ≤26 全角当量），17 字旁白整帧合并为 1 条 cue 并两行折行。
-    故断言改为：词级时间戳驱动 cue 边界（末词 end 收尾，非宽度均分）、内容零
-    丢失（R2）、帧偏移按 duration 推进、超单行宽 cue 折两行。
+    旧契约是「词级 cue 逐条透传」→ 两行总宽合并为每帧 1 条 → 2026-11-29 单行硬约束：17 字 > 竖屏 13 宽
+    拆成两条，切点优先落在 Provider 词边界（不在 "继续说下去哦" 词内硬切），cue 边界 = 所属词的真实时间
+    （末词 end 收尾，非宽度均分）、内容零丢失、帧偏移按 duration 推进。
     """
     from app.gateway.video_gen.service import _write_storyboard_srt
 
@@ -93,17 +91,21 @@ def test_write_storyboard_srt_uses_word_level_when_available(tmp_path):
     _write_storyboard_srt(sb, out)
     content = Path(out).read_text()
     entries = [e.strip() for e in content.strip().split("\n\n") if e.strip()]
-    # 每帧合并为 1 条 cue（两行总宽 26 ≥ 17 字），不再逐词一条
-    assert len(entries) == 2, f"每帧应合并为 1 条 cue，实得 {len(entries)} 条"
+    # 单行：每帧 17 字 > 13 宽 → 2 条，切在 Provider 词边界（"第一句台词" | "继续说下去哦"）
+    assert len(entries) == 4, f"每帧应切 2 条单行 cue，实得 {len(entries)} 条：{entries}"
+    assert entries[0].startswith("1\n00:00:00,000 --> 00:00:01,520\n你好世界啊呀第一句台词"), entries[0]
+    assert entries[1].startswith("2\n00:00:01,600 --> 00:00:02,500\n继续说下去哦"), entries[1]
     # 词级时间戳驱动 cue 边界：帧0 起 0.000、止 2.500（末词 end），非宽度均分
-    assert entries[0].startswith("1\n00:00:00,000 --> 00:00:02,500")
-    # 帧偏移按 duration 推进：帧1 起 2.500、止 2.500+3.000=5.500
-    assert entries[1].startswith("2\n00:00:02,500 --> 00:00:05,500")
-    # 内容零丢失 + 超单行宽折两行（portrait 单行 13 < 17）
-    for entry, narration in zip(entries, ["你好世界啊呀第一句台词继续说下去哦", "接下来说啊呀第二句话呢最后收尾了吧"]):
-        text = "\n".join(entry.split("\n")[2:])
-        assert text.replace("\n", "") == narration, f"内容丢失或改动：{text!r}"
-        assert "\n" in text, f"17 字超 portrait 单行宽 13，应折两行：{text!r}"
+    assert entries[1].split("\n")[1].endswith("00:00:02,500")
+    # 帧偏移按 duration 推进：帧1 起 2.500、止 2.500+3.000=5.500（末词 end）
+    assert entries[2].startswith("3\n00:00:02,500 --> 00:00:04,420\n接下来说啊呀第二句话呢"), entries[2]
+    assert entries[3].startswith("4\n00:00:04,500 --> 00:00:05,500\n最后收尾了吧"), entries[3]
+    # 内容零丢失 + 每条单行（portrait 单行 13 < 17 → 拆两条，不折行）
+    for entry in entries:
+        lines = entry.split("\n")
+        assert len(lines) == 3, f"每条只能一行：{entry!r}"
+    assert "".join(e.split("\n")[2] for e in entries[:2]) == "你好世界啊呀第一句台词继续说下去哦"
+    assert "".join(e.split("\n")[2] for e in entries[2:]) == "接下来说啊呀第二句话呢最后收尾了吧"
     assert "你好世界" in content
     assert "接下来" in content
 

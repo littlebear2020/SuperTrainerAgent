@@ -60,7 +60,7 @@ def _task_dir(tmp_path, task_id="vg_edit") -> Path:
     return d
 
 
-def _write_storyboard(task_dir: Path, config_extra: dict | None = None, frames: list | None = None, subtitle_locked: bool | None = None) -> dict:
+def _write_storyboard(task_dir: Path, config_extra: dict | None = None, frames: list | None = None, subtitle_locked: bool | None = None, policy_version: int | None = None) -> dict:
     cfg = {"video_type": "ai_image", "width": 1080, "height": 1920, "voice_id": "doubao:zh_male_m191_uranus_bigtts", "tts_speed": 1.2, "bgm_volume": 0.15}
     cfg.update(config_extra or {})
     sb = {
@@ -75,6 +75,8 @@ def _write_storyboard(task_dir: Path, config_extra: dict | None = None, frames: 
     }
     if subtitle_locked is not None:
         sb["subtitle_locked"] = subtitle_locked
+    if policy_version is not None:
+        sb["subtitle_policy_version"] = policy_version
     (task_dir / "storyboard.json").write_text(json.dumps(sb, ensure_ascii=False), encoding="utf-8")
     return sb
 
@@ -132,10 +134,11 @@ async def test_t1a_locked_no_drift_recompose_refreshes_ass_only(tmp_path, monkey
 
 @pytest.mark.asyncio
 async def test_t1b_unlocked_no_drift_recompose_keeps_srt_bytes(tmp_path, monkeypatch):
-    """未锁定未编辑 + 无漂移 recompose → SRT 逐字节不变（断句不退化为规则链）、.ass 随样式刷新。"""
+    """未锁定未编辑 + 无漂移 recompose → 当前策略版本（1）的 SRT 逐字节不变（断句不退化为规则链）、.ass 随样式刷新。
+    （版本 0 的旧任务由 2026-11-29 单行计划改为一次性零付费升级，见 test_subtitle_single_line.py。）"""
     svc = _make_service(tmp_path)
     task_dir = _task_dir(tmp_path)
-    _write_storyboard(task_dir, config_extra={"subtitle_style": "default"}, subtitle_locked=False)
+    _write_storyboard(task_dir, config_extra={"subtitle_style": "default"}, subtitle_locked=False, policy_version=1)
     # 模拟 LLM 断句产物（与规则链按均分切分不同的边界）
     llm_srt = "1\n00:00:00,000 --> 00:00:01,100\n第一句旁白\n\n2\n00:00:01,100 --> 00:00:05,000\n内容第二句旁白\n"
     (task_dir / "subtitle.srt").write_text(llm_srt, encoding="utf-8")

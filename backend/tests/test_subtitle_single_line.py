@@ -6,8 +6,13 @@
 """
 
 import hashlib
+import json
 import logging
+import os
 import re
+import shutil
+from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -316,3 +321,262 @@ def test_alignment_fallback_logs_frame_index_without_narration(caplog):
     msgs = " ".join(r.getMessage() for r in caplog.records)
     assert "帧 3" in msgs or "frame 3" in msgs
     assert secret not in msgs
+
+
+# ── Task 7：旧任务零付费升级 + ASS 可靠性 ─────────────────────────────────────
+
+
+def test_subtitle_policy_version_round_trips_and_defaults_to_zero():
+    sb = Storyboard(title="t", config=StoryboardConfig(video_type="ai_image", width=1080, height=1920), frames=[StoryboardFrame(index=0, narration="一")])
+    assert sb.subtitle_policy_version == 0 and sb.to_dict()["subtitle_policy_version"] == 0
+    assert Storyboard.from_dict({**sb.to_dict(), "subtitle_policy_version": 1}).subtitle_policy_version == 1
+    assert Storyboard.from_dict({k: v for k, v in sb.to_dict().items() if k != "subtitle_policy_version"}).subtitle_policy_version == 0
+
+
+def _legacy_task(tmp_path, *, frames: list[dict], locked: bool = False, srt: str | None = None, cache: dict | None = None) -> Path:
+    from test_video_gen_edit_effectiveness import _task_dir, _write_storyboard
+
+    task_dir = _task_dir(tmp_path)
+    _write_storyboard(task_dir, config_extra={"subtitle_style": "default"}, frames=frames, subtitle_locked=locked)
+    if srt is not None:
+        (task_dir / "subtitle.srt").write_text(srt, encoding="utf-8")
+    if cache is not None:
+        (task_dir / "subtitle_llm_cache.json").write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+    return task_dir
+
+
+@pytest.mark.asyncio
+async def test_recompose_upgrades_old_unlocked_task_from_legacy_llm_cache_without_paying(tmp_path, monkeypatch):
+    """版本 0 未锁定任务：重合成时一次性升级；旧 LLM 缓存经新规则校验后复用（含句末标点样例），零 LLM 调用。"""
+    from test_video_gen_edit_effectiveness import _make_service, _run_recompose
+
+    from app.gateway.video_gen.subtitle_engine import legacy_llm_cache_key
+
+    narration = "甲乙丙丁戊己庚辛壬癸甲乙丙丁"  # 14 字无标点：规则链会按 13 宽硬切
+    legacy_split = ["甲乙丙丁戊", "己庚辛壬癸甲乙丙丁"]  # 旧 LLM 的语义边界（规则链给不出）
+    task_dir = _legacy_task(tmp_path, frames=[{"index": 0, "narration": narration, "duration": 4.0, "speech_duration": 4.0}], cache={legacy_llm_cache_key(narration, 13.0): legacy_split})
+
+    def _no_llm(*a, **k):
+        raise AssertionError("升级不得调用 LLM")
+
+    monkeypatch.setattr("app.gateway.video_gen.orchestration._invoke_llm_bounded", _no_llm)
+    monkeypatch.setattr("app.gateway.video_gen.service._precompute_llm_chunks", _no_llm)
+    svc = _make_service(tmp_path)
+    await _run_recompose(svc, task_dir, monkeypatch, drift=False)
+
+    disk = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
+    assert disk["subtitle_policy_version"] == 1
+    texts = [b.split("\n")[2] for b in (task_dir / "subtitle.srt").read_text(encoding="utf-8").strip().split("\n\n")]
+    assert texts == legacy_split, "旧 LLM 缓存合格 → 原样复用其语义断句"
+    assert all("\\N" not in t and "\n" not in t for t in texts)
+    assert (task_dir / "subtitle.ass").exists()
+
+
+@pytest.mark.asyncio
+async def test_recompose_upgrade_falls_back_to_rules_when_legacy_cache_invalid(tmp_path, monkeypatch):
+    from test_video_gen_edit_effectiveness import _make_service, _run_recompose
+
+    from app.gateway.video_gen.subtitle_engine import legacy_llm_cache_key
+
+    narration = "甲乙丙丁戊己庚辛壬癸甲乙丙丁"
+    task_dir = _legacy_task(tmp_path, frames=[{"index": 0, "narration": narration, "duration": 4.0, "speech_duration": 4.0}], cache={legacy_llm_cache_key(narration, 13.0): ["完全不相干的文本", "己庚辛壬癸"]})
+
+    def _no_llm(*a, **k):
+        raise AssertionError("升级不得调用 LLM")
+
+    monkeypatch.setattr("app.gateway.video_gen.orchestration._invoke_llm_bounded", _no_llm)
+    monkeypatch.setattr("app.gateway.video_gen.service._precompute_llm_chunks", _no_llm)
+    await _run_recompose(_make_service(tmp_path), task_dir, monkeypatch, drift=False)
+
+    assert json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))["subtitle_policy_version"] == 1
+    texts = [b.split("\n")[2] for b in (task_dir / "subtitle.srt").read_text(encoding="utf-8").strip().split("\n\n")]
+    assert "".join(texts) == narration and texts != ["完全不相干的文本", "己庚辛壬癸"]
+
+
+@pytest.mark.asyncio
+async def test_recompose_upgrade_blocked_without_audio_duration(tmp_path, monkeypatch):
+    from test_video_gen_edit_effectiveness import _make_service, _run_recompose
+
+    task_dir = _legacy_task(tmp_path, frames=[{"index": 0, "narration": "没有时长的旁白", "duration": 0.0}])
+    with pytest.raises(ValueError, match="缺少音频时长"):
+        await _run_recompose(_make_service(tmp_path), task_dir, monkeypatch, drift=False)
+    assert json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8")).get("subtitle_policy_version", 0) == 0
+
+
+@pytest.mark.asyncio
+async def test_recompose_upgrade_locked_task_folds_and_splits_overwide_with_visible_notice(tmp_path, monkeypatch):
+    """已锁定旧字幕：换行折叠（D2 空格）、正文/时间保留；折后超宽在原换行处拆两条 + 时间按宽度比例；sidecar + 详情告警可见。"""
+    from test_video_gen_edit_effectiveness import _make_service, _run_recompose
+
+    from app.gateway.routers.video_gen import _DEGRADATION_LABELS, _attach_degradation_warning
+    from app.gateway.video_gen.degradations import KIND_SUBTITLE_LOCKED_SPLIT
+
+    locked_srt = (
+        "1\n00:00:00,000 --> 00:00:02,000\n" + "六" * 7 + "\n" + "六" * 6 + "\n\n"  # 折后 13 ≤ 13：一条单行
+        "2\n00:00:02,000 --> 00:00:04,000\n" + "一" * 8 + "\n" + "二" * 8 + "\n\n"  # 折后 16 > 13：拆两条，8:8 → 3.0s
+        "3\n00:00:04,000 --> 00:00:05,500\n单行保持不动\n\n"
+        "4\n00:00:05,500 --> 00:00:07,000\nHello\nworld\n"  # Latin 行：D2 补空格
+    )
+    task_dir = _legacy_task(tmp_path, locked=True, frames=[{"index": 0, "narration": "x", "duration": 7.0, "speech_duration": 7.0}], srt=locked_srt)
+    await _run_recompose(_make_service(tmp_path), task_dir, monkeypatch, drift=False)
+
+    assert json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))["subtitle_policy_version"] == 1
+    blocks = [b.split("\n") for b in (task_dir / "subtitle.srt").read_text(encoding="utf-8").strip().split("\n\n")]
+    assert all(len(b) == 3 for b in blocks), "升级后每条只能一行"
+    texts = [b[2] for b in blocks]
+    times = [(b[1].split(" --> ")[0], b[1].split(" --> ")[1]) for b in blocks]
+    assert texts[0] == "六" * 13 and times[0] == ("00:00:00,000", "00:00:02,000"), "折后不超宽：正文/时间不变"
+    assert texts[1] == "一" * 8 and texts[2] == "二" * 8, "折后超宽：在原换行处拆两条"
+    assert times[1] == ("00:00:02,000", "00:00:03,000") and times[2] == ("00:00:03,000", "00:00:04,000"), "时间按显示宽度比例分配"
+    assert texts[3] == "单行保持不动" and times[3] == ("00:00:04,000", "00:00:05,500")
+    assert texts[4] == "Hello world" and times[4] == ("00:00:05,500", "00:00:07,000"), "D2：Latin 行折叠补空格"
+    ass = (task_dir / "subtitle.ass").read_text(encoding="utf-8")
+    assert ass.count("Dialogue:") == 5 and "\\N" not in ass
+
+    items = json.loads((task_dir / "degradations.json").read_text(encoding="utf-8"))["items"]
+    assert any(i["kind"] == KIND_SUBTITLE_LOCKED_SPLIT and "1 条" in i["detail"] for i in items)
+    assert KIND_SUBTITLE_LOCKED_SPLIT in _DEGRADATION_LABELS, "新 kind 不配文案 = 用户看不到通知"
+    result: dict = {}
+    _attach_degradation_warning(result, task_dir, "ready")
+    assert "锁定字幕" in result.get("degradation_warning", ""), result
+
+
+@pytest.mark.asyncio
+async def test_ass_derivation_failure_blocks_recompose_dispatch(tmp_path, monkeypatch):
+    """版本 1 任务重合成：ASS 派生失败 → 可操作错误、不构建 worker payload（不得带旧 .ass 假成功）。"""
+    from test_video_gen_edit_effectiveness import _make_service, _run_recompose, _task_dir, _write_storyboard
+
+    task_dir = _task_dir(tmp_path)
+    _write_storyboard(task_dir, config_extra={"subtitle_style": "default"}, policy_version=1)
+    (task_dir / "subtitle.srt").write_text("1\n00:00:00,000 --> 00:00:02,000\n旁白\n", encoding="utf-8")
+    (task_dir / "subtitle.ass").write_text("STALE ASS", encoding="utf-8")
+
+    def _boom(*a, **k):
+        raise RuntimeError("libass exploded")
+
+    monkeypatch.setattr("app.gateway.video_gen.subtitle_engine.srt_to_ass", _boom)
+    built = []
+    monkeypatch.setattr("app.gateway.video_gen.service.build_worker_payload", lambda *a, **k: built.append(1))
+    with pytest.raises(ValueError, match="字幕生成失败，未重新合成"):
+        await _run_recompose(_make_service(tmp_path), task_dir, monkeypatch, drift=False)
+    assert built == [] and (task_dir / "subtitle.ass").read_text(encoding="utf-8") == "STALE ASS"
+
+
+def test_write_ass_and_srt_are_atomic(tmp_path, monkeypatch):
+    """写入走同目录临时文件 + 原子替换：无 .tmp 残留；替换失败时旧文件原样。"""
+    import os
+
+    from app.gateway.video_gen.subtitle_engine import write_ass
+
+    out = tmp_path / "subtitle.ass"
+    out.write_text("OLD", encoding="utf-8")
+    write_ass([Cue("新", 0.0, 1.0)], out_path=str(out), video_w=1080, video_h=1920)
+    assert "Dialogue:" in out.read_text(encoding="utf-8") and not list(tmp_path.glob("*.tmp"))
+
+    def _fail(*a, **k):
+        raise OSError("disk full")
+
+    out.write_text("OLD2", encoding="utf-8")
+    monkeypatch.setattr(os, "replace", _fail)
+    with pytest.raises(OSError):
+        write_ass([Cue("新", 0.0, 1.0)], out_path=str(out), video_w=1080, video_h=1920)
+    assert out.read_text(encoding="utf-8") == "OLD2", "替换失败不得留下半写的 .ass"
+
+
+@pytest.mark.asyncio
+async def test_config_save_same_value_retries_ass_derivation_when_ass_missing(tmp_path, monkeypatch):
+    """上次派生失败（留下 ass_warning、无 .ass）后同值重试 → 真正重试派生，.ass 出现、无 ass_warning。"""
+    from types import SimpleNamespace
+
+    from test_video_gen_edit_effectiveness import _fake_request, _make_service, _task_dir, _write_storyboard
+
+    from app.gateway.routers import video_gen as vg
+
+    svc = _make_service(tmp_path)
+    svc.get_task = AsyncMock(return_value=SimpleNamespace(status="ready", task_type="ai_image", payload="{}"))
+    task_dir = _task_dir(tmp_path)
+    _write_storyboard(task_dir, config_extra={"subtitle_style": "bold"})
+    (task_dir / "subtitle.srt").write_text("1\n00:00:00,000 --> 00:00:02,000\n旁白\n", encoding="utf-8")
+    assert not (task_dir / "subtitle.ass").exists()
+
+    resp = await vg.update_storyboard_config(_fake_request(svc), "vg_edit", vg.UpdateStoryboardConfigRequest(subtitle_style="bold"))
+
+    assert "ass_warning" not in resp, resp
+    assert (task_dir / "subtitle.ass").exists()
+
+
+# ── Task 8：行为验收（真实 _write_storyboard_srt + 本地 FFmpeg 烧录）─────────────
+
+
+_MATRIX = [
+    "首先介绍视频生成的整体架构和核心流程以及各个模块的职责划分。然后演示如何创建第一个任务并等待草稿完成。",
+    "第一句到这里就结束了，第二句带逗号；第三句很短。",
+    "因为我们希望结果稳定所以需要先验证再上线，但是如果时间不够就只能延后。",
+    "这里有一段括号内容（包括逗号，和分号；以及句号。）括号结束后继续写下去。",
+    "版本 3.14 的 API gateway 支持 retry 与 fallback 机制并且文档也很完善。",
+    "一" * 12 + "二" + "三",
+    "Supercalifragilisticexpialidocious 是一个很长的英文单词然后继续写中文内容。",
+    "嗯。好。文。",
+]
+
+
+@pytest.mark.parametrize("size", [(1920, 1080), (1080, 1920), (1080, 1080)])
+@pytest.mark.parametrize("narration", _MATRIX)
+def test_write_storyboard_srt_behaviour_matrix(tmp_path, size, narration):
+    from app.gateway.video_gen.service import _write_storyboard_srt
+
+    w, h = size
+    max_width = _MAX_WIDTH["portrait" if h > w else "landscape"]
+    sb = Storyboard(
+        title="t",
+        config=StoryboardConfig(video_type="ai_image", width=w, height=h),
+        frames=[StoryboardFrame(index=0, narration=narration, duration=8.0, speech_duration=8.0), StoryboardFrame(index=1, narration="第二帧。", duration=2.0, speech_duration=2.0)],
+    )
+    out = tmp_path / "subtitle.srt"
+    _write_storyboard_srt(sb, str(out))
+    blocks = [b.split("\n") for b in out.read_text(encoding="utf-8").strip().split("\n\n") if b.strip()]
+    texts = [b[2] for b in blocks]
+    assert all(len(b) == 3 and "\\N" not in b[2] for b in blocks), "每条一行"
+    assert all(_text_display_width(t) <= max_width for t in texts), texts
+    assert _strip("".join(texts)) == _strip(narration + "第二帧。"), "不丢字"
+    for a, b in zip(blocks, blocks[1:], strict=False):
+        assert _ts(b[1].split(" --> ")[0]) >= _ts(a[1].split(" --> ")[1]), "时间不重叠"
+    frame0_end = max(_ts(b[1].split(" --> ")[1]) for b in blocks if "第二帧" not in b[2])
+    assert frame0_end <= 8.0 + 0.002, "不越过帧边界"
+    ass = (tmp_path / "subtitle.ass").read_text(encoding="utf-8")
+    assert all("\\N" not in ln for ln in ass.splitlines() if ln.startswith("Dialogue:"))
+
+
+def _ts(srt_ts: str) -> float:
+    hh, mm, rest = srt_ts.split(":")
+    ss, ms = rest.split(",")
+    return int(hh) * 3600 + int(mm) * 60 + int(ss) + int(ms) / 1000
+
+
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="ffmpeg/ffprobe not installed")
+def test_local_ffmpeg_burns_single_line_ass_and_output_is_decodable(tmp_path):
+    """本地 FFmpeg 真实烧录：成片可解码、时长正确；抽帧存证供人工检查单行/无裁切/无重影。"""
+    import subprocess
+
+    from app.gateway.video_gen.service import _write_storyboard_srt
+
+    narration = "首先介绍视频生成的整体架构和核心流程。然后演示如何创建第一个任务并等待草稿完成，最后收尾。"
+    evidence = Path(os.environ.get("SUBTITLE_EVIDENCE_DIR", str(tmp_path / "evidence")))
+    evidence.mkdir(parents=True, exist_ok=True)
+    for w, h in ((1920, 1080), (1080, 1920)):
+        sb = Storyboard(title="t", config=StoryboardConfig(video_type="ai_image", width=w, height=h), frames=[StoryboardFrame(index=0, narration=narration, duration=10.0, speech_duration=10.0)])
+        _write_storyboard_srt(sb, str(tmp_path / f"sub_{w}.srt"))
+        src = tmp_path / f"src_{w}.mp4"
+        subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", f"color=c=0x202830:s={w}x{h}:r=15", "-t", "10", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(src)], capture_output=True, check=True, timeout=120)
+        burned = tmp_path / f"burned_{w}.mp4"
+        proc = subprocess.run(["ffmpeg", "-y", "-i", str(src), "-vf", f"ass={tmp_path / f'sub_{w}.ass'}", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(burned)], capture_output=True, timeout=300)
+        assert proc.returncode == 0, proc.stderr.decode(errors="replace")[-400:]
+        probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(burned)], capture_output=True, check=True, timeout=60)
+        assert abs(float(probe.stdout.decode().strip()) - 10.0) < 0.3
+        # 抽帧：每条 cue 中点各一张
+        for i, b in enumerate((tmp_path / f"sub_{w}.srt").read_text(encoding="utf-8").strip().split("\n\n")):
+            a, z = b.split("\n")[1].split(" --> ")
+            mid = (_ts(a) + _ts(z)) / 2
+            png = evidence / f"{w}x{h}_cue{i}.png"
+            subprocess.run(["ffmpeg", "-y", "-ss", f"{mid:.2f}", "-i", str(burned), "-frames:v", "1", str(png)], capture_output=True, check=True, timeout=120)
+            assert png.exists() and png.stat().st_size > 0
