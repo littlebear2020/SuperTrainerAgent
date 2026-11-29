@@ -17,7 +17,12 @@ export function clearFrameRegenState(
     ...old,
     frames: old.frames.map((f) =>
       f.index === index &&
-      (f.regen_state || f.regen_error || f.regen_failed_stage)
+      // 条件覆盖全部会被清掉的键：只残留时间戳 / 提交标志（旧后端、中间态）的帧也要清
+      (f.regen_state ||
+        f.regen_error ||
+        f.regen_failed_stage ||
+        f.regen_state_at ||
+        f.visual_committed !== undefined)
         ? {
             ...f,
             regen_state: undefined,
@@ -49,10 +54,19 @@ export function isRegenResolved(
     return false;
   }
   if (!startedAt || !frame.regen_state_at) return true;
-  const terminal = Date.parse(frame.regen_state_at);
-  const started = Date.parse(startedAt);
+  const terminal = parseServerIso(frame.regen_state_at);
+  const started = parseServerIso(startedAt);
   if (Number.isNaN(terminal) || Number.isNaN(started)) return true;
   return terminal >= started;
+}
+
+/**
+ * 解析服务端 ISO 时间戳：后端 `datetime.now(UTC).isoformat()` 带 **6 位微秒**，超出 ES 规范
+ * 定义的 3 位毫秒——先归一到毫秒再 `Date.parse`，不依赖引擎的宽容解析（解析失败会静默退化成
+ * 「任一终态即释放」，正是 PR3 要修的迟到终态误判）。无法解析返回 NaN。
+ */
+export function parseServerIso(value: string): number {
+  return Date.parse(value.replace(/(\.\d{3})\d+/, "$1"));
 }
 
 /** 分镜里是否有帧仍在重生 running（他标签页 / 刷新页面场景：本地 pending 为空也要轮询）。 */

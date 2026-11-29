@@ -220,14 +220,14 @@ export async function updateStory(
   return res.json();
 }
 
+/** 单镜重生模式：all（画面+配音）/ visual_only（只重画面）/ audio_only（只重配音）。 */
+export type RegenMode = "all" | "audio_only" | "visual_only";
+
 /**
  * 单镜重生 202 响应（2026-11-29 PR3：与路由实际返回对齐，不再虚构同步返回 storyboard）。
  * `started_at` = 服务端写 running 时的 `regen_state_at`，前端据此判代（只接受不早于它的终态）；
  * `already_running` 也带该帧当前的 `started_at`（他标签页在跑 / 刷新页面场景）。
  */
-/** 单镜重生模式：all（画面+配音）/ visual_only（只重画面）/ audio_only（只重配音）。 */
-export type RegenMode = "all" | "audio_only" | "visual_only";
-
 export type RegenAccepted =
   | {
       status: "started";
