@@ -580,3 +580,16 @@ def test_local_ffmpeg_burns_single_line_ass_and_output_is_decodable(tmp_path):
             png = evidence / f"{w}x{h}_cue{i}.png"
             subprocess.run(["ffmpeg", "-y", "-ss", f"{mid:.2f}", "-i", str(burned), "-frames:v", "1", str(png)], capture_output=True, check=True, timeout=120)
             assert png.exists() and png.stat().st_size > 0
+
+
+def test_normalize_word_cues_covers_digits_percent_punct_tokens_and_gapped_words():
+    """数字/百分号、游离标点 token、有间隙的词：按原文吸附/保留，不误并、不丢词。"""
+    from app.gateway.video_gen.subtitle_engine import normalize_word_cues
+
+    ref = "增长50%，然后继续"
+    out = normalize_word_cues([("增长", 0.0, 0.4), ("50", 0.4, 0.6), ("%", 0.6, 0.65), ("，", 0.65, 0.7), ("然后", 0.7, 1.2), ("继续", 1.2, 1.6)], ref)
+    # 标点吸附：后置标点贴前一个非空词（连续标点 "%" "，" 都贴到 "50"，不产出 "%，" 游离串）
+    assert out == [("增长", 0.0, 0.4), ("50%，", 0.4, 0.7), ("然后", 0.7, 1.2), ("继续", 1.2, 1.6)], out
+    # 有间隙（>20ms）的中文二字词不合并；连续 CJK 二字词也不合并
+    gapped = [("第一", 0.0, 0.5), ("第二", 0.6, 1.1), ("第三", 1.1, 1.6)]
+    assert normalize_word_cues(gapped, "第一第二第三") == gapped
