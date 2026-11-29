@@ -23,6 +23,7 @@ import { useRef, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import type { RegenAccepted } from "@/core/video-gen/api";
 import {
   useRegenerateFrame,
   useUpdateStoryboardFrame,
@@ -55,7 +56,7 @@ export interface RemotionCourseAssetAreaProps {
   /** 「取消 AI 生成」入口（分镜页 true；详情页不提供）。 */
   enableAiCancel?: boolean;
   /** PR3：202 受理回调（本轮服务端 started_at）。成功文案与预览刷新由详情页在本轮 done 时统一处理。 */
-  onRegenAccepted?: (frameIndex: number, startedAt: string) => void;
+  onRegenAccepted?: (frameIndex: number, accepted: RegenAccepted) => void;
   /** 上传成功回调（详情页 onVisualChanged）。 */
   onUploaded?: () => void;
   /** 预览与操作排之间插入的内容（分镜页的 PromptField）。 */
@@ -80,7 +81,7 @@ export function RemotionCourseAssetArea({
   // 重生统一走 useRegenerateFrame——直调 API 无失效逻辑，重生完成不自动刷新
   // （ready/failed 态 storyboard 不轮询）；hook 自带 invalidateQueries + 同步错误 toast。
   const regenMut = useRegenerateFrame(taskId, {
-    onAccepted: (i, accepted) => onRegenAccepted?.(i, accepted.started_at),
+    onAccepted: (i, accepted) => onRegenAccepted?.(i, accepted),
   });
   const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -95,12 +96,19 @@ export function RemotionCourseAssetArea({
   );
   // m10：两侧共用同一判定（isAiMaterialFrame）。
   const isAiMaterial = isAiMaterialFrame(frame, isVideoSlot);
+  // 2026-11-30 PR3：本地素材 URL 以 regen_state_at 作版本参数——done 到达时时间戳变化，
+  // 预览图自动重取（固定 URL 会让 <img> 继续显示缓存的旧图）；分镜页没有 thumbVersion 可依赖
   const materialUrl = frame.local_visual_path
-    ? `/api/video/tasks/${taskId}/frames/${frame.index}/visual`
+    ? `/api/video/tasks/${taskId}/frames/${frame.index}/visual${
+        frame.regen_state_at
+          ? `?v=${encodeURIComponent(frame.regen_state_at)}`
+          : ""
+      }`
     : (frame.visual_url ?? null);
 
   // PR3（2026-11-29）：202 只是受理，不再当成功——成功文案与预览刷新改由本轮 done 驱动
-  // （详情页 regen 释放 effect：toast「画面已更新」+ bump thumbVersion）；202 的「已受理」提示由 hook 统一发。
+  // （详情页 regen 释放 effect：toast「画面已更新」+ bump thumbVersion；分镜页以 regen_state_at 版本化预览）；
+  // 202 的「已受理」提示由 hook 统一发。
   const doRegenerate = () => {
     regenMut.mutate({ frameIndex: frame.index, mode: "visual_only" });
   };

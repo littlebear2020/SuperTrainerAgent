@@ -222,6 +222,30 @@ describe("T9 保存后三选弹层（F1）", () => {
     expect(toast.success).toHaveBeenCalled();
   });
 
+  it("样式保存返回 ass_warning → 不再叠加纯成功 toast（PR3：SRT 已保存与 ASS 待重试分开描述）", async () => {
+    render(
+      <AudioSettingsSection
+        taskId="vg_1"
+        storyboard={makeStoryboard()}
+        taskStatus="ready"
+      />,
+    );
+    await expand();
+    setSelect('[data-testid="subtitle-style-select"]', "outline");
+    clickSave();
+    const call = h.configMut.mutate.mock.calls.at(-1);
+    expect(call).toBeTruthy();
+    act(() => {
+      call![1]?.onSuccess?.({
+        ok: true,
+        ass_warning:
+          "字幕样式已保存，但字幕样式缓存刷新失败（RuntimeError），重新保存一次即可重试",
+      });
+    });
+    // 警示由 useUpdateStoryboardConfig 发（这里被 mock）；组件层不得再补一条「已保存，点重新合成烧入」
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
   it("draft 态 voice 变化 → 不弹层（B5 链路文案）", async () => {
     render(
       <AudioSettingsSection

@@ -508,33 +508,57 @@ test("双击重生：只受理一次，成功提示只出现一次", async ({ pa
   expect(accepted).toBeLessThanOrEqual(2);
 });
 
-test("本地等待超时：300s 内无终态 → 明确提示可重试、轮询自停；手动重试可恢复", async ({
-  page,
-}) => {
+/** 假时钟下 toast 会自动消失：按 sonner `<li data-sonner-toast>` 条目计数（条目可能先插入后填文案，
+ *  故每次 DOM 变动都扫描未计过的条目，用 WeakSet 去重），并记录 storyboard GET 数。 */
+async function installClock(page: Page) {
   await page.clock.install();
-  // 超时 toast 会自动消失，按 DOM 插入计数（sonner 的 <li> 条目）而不是查当前可见数
   await page.addInitScript(() => {
-    const w = window as unknown as { timeoutToasts: number };
-    w.timeoutToasts = 0;
+    const KEYS = ["等待超时，可重试", "画面已更新", "配音已更新"];
+    const w = window as unknown as { toastInserts: Record<string, number> };
+    w.toastInserts = {};
+    const counted = new WeakSet<Element>();
     document.addEventListener("DOMContentLoaded", () => {
-      new MutationObserver((muts) => {
-        for (const m of muts) {
-          for (const n of m.addedNodes) {
-            if (
-              n instanceof HTMLElement &&
-              n.tagName === "LI" &&
-              (n.textContent ?? "").includes("等待超时，可重试")
-            )
-              w.timeoutToasts += 1;
-          }
+      new MutationObserver(() => {
+        for (const li of document.querySelectorAll("li[data-sonner-toast]")) {
+          if (counted.has(li)) continue;
+          const text = li.textContent ?? "";
+          const key = KEYS.find((k) => text.includes(k));
+          if (!key) continue;
+          counted.add(li);
+          w.toastInserts[key] = (w.toastInserts[key] ?? 0) + 1;
         }
-      }).observe(document.documentElement, { childList: true, subtree: true });
+      }).observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
     });
   });
-  const timeoutToasts = () =>
+  const inserts = (key: string) =>
     page.evaluate(
-      () => (window as unknown as { timeoutToasts: number }).timeoutToasts,
+      (k) =>
+        (window as unknown as { toastInserts: Record<string, number> })
+          .toastInserts[k] ?? 0,
+      key,
     );
+  return { inserts };
+}
+
+/** 逐 500ms 推进假时钟直到条件成立（轮询/超时判定都挂在假时钟定时器上）。 */
+async function advanceUntil(
+  page: Page,
+  done: () => Promise<boolean>,
+  budgetMs = 12_000,
+) {
+  for (let waited = 0; waited < budgetMs; waited += 500) {
+    await page.clock.runFor(500);
+    if (await done()) return true;
+  }
+  return false;
+}
+
+async function startTimedOutRegen(page: Page) {
+  const clock = await installClock(page);
   const mock = mockVideoAPI(page);
   let storyboardGets = 0;
   page.on("request", (r) => {
@@ -557,28 +581,211 @@ test("本地等待超时：300s 内无终态 → 明确提示可重试、轮询�
     page.getByText(`帧 ${FRAME_LABEL} 等待超时，可重试`),
   ).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText(UPDATED)).toHaveCount(0);
-  expect(await timeoutToasts()).toBe(1);
-  // 超时后轮询必须自停（不因服务端仍 running 被重新跟踪）：逐刻推进 60s（仍在轮询会有 ~20 次请求），
-  // 请求数不增、超时提示不再重复
-  const getsAtTimeout = storyboardGets;
-  await page.clock.runFor(60_000);
-  await page.waitForTimeout(500);
-  expect(storyboardGets - getsAtTimeout).toBeLessThanOrEqual(1);
-  expect(await timeoutToasts()).toBe(1);
-  // 手动重试：服务端仍在跑 → already_running（按其 started_at 判代）→ 本轮 done 结案
+  expect(await clock.inserts("等待超时，可重试")).toBe(1);
+  return { mock, clock, storyboardGets: () => storyboardGets };
+}
+
+test("本地等待超时：提示可重试、不重复提示；轮询继续到服务端终态（done → 画面刷新）", async ({
+  page,
+}) => {
+  const { mock, clock, storyboardGets } = await startTimedOutRegen(page);
+  const thumbBefore = await thumb(page).getAttribute("src");
+  // 超时后不再重复提示（不被「首见 running」重新计时），但轮询仍跟着服务端真相
+  const getsAtTimeout = storyboardGets();
+  await advanceUntil(page, async () => storyboardGets() >= getsAtTimeout + 3);
+  expect(await clock.inserts("等待超时，可重试")).toBe(1);
+  // 服务端稍后完成（ai_video 合法重生可到 ~13.5min）：页面必须学到 done 并刷新画面
+  mock.queueRegenOutcome(TASK_ID, FRAME, { state: "done", afterPolls: 2 });
+  const arrived = await advanceUntil(
+    page,
+    async () => (await page.getByText(UPDATED).count()) > 0,
+  );
+  expect(arrived).toBe(true);
+  expect(await clock.inserts("画面已更新")).toBe(1);
+  expect(await clock.inserts("等待超时，可重试")).toBe(1);
+  await expect
+    .poll(async () => (await thumb(page).getAttribute("src")) !== thumbBefore, {
+      timeout: 10_000,
+    })
+    .toBe(true);
+});
+
+test("本地等待超时后服务端折算 error（进程重启式）：错误可见、重合成禁用原因为失败", async ({
+  page,
+}) => {
+  const { mock, clock } = await startTimedOutRegen(page);
+  mock.queueRegenOutcome(TASK_ID, FRAME, {
+    state: "error",
+    regen_error: "重新生成中断，请重试",
+    regen_failed_stage: null,
+    visual_committed: false,
+    afterPolls: 1,
+  });
+  const arrived = await advanceUntil(
+    page,
+    async () => (await page.getByTestId("frame-regen-error").count()) > 0,
+  );
+  expect(arrived).toBe(true);
+  await expect(page.getByTestId("frame-regen-error")).toContainText(
+    "重新生成中断，请重试",
+  );
+  await expect(
+    page.getByText(`帧 ${FRAME_LABEL} 重新生成失败：重新生成中断，请重试`),
+  ).toHaveCount(1);
+  expect(await clock.inserts("画面已更新")).toBe(0);
+  await expect(recomposeButton(page)).toBeDisabled();
+  await expect(recomposeButton(page)).toHaveAttribute(
+    "title",
+    new RegExp(`第 ${FRAME_LABEL} 镜重新生成失败未解决：请重试`),
+  );
+});
+
+test("本地等待超时后手动重试：服务端仍在跑 → already_running（按其 started_at 判代）→ done 结案", async ({
+  page,
+}) => {
+  const { mock, clock } = await startTimedOutRegen(page);
   mock.queueRegenOutcome(TASK_ID, FRAME, { state: "done", afterPolls: 1 });
   await page.getByTestId("frame-regen-visual").click();
   await expect(
     page.getByText(`第 ${FRAME_LABEL} 帧正在重新生成，等待完成`),
   ).toBeVisible({ timeout: 5_000 });
-  // 逐 500ms 推进假时钟直到本轮 done 到达：toast 自动消失也走假时钟，一次推进 10s 会让
-  // 「画面已更新」在同一次推进内弹出又被收回
-  for (let waited = 0; waited < 12_000; waited += 500) {
-    await page.clock.runFor(500);
-    if (await page.getByText(UPDATED).count()) break;
-  }
-  await expect(page.getByText(UPDATED)).toBeVisible();
-  expect(await timeoutToasts()).toBe(1);
+  const arrived = await advanceUntil(
+    page,
+    async () => (await page.getByText(UPDATED).count()) > 0,
+  );
+  expect(arrived).toBe(true);
+  expect(await clock.inserts("画面已更新")).toBe(1);
+  expect(await clock.inserts("等待超时，可重试")).toBe(1);
+});
+
+test("只重生配音（audio_only）：done 提示「配音已更新」，不冒「画面已更新」、帧条不刷新", async ({
+  page,
+}) => {
+  const mock = mockVideoAPI(page);
+  seedReadyTask(mock);
+  mock.upsertStoryboard(
+    TASK_ID,
+    storyboardFor("ai_image", [frame(0), frame(1)]),
+  );
+  await openDetail(page);
+  await clickFrame(page);
+  const thumbBefore = await thumb(page).getAttribute("src");
+  mock.queueRegenOutcome(TASK_ID, FRAME, {
+    state: "done",
+    visual_committed: false,
+    afterPolls: 1,
+  });
+  await page.getByTestId("frame-regen-audio").click();
+  await expect(page.getByText("已受理，正在重新生成配音")).toBeVisible({
+    timeout: 5_000,
+  });
+  await expect(page.getByText(`帧 ${FRAME_LABEL} 配音已更新`)).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(page.getByText(UPDATED)).toHaveCount(0);
+  expect(await thumb(page).getAttribute("src")).toBe(thumbBefore);
+  await expect(page.getByText("1 处修改待合成")).toBeVisible({
+    timeout: 10_000,
+  });
+});
+
+test("批量重生配音进行中（他处发起、audio_regen_running）：逐帧 running→done 不在详情页刷一串「画面已更新」", async ({
+  page,
+}) => {
+  const mock = mockVideoAPI(page);
+  // 批量配音由音频设置区自己的 watcher 负责反馈；task payload 带批量在途标记
+  let storyboardGets = 0;
+  page.on("request", (r) => {
+    if (r.method() === "GET" && r.url().endsWith("/storyboard"))
+      storyboardGets += 1;
+  });
+  mock.seedTask({
+    id: TASK_ID,
+    status: "ready",
+    task_type: "ai_image",
+    title: "regen e2e",
+    payload: { audio_regen_running: true },
+    thumbnail_url: `/api/video/tasks/${TASK_ID}/thumbnail`,
+  });
+  mock.upsertStoryboard(
+    TASK_ID,
+    storyboardFor("ai_image", [
+      frame(0, {
+        regen_state: "running",
+        regen_state_at: new Date().toISOString(),
+      }),
+      frame(1, {
+        regen_state: "running",
+        regen_state_at: new Date().toISOString(),
+      }),
+    ]),
+  );
+  mock.queueRegenOutcome(TASK_ID, 0, {
+    state: "done",
+    visual_committed: false,
+    afterPolls: 1,
+  });
+  mock.queueRegenOutcome(TASK_ID, 1, {
+    state: "done",
+    visual_committed: false,
+    afterPolls: 2,
+  });
+  await openDetail(page);
+  // 两帧都随轮询落 done（首拉 + 2 次轮询），期间详情页不逐帧弹成功提示
+  await expect
+    .poll(() => storyboardGets, { timeout: 20_000 })
+    .toBeGreaterThanOrEqual(3);
+  await page.waitForTimeout(500);
+  await expect(page.getByText("画面已更新")).toHaveCount(0);
+  await expect(page.getByText("配音已更新")).toHaveCount(0);
+  await expect(page.getByText("重新生成完成")).toHaveCount(0);
+});
+
+test("对画面阶段失败帧点「重生配音」→ 服务端 409：展示服务端文案，错误块与放弃按钮不丢", async ({
+  page,
+}) => {
+  const mock = mockVideoAPI(page);
+  // 画面此前已被替换过（有待合成变更）→ 放弃后重合成按钮应恢复可用
+  seedReadyTask(mock, "ai_image", { dirty_frames: [FRAME] });
+  mock.upsertStoryboard(
+    TASK_ID,
+    storyboardFor("ai_image", [
+      frame(0),
+      frame(1, {
+        regen_state: "error",
+        regen_error: `第 ${FRAME_LABEL} 镜画面重生失败：provider down`,
+        regen_failed_stage: "visual",
+        visual_committed: false,
+        regen_state_at: "2026-11-29T00:00:00Z",
+      }),
+    ]),
+  );
+  await openDetail(page);
+  await clickFrame(page);
+  await expect(page.getByTestId("frame-regen-error")).toBeVisible();
+  await page.getByTestId("frame-regen-audio").click();
+  await expect(
+    page.getByText(
+      `重新生成失败：第 ${FRAME_LABEL} 镜画面重生失败未解决，请先重试画面或放弃重生、沿用旧画面`,
+    ),
+  ).toBeVisible({ timeout: 5_000 });
+  expect(mock.regenerateRequests).toHaveLength(1);
+  // 同步 409 不改服务端状态：错误块、放弃入口、重合成阻断原因都还在（修前被 onMutate 清空）
+  await expect(page.getByTestId("frame-regen-error")).toContainText(
+    "放弃本次重生、沿用旧画面",
+  );
+  await expect(page.getByTestId("frame-regen-dismiss")).toBeVisible({
+    timeout: 5_000,
+  });
+  await expect(recomposeButton(page)).toBeDisabled();
+  await expect(recomposeButton(page)).toHaveAttribute(
+    "title",
+    new RegExp(`第 ${FRAME_LABEL} 镜画面重生失败未解决`),
+  );
+  // 放弃仍可用 → 重合成恢复
+  await page.getByTestId("frame-regen-dismiss").click();
+  await page.getByTestId("frame-regen-dismiss-confirm").click();
+  await expect(recomposeButton(page)).toBeEnabled({ timeout: 10_000 });
 });
 
 test("failed 任务直开页面：分镜条与操作面板仍可用", async ({ page }) => {

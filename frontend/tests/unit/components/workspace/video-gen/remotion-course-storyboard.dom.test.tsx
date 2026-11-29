@@ -21,6 +21,7 @@
 
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -40,6 +41,9 @@ const h = vi.hoisted(() => ({
   routerPush: vi.fn(),
   task: { data: undefined as Record<string, unknown> | undefined },
   storyboard: { data: undefined as Record<string, unknown> | undefined },
+  // PR3：轮询条件 thunk / 查询缓存读取（分镜页 202 受理后要跟到本轮终态）
+  pollArgs: [] as unknown[],
+  cache: {} as Record<string, unknown>,
 }));
 
 vi.mock("next/navigation", () => ({
@@ -51,14 +55,20 @@ vi.mock("sonner", () => ({
 }));
 
 vi.mock("@tanstack/react-query", () => ({
-  useQueryClient: () => ({ invalidateQueries: h.invalidateQueries }),
+  useQueryClient: () => ({
+    invalidateQueries: h.invalidateQueries,
+    getQueryData: (key: unknown[]) => h.cache[JSON.stringify(key)],
+  }),
 }));
 
 vi.mock("@/core/video-gen/hooks", () => ({
   STORYBOARD_KEY: "videoStoryboard",
   VIDEO_KEY: "videoTasks",
   useVideoTask: (...args: unknown[]) => h.useVideoTask(...args),
-  useStoryboardWithAudioPolling: () => ({ data: h.storyboard.data }),
+  useStoryboardWithAudioPolling: (...args: unknown[]) => {
+    h.pollArgs = args;
+    return { data: h.storyboard.data };
+  },
   useUpdateStoryboardFrame: () => ({
     mutate: h.updateFrameMutate,
     isPending: false,
@@ -322,6 +332,87 @@ describe("RemotionCourseStoryboard", () => {
     expect(container.textContent).toContain("文字动效 · 2 帧 · 状态 draft");
     // M4：resolvedTask 落定后轮询关闭——修前 draft 主态每 2s 永久轮询
     expect(h.useVideoTask).toHaveBeenLastCalledWith("t1", { enabled: false });
+  });
+
+  // ── PR3：单镜重生 202 受理后要跟到本轮终态（分镜页） ─────────────────────
+
+  it("轮询条件是读缓存的 thunk：分镜里有帧 running 时为真（修前 202 后 refetch 回 running 就不再轮询）", async () => {
+    setFrames([mkFrame(0)]);
+    await renderStoryboard();
+    const pollWhile = h.pollArgs[3];
+    expect(typeof pollWhile).toBe("function");
+    const thunk = pollWhile as () => boolean;
+    const key = JSON.stringify(["videoStoryboard", "t1"]);
+    h.cache[key] = { frames: [{ index: 0, regen_state: "running" }] };
+    expect(thunk()).toBe(true);
+    h.cache[key] = { frames: [{ index: 0, regen_state: "done" }] };
+    expect(thunk()).toBe(false);
+  });
+
+  it("首见 running：迟到上一轮终态忽略，本轮 done 到达才提示「画面已更新」且只一次", async () => {
+    setStatus("ready");
+    setFrames(
+      [
+        mkFrame(0, {
+          regen_state: "running",
+          regen_state_at: "2026-11-30T00:00:00Z",
+        }),
+      ],
+      { status: "ready" },
+    );
+    await renderStoryboard();
+    setFrames(
+      [
+        mkFrame(0, {
+          regen_state: "done",
+          regen_state_at: "2026-11-29T00:00:00Z",
+        }),
+      ],
+      { status: "ready" },
+    );
+    await renderStoryboard();
+    expect(toast.success).not.toHaveBeenCalled();
+    setFrames(
+      [
+        mkFrame(0, {
+          regen_state: "done",
+          regen_state_at: "2026-11-30T00:01:00Z",
+        }),
+      ],
+      { status: "ready" },
+    );
+    await renderStoryboard();
+    expect(toast.success).toHaveBeenCalledWith("帧 1 画面已更新");
+    await renderStoryboard();
+    expect(toast.success).toHaveBeenCalledTimes(1);
+  });
+
+  it("首见 running：本轮 error 到达时提示失败原因", async () => {
+    setStatus("ready");
+    setFrames(
+      [
+        mkFrame(0, {
+          regen_state: "running",
+          regen_state_at: "2026-11-30T00:00:00Z",
+        }),
+      ],
+      { status: "ready" },
+    );
+    await renderStoryboard();
+    setFrames(
+      [
+        mkFrame(0, {
+          regen_state: "error",
+          regen_error: "第 1 镜画面重生失败：x",
+          regen_state_at: "2026-11-30T00:01:00Z",
+        }),
+      ],
+      { status: "ready" },
+    );
+    await renderStoryboard();
+    expect(toast.error).toHaveBeenCalledWith(
+      "帧 1 重新生成失败：第 1 镜画面重生失败：x",
+    );
   });
 
   it("「插入帧」→ useAddFrame.mutate({})", async () => {

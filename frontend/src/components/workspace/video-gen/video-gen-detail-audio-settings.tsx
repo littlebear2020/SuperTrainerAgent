@@ -214,13 +214,16 @@ export function AudioSettingsSection({
       (taskStatus === "ready" || taskStatus === "failed") &&
       frameCount > 0;
     updateConfigMut.mutate(patch, {
-      onSuccess: () => {
+      onSuccess: (data) => {
         setBaseline((b) => ({
           voice_id: voiceChanged ? voiceId || null : b.voice_id,
           tts_speed: speedChanged ? ttsSpeed : b.tts_speed,
           bgm_volume: bgmChanged ? bgmVolume / 100 : b.bgm_volume,
           subtitle_style: styleChanged ? subtitleStyle : b.subtitle_style,
         }));
+        // 2026-11-30 PR3：样式已保存但 ASS 派生失败（ass_warning）——hook 已发 warning，
+        // 这里不再叠加「已保存，点重新合成烧入」的纯成功提示
+        if (data?.ass_warning) return;
         if (willOfferRegen) {
           setRegenModalOpen(true); // 弹层出现时不再 toast（去重，F1 v2 提示③）
         } else if (taskStatus === "draft" && (voiceChanged || speedChanged)) {

@@ -90,6 +90,7 @@ import {
   isImageSlotLayout,
   type LayoutContentFieldDef,
 } from "@/core/video-gen/layout-content-schema";
+import { hasRunningRegen, isRegenResolved } from "@/core/video-gen/regenTrack";
 import { deriveDisplayGroups } from "@/core/video-gen/scene-groups";
 import type { StoryboardFrameData } from "@/core/video-gen/types";
 import { cn } from "@/lib/utils";
@@ -738,7 +739,36 @@ export function RemotionCourseStoryboard({ taskId }: { taskId: string }) {
   useEffect(() => {
     if (!resolvedTask && task) setResolvedTask(true);
   }, [task, resolvedTask]);
-  const { data: storyboard } = useStoryboardWithAudioPolling(taskId, false);
+  // 2026-11-30 PR3：202「已受理」后要跟到本轮终态——分镜里有帧 running 就轮询（服务端 10min 折算保证会停）
+  const { data: storyboard } = useStoryboardWithAudioPolling(
+    taskId,
+    false,
+    false,
+    () => hasRunningRegen(qc.getQueryData([STORYBOARD_KEY, taskId])),
+  );
+  // PR3：首见 running 以其 regen_state_at 为本轮身份，终态（done/error 且不早于它）到达时提示；
+  // 预览图按 regen_state_at 版本化（素材区 materialUrl），done 后自动换新图
+  const regenSeenAtRef = useRef(new Map<number, string | undefined>());
+  useEffect(() => {
+    for (const f of storyboard?.frames ?? []) {
+      if (f.regen_state === "running") {
+        if (!regenSeenAtRef.current.has(f.index)) {
+          regenSeenAtRef.current.set(f.index, f.regen_state_at ?? undefined);
+        }
+        continue;
+      }
+      if (!regenSeenAtRef.current.has(f.index)) continue;
+      if (!isRegenResolved(f, regenSeenAtRef.current.get(f.index))) continue;
+      regenSeenAtRef.current.delete(f.index);
+      if (f.regen_state === "error") {
+        toast.error(
+          `帧 ${f.index + 1} 重新生成失败：${f.regen_error ?? "未知错误"}`,
+        );
+      } else {
+        toast.success(`帧 ${f.index + 1} 画面已更新`);
+      }
+    }
+  }, [storyboard]);
   const renderFromDraft = useRenderFromDraft(taskId);
   const addFrame = useAddFrame(taskId);
   const reorderMut = useReorderFrames(taskId);
