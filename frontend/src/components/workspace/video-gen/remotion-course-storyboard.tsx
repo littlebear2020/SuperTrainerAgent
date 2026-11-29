@@ -43,6 +43,7 @@ import {
 import { useRouter } from "next/navigation";
 import {
   memo,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -66,6 +67,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { reparseCourseStoryboard } from "@/core/video-gen/api";
+import type { RegenAccepted, RegenMode } from "@/core/video-gen/api";
 import {
   STORYBOARD_KEY,
   VIDEO_KEY,
@@ -435,11 +437,14 @@ function AssetArea({
   taskId,
   frame,
   canRegenerate,
+  onRegenAccepted,
 }: {
   taskId: string;
   frame: StoryboardFrameData;
   /** ready/failed 态才有「重新生成」（后端 _regenerate_frame 状态守卫）。 */
   canRegenerate: boolean;
+  /** PR3：202 受理回传（started_at / mode），页面级跟踪器据此判代——不靠「首见 running」猜。 */
+  onRegenAccepted?: (frameIndex: number, accepted: RegenAccepted) => void;
 }) {
   // 2026-10-06 素材区合并批：主体收敛到 RemotionCourseAssetArea（与详情页
   // frame-ops 共用），此处只保留分镜页专属的描述编辑（PromptField）。
@@ -449,6 +454,7 @@ function AssetArea({
       taskId={taskId}
       frame={frame}
       canRegenerate={canRegenerate}
+      onRegenAccepted={onRegenAccepted}
     >
       {/* 配图描述（image_prompt）——AI 生成的前置条件之一 */}
       <PromptField
@@ -481,12 +487,14 @@ interface CourseFrameCardProps {
   audioVersion?: string | number;
   /** B3 复审 F1：ready 态试听 toast 不出重触发 action（后端 already_ready 短路）。 */
   audioReady?: boolean;
+  onRegenAccepted?: (frameIndex: number, accepted: RegenAccepted) => void;
 }
 
 function CourseFrameCardInner({
   taskId,
   frame,
   canRegenerate,
+  onRegenAccepted,
   reorder,
   onMove,
   canMoveUp,
@@ -596,7 +604,12 @@ function CourseFrameCardInner({
       </div>
 
       {/* 4. 素材区（图槽/VideoClipPage 才渲染） */}
-      <AssetArea taskId={taskId} frame={frame} canRegenerate={canRegenerate} />
+      <AssetArea
+        taskId={taskId}
+        frame={frame}
+        canRegenerate={canRegenerate}
+        onRegenAccepted={onRegenAccepted}
+      />
 
       {/* 5. 帧操作：上移/下移（draft 重排，D2）+ 删除 */}
       <div className="flex items-center justify-end gap-1">
@@ -746,25 +759,54 @@ export function RemotionCourseStoryboard({ taskId }: { taskId: string }) {
     false,
     () => hasRunningRegen(qc.getQueryData([STORYBOARD_KEY, taskId])),
   );
-  // PR3：首见 running 以其 regen_state_at 为本轮身份，终态（done/error 且不早于它）到达时提示；
-  // 预览图按 regen_state_at 版本化（素材区 materialUrl），done 后自动换新图
-  const regenSeenAtRef = useRef(new Map<number, string | undefined>());
+  // PR3：本轮身份 = started_at（本页 202 受理直接登记；他处发起/刷新后首见 running 取其 regen_state_at），
+  // 终态（done/error 且不早于它）到达时提示；预览图按 regen_state_at 版本化（素材区 materialUrl）。
+  // 反馈只覆盖画面更新：本页重生入口固定 visual_only；首见（模式未知）的帧只在 visual_committed===true
+  // 时提示「画面已更新」，配音阶段的 running→done/error 不在此提示（批量配音会逐帧经过 running，
+  // 音频设置区与试听按钮各有反馈，否则一刷 N 条）。
+  const regenTrackedRef = useRef(
+    new Map<number, { startedAt?: string; mode?: RegenMode }>(),
+  );
+  const trackStoryboardRegen = useCallback(
+    (frameIndex: number, accepted: RegenAccepted) => {
+      regenTrackedRef.current.set(frameIndex, {
+        startedAt: accepted.started_at ?? undefined,
+        mode: accepted.status === "started" ? accepted.mode : undefined,
+      });
+    },
+    [],
+  );
   useEffect(() => {
     for (const f of storyboard?.frames ?? []) {
       if (f.regen_state === "running") {
-        if (!regenSeenAtRef.current.has(f.index)) {
-          regenSeenAtRef.current.set(f.index, f.regen_state_at ?? undefined);
+        if (!regenTrackedRef.current.has(f.index)) {
+          regenTrackedRef.current.set(f.index, {
+            startedAt: f.regen_state_at ?? undefined,
+          });
         }
         continue;
       }
-      if (!regenSeenAtRef.current.has(f.index)) continue;
-      if (!isRegenResolved(f, regenSeenAtRef.current.get(f.index))) continue;
-      regenSeenAtRef.current.delete(f.index);
+      const tracked = regenTrackedRef.current.get(f.index);
+      if (!tracked) continue;
+      if (!isRegenResolved(f, tracked.startedAt)) continue;
+      regenTrackedRef.current.delete(f.index);
+      // 画面相关 = 本页发起（模式已知）/ 画面已提交 / 画面阶段失败；纯配音阶段的终态不在此提示
+      const visualRound =
+        tracked.mode !== undefined ||
+        f.visual_committed === true ||
+        f.regen_failed_stage === "visual";
       if (f.regen_state === "error") {
-        toast.error(
-          `帧 ${f.index + 1} 重新生成失败：${f.regen_error ?? "未知错误"}`,
-        );
-      } else {
+        if (!visualRound) continue;
+        if (f.visual_committed === true) {
+          toast.warning(
+            `帧 ${f.index + 1} 画面已更新，但配音/字幕阶段失败：${f.regen_error ?? "未知错误"}`,
+          );
+        } else {
+          toast.error(
+            `帧 ${f.index + 1} 重新生成失败：${f.regen_error ?? "未知错误"}`,
+          );
+        }
+      } else if (visualRound) {
         toast.success(`帧 ${f.index + 1} 画面已更新`);
       }
     }
@@ -861,6 +903,7 @@ export function RemotionCourseStoryboard({ taskId }: { taskId: string }) {
           reorder={reorder}
           audioVersion={task?.updated_at ?? undefined}
           audioReady={storyboard?.audio_ready}
+          onRegenAccepted={trackStoryboardRegen}
           onMove={
             canReorder
               ? (dir) =>

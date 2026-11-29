@@ -275,23 +275,21 @@ export function VideoGenDetailPage() {
   // FP1-10: draft 任务音频在后台生成——audioGenerating=false 时也要轮询到就绪，
   // 否则详情页 AudioPreviewBar 永远显示「旁白音频未准备」。
   // storyboardRefetchInterval 在 audio_ready/audio_error 后自停，不会空转。
-  const storyboardCache = qc.getQueryData<StoryboardData>([
-    STORYBOARD_KEY,
-    params.taskId,
-  ]);
   // 批量重生配音在途（音频设置区发起）：逐帧 running 由它自己的 watcher 负责反馈，
   // 详情页不再把这些帧当「首见 running」逐帧跟踪（否则每帧弹一次成功、帧条反复刷新）
-  const batchAudioRunning = Boolean(
-    (task?.payload as Record<string, unknown> | null | undefined)
-      ?.audio_regen_running,
-  );
+  const batchAudioRunning = task?.payload?.audio_regen_running === true;
   const { data: storyboard } = useStoryboardWithAudioPolling(
     showTimeline ? params.taskId : undefined,
     audioGenerating || task?.status === "draft",
     task?.status === "failed",
     // 轮询条件：本地有 pending regen，或分镜里任一帧仍在 running（他标签页已 running / 运行中刷新页面）；
-    // 本地 300s 超时只停提示，不停轮询——服务端 10min 折算保证它一定会离开 running
-    () => regenPending.size > 0 || hasRunningRegen(storyboardCache),
+    // 缓存在 refetchInterval 回调里惰性读（不在 render 期快照）。本地 300s 超时只停提示不停轮询——
+    // 服务端 10min 折算保证它一定会离开 running
+    () =>
+      regenPending.size > 0 ||
+      hasRunningRegen(
+        qc.getQueryData<StoryboardData>([STORYBOARD_KEY, params.taskId]),
+      ),
   );
   // 2026-10-20 Task 4：帧数走服务端摘要（盘面 storyboard），镜头数来自渲染 manifest。
   const storyboardCounts = resolveStoryboardCounts(task, storyboard);
@@ -464,7 +462,9 @@ export function VideoGenDetailPage() {
       }
       // 已超时提示过的帧不再计时（终态到达照常结案）
       if (!regenPending.has(idx)) continue;
-      const seenAt = regenSeenAtRef.current.get(idx) ?? regenClock;
+      // 缺 seenAt（理论上不会：两个跟踪入口都写）→ 以现在起算并回填，不静默关闭 300s 上限
+      const seenAt = regenSeenAtRef.current.get(idx) ?? Date.now();
+      regenSeenAtRef.current.set(idx, seenAt);
       if (isRegenTimedOut(seenAt, regenClock)) {
         regenSeenAtRef.current.delete(idx);
         regenTimedOutRef.current.add(idx);

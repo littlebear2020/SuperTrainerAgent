@@ -225,6 +225,15 @@ test("目标镜失败：无假成功 toast、旧镜保留、错误可见、重�
     new RegExp(`第 ${FRAME_LABEL} 镜画面重生失败未解决`),
   );
   expect(mock.retryRequests).toHaveLength(0);
+  // 轮询落下的终态必须是服务端状态（不只是本次响应）：放弃端点按它校验 → 放弃成功、错误块消失
+  await page.getByTestId("frame-regen-dismiss").click();
+  await page.getByTestId("frame-regen-dismiss-confirm").click();
+  await expect(
+    page.getByText(`已放弃第 ${FRAME_LABEL} 帧本次重生，沿用旧画面`),
+  ).toBeVisible({ timeout: 5_000 });
+  await expect(page.getByTestId("frame-regen-error")).toHaveCount(0, {
+    timeout: 10_000,
+  });
 });
 
 test("部分成功：画面已提交但配音失败 → 新镜可见、错误可见、无「画面已更新」", async ({
@@ -731,11 +740,13 @@ test("批量重生配音进行中（他处发起、audio_regen_running）：逐�
     afterPolls: 2,
   });
   await openDetail(page);
-  // 两帧都随轮询落 done（首拉 + 2 次轮询），期间详情页不逐帧弹成功提示
+  // 首拉落第 1 帧 done、第 2 次轮询落第 2 帧 done → 没有帧 running 后轮询自停；
+  // 期间详情页不逐帧弹成功提示
   await expect
     .poll(() => storyboardGets, { timeout: 20_000 })
-    .toBeGreaterThanOrEqual(3);
-  await page.waitForTimeout(500);
+    .toBeGreaterThanOrEqual(2);
+  await page.waitForTimeout(4000); // 超过一个 3s 轮询周期
+  expect(storyboardGets).toBeLessThanOrEqual(3);
   await expect(page.getByText("画面已更新")).toHaveCount(0);
   await expect(page.getByText("配音已更新")).toHaveCount(0);
   await expect(page.getByText("重新生成完成")).toHaveCount(0);
