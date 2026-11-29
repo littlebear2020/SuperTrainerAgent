@@ -443,14 +443,14 @@ def _mark_unmatched_openers(tokens: list[Token]) -> None:
     必须按全文判而不是按当前 buf 判——配对的闭符号往往还在后面的 token 里，按 buf 判会把合法的
     括号对当成孤引号拆开。孤引号当普通字符，否则它会让整段后续的标点切点全部失效、只剩硬切。
     """
-    stack: list[Token] = []
+    stack: list[tuple[Token, str]] = []  # (token, 开符号字符)——按字符配对，一个 token 内多个符号各算各的
     for tok in tokens:
         for ch in tok.text:
             if ch in _PAIR_OPEN:
-                stack.append(tok)
-            elif ch in _PAIR_CLOSE and stack and any(c == _PAIR_CLOSE[ch] for c in stack[-1].text):
+                stack.append((tok, ch))
+            elif ch in _PAIR_CLOSE and stack and stack[-1][1] == _PAIR_CLOSE[ch]:
                 stack.pop()
-    for tok in stack:
+    for tok, _ch in stack:
         tok.unmatched_opener = True
 
 
@@ -459,8 +459,11 @@ def _depth_after(tokens: list[Token]) -> list[int]:
     out: list[int] = []
     depth = 0
     for tok in tokens:
+        if tok.unmatched_opener:
+            out.append(depth)  # 孤引号 token 整体不计（含其内部符号），当普通字符
+            continue
         for ch in tok.text:
-            if ch in _PAIR_OPEN and not tok.unmatched_opener:
+            if ch in _PAIR_OPEN:
                 depth += 1
             elif ch in _PAIR_CLOSE and depth > 0:
                 depth -= 1
@@ -713,38 +716,47 @@ def _align(
 
 
 def _collapse_zero_duration(cues: list[Cue], *, floor_start: float | None = None, floor_end: float | None = None, max_width: float | None = None) -> list[Cue]:
-    """把零/极短时长（<10ms）的 cue 并入相邻片：文本合并（join_tokens，绝不丢字）、时间对齐；开头片文本带入下一片。
+    """把零/极短时长（<10ms）的 cue 并入相邻片：文本合并（join_tokens，绝不丢字）、时间对齐。
 
     Provider 词时间非单调或超出 cue 窗口时，钳制会产出零时长 cue；不能交给出口过滤（那会丢正文）。
-    max_width（单行模式）：并入后会超出单行宽则不并——保留为 10ms 的独立 cue（不丢字、不溢出画面）。
+    规则：有前片优先并入前片；并不下（max_width 会超宽）或没有前片则带入后片；后片也放不下 → 保留为
+    10ms 的独立 cue（不丢字、不溢出画面）；全部零时长 → 合成一条 10ms cue。
     """
     out: list[Cue] = []
-    prefix = ""
+    pending = ""
+
+    def _join(a: str, b: str) -> str:
+        return join_tokens(tokenize(a) + tokenize(b)) if a and b else (a or b)
+
+    def _fits(text: str) -> bool:
+        return max_width is None or _text_display_width(text) <= max_width
+
     for c in cues:
         start = max(c.start, out[-1].end) if out else c.start
+        text = _join(pending, c.text) if pending else c.text
         if c.end - start < 0.01:
             if out:
-                merged_text = join_tokens(tokenize(out[-1].text) + tokenize(c.text))
-                if max_width is not None and _text_display_width(merged_text) > max_width:
-                    c.text, c.start, c.end = c.text, out[-1].end, out[-1].end + 0.01
-                    out.append(c)
+                merged_prev = _join(out[-1].text, text)
+                if _fits(merged_prev):
+                    out[-1].text = merged_prev
+                    out[-1].end = max(out[-1].end, c.end)
+                    pending = ""
                     continue
-                out[-1].text = merged_text
-                out[-1].end = max(out[-1].end, c.end)
-            else:
-                cand = join_tokens(tokenize(prefix) + tokenize(c.text)) if prefix else c.text
-                if max_width is not None and _text_display_width(cand) > max_width:
-                    c.start, c.end = c.start, c.start + 0.01
-                    out.append(c)
-                    continue
-                prefix = cand
+            pending = text  # 并不进前片 / 没有前片 → 带给后面
             continue
-        if prefix:
-            c.text = join_tokens(tokenize(prefix) + tokenize(c.text))
-            prefix = ""
-        out.append(Cue(text=c.text, start=start, end=max(c.end, start)))
-    if prefix and out:
-        out[-1].text = join_tokens(tokenize(out[-1].text) + tokenize(prefix))
+        if pending:
+            if _fits(text):
+                c.text = text  # 带入本片开头
+            else:
+                out.append(Cue(text=pending, start=start, end=start + 0.01))  # 放不下 → 独立 10ms cue
+                start += 0.01
+                if c.end - start < 0.01:
+                    c.end = start + 0.01
+            pending = ""
+        out.append(Cue(text=c.text, start=start, end=max(c.end, start + 0.01)))
+    if pending:
+        s0 = out[-1].end if out else (floor_start if floor_start is not None else 0.0)
+        out.append(Cue(text=pending, start=s0, end=s0 + 0.01))
     if out:
         if floor_start is not None:
             out[0].start = floor_start
@@ -1344,7 +1356,14 @@ def fold_locked_cues(cues: list[Cue], max_width: float) -> tuple[list[Cue], int]
         t = cue.start
         for i, ln in enumerate(lines):
             end = cue.end if i == len(lines) - 1 else t + (cue.end - cue.start) * (_text_display_width(ln) / total_w)
-            out.append(Cue(text=ln, start=t, end=end))
+            # 原行自身超宽（WrapStyle: 2 不会自动折行）→ 再按规则拆到 ≤ max_width，时间按子片宽度比例细分
+            pieces = [ln] if _text_display_width(ln) <= max_width else _enforce_single_line_chunks([ln], max_width)
+            piece_w = sum(_text_display_width(p) for p in pieces) or 1.0
+            pt = t
+            for j, piece in enumerate(pieces):
+                pend = end if j == len(pieces) - 1 else pt + (end - t) * (_text_display_width(piece) / piece_w)
+                out.append(Cue(text=piece, start=pt, end=pend))
+                pt = pend
             t = end
         splits += 1
     return out, splits

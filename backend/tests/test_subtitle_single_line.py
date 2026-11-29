@@ -873,3 +873,69 @@ def test_collapse_zero_duration_does_not_overflow_single_line_width():
     assert "".join(c.text for c in cues) == text
     assert all(_text_display_width(c.text) <= 13.0 for c in cues), cues
     assert all(c.end - c.start >= 0.01 for c in cues), cues
+
+
+# ── OCR 第 5 轮（PR #72）：旧缓存按帧补齐、配对字符粒度、prefix 检宽、锁定拆分逐行检宽 ──────────
+
+
+@pytest.mark.asyncio
+async def test_v1_writer_fills_legacy_chunks_per_frame_when_map_is_partial(tmp_path, monkeypatch):
+    """_precompute_llm_chunks 关闭/预算耗尽返回 {} 或部分 dict（非 None）：v0 任务仍要按帧补齐旧缓存，不得整体跳过。"""
+    from test_video_gen_edit_effectiveness import _make_service, _task_dir, _write_storyboard
+
+    from app.gateway.video_gen.subtitle_engine import legacy_llm_cache_key
+
+    n0, n1 = "甲乙丙丁戊己庚辛壬癸甲乙丙丁", "子丑寅卯辰巳午未申酉戌亥子丑"
+    legacy0, legacy1 = ["甲乙丙丁戊", "己庚辛壬癸甲乙丙丁"], ["子丑寅卯", "辰巳午未申酉", "戌亥子丑"]
+    task_dir = _task_dir(tmp_path)
+    _write_storyboard(task_dir, config_extra={"subtitle_style": "default"}, frames=[{"index": 0, "narration": n0, "duration": 4.0, "speech_duration": 4.0}, {"index": 1, "narration": n1, "duration": 4.0, "speech_duration": 4.0}])
+    (task_dir / "subtitle_llm_cache.json").write_text(json.dumps({legacy_llm_cache_key(n0, 13.0): legacy0, legacy_llm_cache_key(n1, 13.0): legacy1}, ensure_ascii=False), encoding="utf-8")
+    sb = Storyboard.from_dict(json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8")))
+    # 调用方只带了帧 0 的（部分）map——帧 1 仍须从旧缓存补齐
+    await _make_service(tmp_path)._write_storyboard_srt_v1(task_dir, sb, str(task_dir / "subtitle.srt"), llm_chunks_map={0: ["甲乙丙丁", "戊己庚辛壬癸甲乙丙丁"]})
+    texts = [b.split("\n")[2] for b in (task_dir / "subtitle.srt").read_text(encoding="utf-8").strip().split("\n\n")]
+    assert texts[:2] == ["甲乙丙丁", "戊己庚辛壬癸甲乙丙丁"], "调用方显式给的帧 0 切分保留"
+    assert texts[2:] == legacy1, "map 缺失的帧按旧缓存补齐"
+    assert json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))["subtitle_policy_version"] == 1
+
+
+def test_pair_marking_is_char_exact_for_multi_symbol_tokens():
+    """同一 token 内多个开/闭符号按字符配对；孤引号 token 内不再反向扣减深度。"""
+    from app.gateway.video_gen.subtitle_engine import Token, _depth_after, _mark_unmatched_openers
+
+    toks = [Token("“你好（大"), Token("家）"), Token("”然后")]  # 一个 token 里含 “ 与 （，后面分别闭合
+    _mark_unmatched_openers(toks)
+    assert not any(t.unmatched_opener for t in toks)
+    assert _depth_after(toks)[-1] == 0
+    assert _depth_after(toks)[0] == 2
+    lone = [Token("“孤引号"), Token("（闭合）"), Token("结尾")]
+    _mark_unmatched_openers(lone)
+    assert lone[0].unmatched_opener and not lone[1].unmatched_opener
+    assert _depth_after(lone) == [0, 0, 0], "孤引号当普通字符，闭合对内部深度先 1 后 0"
+
+
+def test_collapse_handles_leading_zero_duration_prefix_without_overflow_or_loss():
+    from app.gateway.video_gen.subtitle_engine import _collapse_zero_duration
+
+    # 开头两条零时长 + 一条已接近单行宽：prefix 并入会超宽 → prefix 保留为独立 10ms cue
+    cues = [Cue("甲乙", 0.0, 0.0), Cue("丙丁", 0.0, 0.0), Cue("一" * 12, 0.0, 2.0)]
+    out = _collapse_zero_duration(cues, max_width=13.0, floor_start=0.0, floor_end=2.0)
+    assert "".join(c.text for c in out) == "甲乙丙丁" + "一" * 12
+    assert all(_text_display_width(c.text) <= 13.0 for c in out), out
+    assert all(c.end - c.start >= 0.01 for c in out), out
+    # 全部零时长：也不得丢字
+    allz = _collapse_zero_duration([Cue("甲", 0.0, 0.0), Cue("乙", 0.0, 0.0)], floor_start=0.0, floor_end=0.0)
+    assert "".join(c.text for c in allz) == "甲乙" and allz[0].end - allz[0].start >= 0.01
+
+
+def test_locked_fold_splits_each_line_to_single_line_width():
+    """锁定 cue 折后超宽拆条时，原行本身 > max_width 的还要再按规则拆到 ≤ max_width（时间按宽度比例细分）。"""
+    from app.gateway.video_gen.subtitle_engine import fold_locked_cues
+
+    cue = Cue("一" * 20 + "\n" + "二" * 8, 0.0, 2.8)
+    out, splits = fold_locked_cues([cue], 13.0)
+    assert splits == 1
+    assert "".join(c.text for c in out) == "一" * 20 + "二" * 8
+    assert all(_text_display_width(c.text) <= 13.0 for c in out), out
+    # 第一行 20 宽占 20/28 → 2.0s，内部分 13:7 → 1.3s / 0.7s；第二行 0.8s
+    assert [(c.start, c.end) for c in out] == [(0.0, 1.3), (1.3, 2.0), (2.0, 2.8)], out
