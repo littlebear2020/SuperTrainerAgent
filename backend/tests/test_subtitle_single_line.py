@@ -963,3 +963,33 @@ def test_locked_fold_split_preserves_user_punctuation():
     assert splits == 1
     assert "".join(c.text for c in out) == line + "三" * 8, out
     assert out[0].text == "一" * 6 + "。", out
+
+
+# ── OCR 第 8 轮 low 批量修 ──────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_locked_upgrade_tolerates_arrow_in_user_cue_text(tmp_path, monkeypatch):
+    """用户 cue 正文里含 "-->" 不应被当成时间轴行而误判「无法完整解析」。"""
+    from test_video_gen_edit_effectiveness import _make_service, _run_recompose
+
+    srt = "1\n00:00:00,000 --> 00:00:02,000\n请看 a --> b 的转换\n\n2\n00:00:02,000 --> 00:00:04,000\n第二条\n"
+    task_dir = _legacy_task(tmp_path, locked=True, frames=[{"index": 0, "narration": "x", "duration": 4.0, "speech_duration": 4.0}], srt=srt)
+    await _run_recompose(_make_service(tmp_path), task_dir, monkeypatch, drift=False)
+    assert json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))["subtitle_policy_version"] == 1
+    assert "请看 a --> b 的转换" in (task_dir / "subtitle.srt").read_text(encoding="utf-8")
+
+
+def test_vimax_write_srt_removes_stale_ass_when_derivation_fails(tmp_path, monkeypatch):
+    from app.gateway.video_gen.engines.vimax import narration_generator as ng
+
+    srt = tmp_path / "subtitle.srt"
+    ass = tmp_path / "subtitle.ass"
+    ass.write_text("STALE ASS", encoding="utf-8")
+
+    def _boom(*a, **k):
+        raise RuntimeError("libass exploded")
+
+    monkeypatch.setattr("app.gateway.video_gen.subtitle_engine.write_ass", _boom)
+    ng._write_srt([("台词", 0.0, 2.0)], srt, orientation="portrait", video_w=1080, video_h=1920)
+    assert srt.exists() and not ass.exists(), "派生失败须删陈旧 .ass（worker ASS 优先）"

@@ -4838,9 +4838,11 @@ class VideoGenService(BaseTaskService):
             # 按帧补齐：_precompute_llm_chunks 在 LLM 关闭/预算耗尽时返回 {} 或部分 dict（非 None），
             # 只在 map 为 None 时整体替换会漏掉旧缓存复用（v0 任务经此路径重切会退回规则链并永久落版本）
             legacy = _legacy_llm_chunks_for_upgrade(task_dir, storyboard)
+            merged_map = dict(llm_chunks_map or {})
             for idx, chunks in legacy.items():
-                if not (llm_chunks_map or {}).get(idx):
-                    llm_chunks_map = {**(llm_chunks_map or {}), idx: chunks}
+                if not merged_map.get(idx):
+                    merged_map[idx] = chunks
+            llm_chunks_map = merged_map
         _write_storyboard_srt(storyboard, output, llm_chunks_map=llm_chunks_map)
         if storyboard.subtitle_locked:
             return  # 锁定 SRT 仍是用户的两行口径：版本号交给重合成的 _upgrade_subtitle_policy 折叠路径落
@@ -4873,7 +4875,9 @@ class VideoGenService(BaseTaskService):
             try:
                 _raw_srt = srt_path.read_text(encoding="utf-8")
                 _parsed = _parse_srt(str(srt_path))
-                if not _parsed or len(_parsed) != _raw_srt.count("-->"):
+                # 只数时间轴行（块内第二行含 -->），用户 cue 正文里的 "-->" 不算
+                _n_timeline = sum(1 for blk in re.split(r"\n\s*\n", _raw_srt.strip()) if len(blk.splitlines()) >= 2 and "-->" in blk.splitlines()[1])
+                if not _parsed or len(_parsed) != _n_timeline:
                     # _parse_srt 是有损解析（CRLF 分隔/短块会被丢）：条数对不上就不得拿它覆盖用户 SRT
                     raise ValueError("字幕升级失败：已锁定字幕文件无法完整解析（请重新编辑字幕后合成）")
                 cues, splits = fold_locked_cues(_parsed, max_width)

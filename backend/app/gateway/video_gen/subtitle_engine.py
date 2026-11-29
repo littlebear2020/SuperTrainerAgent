@@ -638,11 +638,8 @@ def segment(
         if single:
             # 旁白里的换行 = 强制 cue 边界（单行模式不得把换行留在 cue 里：SRT 会变两行、ASS 续行被 libass 丢弃）
             chunks = [piece for c in chunks for piece in _flatten_line_breaks(c)] or chunks
-    elif single:
-        chunks = _enforce_single_line_chunks(chunks, max_width)
-
     if single:
-        chunks = _enforce_single_line_chunks(chunks, max_width)  # 换行拆出的片段再过一遍宽度硬约束
+        chunks = _enforce_single_line_chunks(chunks, max_width)  # LLM 片 / 换行拆出的片段统一过一遍宽度硬约束
     if not chunks:
         return []
 
