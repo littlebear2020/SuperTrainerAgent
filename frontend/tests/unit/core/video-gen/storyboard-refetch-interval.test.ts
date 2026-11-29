@@ -53,6 +53,23 @@ describe("storyboardRefetchInterval", () => {
     ).toBe(false);
   });
 
+  it("task 已失败 + 分镜里有帧 running（他标签页/刷新页面，本地无 pending）→ 仍 3s 轮询（OCR r3）", () => {
+    expect(
+      storyboardRefetchInterval(
+        q(
+          {
+            audio_ready: true,
+            frames: [{ index: 0, narration: "a", regen_state: "running" }],
+          } as Partial<StoryboardData>,
+          null,
+        ),
+        false,
+        true,
+        false,
+      ),
+    ).toBe(3000);
+  });
+
   it("audio_ready 后停止", () => {
     expect(
       storyboardRefetchInterval(q({ audio_ready: true }, null), true, false),

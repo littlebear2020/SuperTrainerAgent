@@ -425,6 +425,11 @@ export function VideoGenDetailPage() {
     ]);
     for (const idx of tracked) {
       const f = frames.find((fr) => fr.index === idx);
+      // 帧已从分镜消失（删除/重排）：清掉残留的跟踪条目，不让释放 effect 空转
+      if (!f) {
+        regenTimedOutRef.current.delete(idx);
+        continue;
+      }
       if (isRegenResolved(f, regenStartedAtRef.current.get(idx))) {
         const mode = regenModeRef.current.get(idx);
         regenStartedAtRef.current.delete(idx);
