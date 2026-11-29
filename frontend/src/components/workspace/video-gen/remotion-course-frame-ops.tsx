@@ -58,6 +58,8 @@ export function RemotionCourseFrameOps({
   const audioRegenMut = useRegenerateFrame(taskId, {
     onMutate: (i) => onRegenStart?.(i),
     onSyncError: (i) => onRegenSyncError?.(i),
+    // 与画面路径同一契约：202 带 mode（audio_only）→ 父页面 done 文案才是「配音已更新」
+    onAccepted: (i, accepted) => onRegenAccepted?.(i, accepted),
   });
   const [narration, setNarration] = useState(frame.narration ?? "");
   const [prompt, setPrompt] = useState(frame.image_prompt ?? "");
@@ -161,6 +163,9 @@ export function RemotionCourseFrameOps({
               showMaterialPreview={false}
               aiEnablePrompt={prompt}
               enableAiCancel={false}
+              regenPending={regenPending}
+              onRegenStart={onRegenStart}
+              onRegenSyncError={onRegenSyncError}
               onRegenAccepted={onRegenAccepted}
               onUploaded={() => {
                 updateMut.reset();

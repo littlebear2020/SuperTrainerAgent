@@ -777,6 +777,11 @@ export function RemotionCourseStoryboard({ taskId }: { taskId: string }) {
     [],
   );
   useEffect(() => {
+    // 帧已删除：清掉残留的跟踪条目（索引被复用时不误弹上一帧的终态）
+    const live = new Set((storyboard?.frames ?? []).map((f) => f.index));
+    for (const idx of Array.from(regenTrackedRef.current.keys())) {
+      if (!live.has(idx)) regenTrackedRef.current.delete(idx);
+    }
     for (const f of storyboard?.frames ?? []) {
       if (f.regen_state === "running") {
         if (!regenTrackedRef.current.has(f.index)) {

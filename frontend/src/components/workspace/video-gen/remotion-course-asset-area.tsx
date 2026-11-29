@@ -19,7 +19,7 @@
  */
 
 import { ImageIcon, Loader2, RefreshCw, Upload, VideoIcon } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
+import { useReducer, useRef, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -55,13 +55,21 @@ export interface RemotionCourseAssetAreaProps {
   aiEnablePrompt?: string;
   /** 「取消 AI 生成」入口（分镜页 true；详情页不提供）。 */
   enableAiCancel?: boolean;
-  /** PR3：202 受理回调（本轮服务端 started_at）。成功文案与预览刷新由详情页在本轮 done 时统一处理。 */
+  /** PR3：重生三件套——onMutate（父组件登记 pending + 乐观清旧状态）、同步失败释放、202 受理回传。
+   *  成功文案与预览刷新由父页面在本轮 done 时统一处理。 */
+  onRegenStart?: (frameIndex: number) => void;
+  onRegenSyncError?: (frameIndex: number) => void;
   onRegenAccepted?: (frameIndex: number, accepted: RegenAccepted) => void;
+  /** 该帧重生在途（父页面跟踪）：重生按钮禁用、显示在途态。 */
+  regenPending?: boolean;
   /** 上传成功回调（详情页 onVisualChanged）。 */
   onUploaded?: () => void;
   /** 预览与操作排之间插入的内容（分镜页的 PromptField）。 */
   children?: ReactNode;
 }
+
+/** 上传替换的版本计数（模块级：AssetArea 随卡片重挂不丢）。 */
+let uploadSeq = 0;
 
 export function RemotionCourseAssetArea({
   taskId,
@@ -72,17 +80,25 @@ export function RemotionCourseAssetArea({
   showMaterialPreview = true,
   aiEnablePrompt,
   enableAiCancel = true,
+  onRegenStart,
+  onRegenSyncError,
   onRegenAccepted,
+  regenPending = false,
   onUploaded,
   children,
 }: RemotionCourseAssetAreaProps) {
   const updateFrame = useUpdateStoryboardFrame(taskId);
   const uploadVisual = useUploadFrameVisual(taskId);
-  // 上传替换后 regen_state_at 不变（后端只清 regen_state/error），本地补一个版本位破缓存
-  const [uploadVersion, setUploadVersion] = useState(0);
+  // 上传替换后 regen_state_at 不变（后端只清 regen_state/error）：模块级计数器做版本位——
+  // 组件重挂（memo 卡片 / 重排 / 轮询）不丢，本地只负责触发重渲
+  const [, bumpUpload] = useReducer((c: number) => c + 1, 0);
   // 重生统一走 useRegenerateFrame——直调 API 无失效逻辑，重生完成不自动刷新
   // （ready/failed 态 storyboard 不轮询）；hook 自带 invalidateQueries + 同步错误 toast。
+  // 三个回调同一 hook 实例：缺 onMutate 则父页面不会登记 pending、缓存不清旧状态，
+  // 「首见 running」会把 202 刚回传的 mode 覆盖掉。
   const regenMut = useRegenerateFrame(taskId, {
+    onMutate: (i) => onRegenStart?.(i),
+    onSyncError: (i) => onRegenSyncError?.(i),
     onAccepted: (i, accepted) => onRegenAccepted?.(i, accepted),
   });
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -100,14 +116,13 @@ export function RemotionCourseAssetArea({
   const isAiMaterial = isAiMaterialFrame(frame, isVideoSlot);
   // 2026-11-30 PR3：本地素材 URL 以 regen_state_at 作版本参数——done 到达时时间戳变化，
   // 预览图自动重取（固定 URL 会让 <img> 继续显示缓存的旧图）；分镜页没有 thumbVersion 可依赖
-  const materialVersion = [
-    frame.regen_state_at ? `v=${encodeURIComponent(frame.regen_state_at)}` : "",
-    uploadVersion ? `u=${uploadVersion}` : "",
-  ]
-    .filter(Boolean)
-    .join("&");
+  // 版本 = 素材路径 + regen_state_at + 上传计数：done（时间戳变）/ 上传替换（路径 img_→frame_ 或计数变）
+  // 都换 URL；路径参与是为了刷新页面后仍能绕开上传前的缓存
+  const materialVersion = encodeURIComponent(
+    `${frame.local_visual_path}|${frame.regen_state_at ?? ""}|${uploadSeq}`,
+  );
   const materialUrl = frame.local_visual_path
-    ? `/api/video/tasks/${taskId}/frames/${frame.index}/visual${materialVersion ? `?${materialVersion}` : ""}`
+    ? `/api/video/tasks/${taskId}/frames/${frame.index}/visual?v=${materialVersion}`
     : (frame.visual_url ?? null);
 
   // PR3（2026-11-29）：202 只是受理，不再当成功——成功文案与预览刷新改由本轮 done 驱动
@@ -210,7 +225,7 @@ export function RemotionCourseAssetArea({
             variant="outline"
             size="sm"
             className="h-7 text-xs"
-            disabled={regenMut.isPending}
+            disabled={regenMut.isPending || regenPending}
             onClick={doRegenerate}
           >
             {regenMut.isPending ? (
@@ -303,7 +318,8 @@ export function RemotionCourseAssetArea({
                 { frameIndex: frame.index, file: f },
                 {
                   onSuccess: () => {
-                    setUploadVersion(Date.now());
+                    uploadSeq += 1;
+                    bumpUpload();
                     onUploaded?.();
                   },
                 },

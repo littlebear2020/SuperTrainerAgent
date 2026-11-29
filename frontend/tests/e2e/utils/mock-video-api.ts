@@ -893,9 +893,29 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         method === "POST"
       ) {
         dismissRequests.push({ method, url: path, body: undefined });
+        // 与后端 dismiss_frame_regen 同序：状态门 → storyboard → 帧下标 → 可放弃判定
+        if (task.status !== "ready" && task.status !== "failed") {
+          return json(route, 409, {
+            detail:
+              "Task must be ready or failed to dismiss a frame regeneration",
+          });
+        }
         const storyboard = storyboards.get(taskId);
+        if (!storyboard?.frames) {
+          return json(route, 404, {
+            detail: "Storyboard not found for this task",
+          });
+        }
         const frameIndex = Number(suffix.split("/")[1]);
-        const frame = storyboard?.frames?.find((f) => f.index === frameIndex);
+        if (
+          !Number.isInteger(frameIndex) ||
+          !storyboard.frames.some((f) => f.index === frameIndex)
+        ) {
+          return json(route, 400, {
+            detail: `frame_index ${frameIndex} out of range (0-${storyboard.frames.length - 1})`,
+          });
+        }
+        const frame = storyboard.frames.find((f) => f.index === frameIndex);
         const dismissable =
           frame?.regen_state === "error" &&
           frame.regen_failed_stage === "visual" &&
@@ -906,7 +926,7 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
               "该镜没有可放弃的画面阶段失败（仅画面阶段失败且新画面未提交时可放弃）",
           });
         }
-        storyboard!.frames = storyboard!.frames!.map((f) =>
+        storyboard.frames = storyboard.frames.map((f) =>
           f.index === frameIndex
             ? {
                 ...f,
