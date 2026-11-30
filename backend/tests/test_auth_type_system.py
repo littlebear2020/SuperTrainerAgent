@@ -236,11 +236,11 @@ def test_login_response_model_has_no_access_token():
 
 
 def test_login_response_model_fields():
-    """LoginResponse has expires_in and needs_setup."""
+    """LoginResponse has expires_in, needs_setup and must_change_password."""
     from app.gateway.routers.auth import LoginResponse
 
     fields = set(LoginResponse.model_fields.keys())
-    assert fields == {"expires_in", "needs_setup"}
+    assert fields == {"expires_in", "needs_setup", "must_change_password"}
 
 
 # ── AuthConfig in Route ──────────────────────────────────────────────

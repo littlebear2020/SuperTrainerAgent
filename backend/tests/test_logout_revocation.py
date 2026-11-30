@@ -28,10 +28,11 @@ def _app() -> FastAPI:
 
 
 def test_logout_bumps_token_version_and_persists():
-    """Logout bumps token_version (0→1) and calls provider.update_user."""
+    """Logout bumps the user-level token_version in the database (never a whole-row write-back)."""
     app = _app()
     user = _user(token_version=0)
     provider = AsyncMock()
+    provider.bump_token_version = AsyncMock(return_value=1)
     provider.update_user = AsyncMock()
 
     with (
@@ -42,8 +43,9 @@ def test_logout_bumps_token_version_and_persists():
             resp = client.post("/api/v1/auth/logout")
 
     assert resp.status_code == 200
-    assert user.token_version == 1, "logout must bump the user-level token_version"
-    provider.update_user.assert_awaited_once_with(user)
+    provider.bump_token_version.assert_awaited_once_with(str(user.id))
+    provider.update_user.assert_not_awaited()
+    assert user.token_version == 0, "the in-memory copy is not the source of truth; the DB counts"
 
 
 def test_logout_without_authenticated_user_still_clears_cookie():
@@ -59,6 +61,7 @@ def test_logout_without_authenticated_user_still_clears_cookie():
             resp = client.post("/api/v1/auth/logout")
 
     assert resp.status_code == 200
+    provider.bump_token_version.assert_not_awaited()
     provider.update_user.assert_not_awaited()
     assert any("access_token" in c and ('""' in c or "max-age=0" in c) for c in resp.headers.get("set-cookie", "").split("&&")) or "access_token" in resp.headers.get("set-cookie", "")
 

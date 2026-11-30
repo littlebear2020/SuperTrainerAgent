@@ -39,6 +39,18 @@ class AvatarWriteConflictError(RuntimeError):
     """``set_avatar`` lost its compare-and-swap on every attempt (the avatar kept changing underneath it)."""
 
 
+class PasswordSetupNotRequiredError(Exception):
+    """``complete_password_setup`` targeted a user with no pending forced password change."""
+
+
+class PasswordStateConflictError(Exception):
+    """A conditional password write found the user's ``token_version`` moved on.
+
+    A concurrent admin reset or logout changed the credentials after this request read them, so
+    writing now would silently undo that change. The caller reports 409 and asks for a fresh login.
+    """
+
+
 class UserRepository(ABC):
     """Abstract interface for user data storage.
 
@@ -161,6 +173,52 @@ class UserRepository(ABC):
 
         Raises:
             UserNotFoundError: the target row does not exist
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def complete_password_setup(self, user_id: str, *, expected_token_version: int, password_hash: str) -> User:
+        """Finish a forced password change: store *password_hash*, bump the version, clear both flags.
+
+        A single conditional ``UPDATE ... WHERE token_version = :expected AND (needs_setup OR
+        must_change_password)``. On a miss the row is re-read to say why.
+
+        Raises:
+            UserNotFoundError: the row does not exist
+            PasswordSetupNotRequiredError: the user has no pending forced change
+            PasswordStateConflictError: the token_version moved on (a concurrent reset or logout)
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def change_password(self, user_id: str, *, expected_token_version: int, password_hash: str) -> User:
+        """Ordinary password change: store *password_hash* and bump the version, if the version is still *expected*.
+
+        Leaves ``needs_setup`` / ``must_change_password`` alone — only ``complete_password_setup`` clears them.
+
+        Raises:
+            UserNotFoundError: the row does not exist
+            PasswordStateConflictError: the token_version moved on (a concurrent reset or logout)
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def bump_token_version(self, user_id: str) -> int:
+        """Revoke every session of one user: ``token_version = token_version + 1`` in the database; returns the new version.
+
+        Carries no stale field, so a logout can never roll back a concurrent password reset.
+
+        Raises:
+            UserNotFoundError: the row does not exist
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def rehash_password_hash(self, user_id: str, *, old_hash: str, new_hash: str) -> bool:
+        """Opportunistic login-time upgrade of a legacy hash: ``UPDATE ... WHERE password_hash = :old``.
+
+        Returns whether it applied. A reset that replaced the hash in the meantime makes it a no-op —
+        it never overwrites the new hash and never touches ``token_version``.
         """
         raise NotImplementedError
 

@@ -16,6 +16,12 @@
 - **Pydantic 层的 422 不记管理操作日志**（Task 9）：`extra_forbidden`、邮箱格式非法、请求体不是 JSON 对象等在进入处理函数之前就被拒，操作根本没有开始；日志只记路由自己判定的拒绝（`email_required`、`initial_password_invalid`、`username_invalid`、`email_already_exists`、`username_taken`、`admin_target_forbidden`、`user_not_found`），这些都带 `reason` 且 `target_user_id=None`（创建）或目标 ID（重置）。
 - **“DB race” 用请求中途抢写来确定性复现**（Task 9）：创建路径没有「先查再插」，唯一性只由 INSERT 兜底，所以竞态测试在 `hash_password_async` 期间让另一笔写入抢先占住邮箱/用户名，断言仍是契约化 409 而不是 500。
 - **日志断言只开 INFO + 本仓库模块的 DEBUG**（Task 9）：`aiosqlite` 在 DEBUG 下会逐条打印 SQL 及其绑定参数（INSERT 里就有 `password_hash`），一旦在测试里整体打开 DEBUG，“日志不含哈希” 的断言会被第三方 DEBUG 误伤。默认部署不会产生这种日志；见下「范围外发现」。
+- **`ChangePasswordRequest` 整个去掉 `new_email` 字段**（Task 10）：不是“保留字段再在路由里拒绝”，而是模型 `extra="forbid"`，未知字段（包括仍带 `new_email` 的旧前端）得到 FastAPI 默认的 `extra_forbidden` 422 列表。计划 Q5/Q17：系统内不再有任何改邮箱的途径。
+- **`complete-password-setup` 的两层判定**（Task 10）：路由先按已加载用户判 `password_setup_not_required`（409）与 `password_reuse`（422，`verify_password_async(new, current_hash)`），再做条件更新；仓储方法的 `WHERE` 里仍带 `token_version = :expected AND (needs_setup OR must_change_password)`，未命中时重读用户区分 `UserNotFoundError` / `PasswordSetupNotRequiredError` / `PasswordStateConflictError`。变异验证时去掉仓储 `WHERE` 里的 `(needs_setup OR must_change_password)`，只有仓储层用例变红——HTTP 路径上路由层已先行拦截，该条件是纵深防御（直接调仓储方法的人也无法对非强制用户改密），保留的代价为零。
+- **登出对已消失账号幂等**（Task 10）：`bump_token_version` 的 `UserNotFoundError` 在 logout 里吞掉——cookie 已清、没有可撤销的会话，登出本身应当成功。
+- **允许名单按 `path.rstrip("/")` 比对**（Task 10）：与 `_is_public` 同一归一化，`/api/v1/auth/me/` 与 `/me` 等价；但 `/api/v1/auth/me-but-longer`、`GET complete-password-setup`、`PATCH /me` 均被拒（用例逐条钉住）。
+- **CLI 核心抽成 `reset_password(sf, email)`**（Task 10）：计划 Step 2 允许“必要时把核心逻辑抽成接收 repo 的函数”；入参取 session factory，`_run` 只负责起停引擎。提示语改为 `Next login requires a password change; the email is unchanged.`（CLI 输出本来就是英文，沿用）。
+- **两处旧单测随被删除的行为改写**（Task 10）：`test_authenticate_auto_rehashes_legacy_hash` 与 `test_logout_bumps_token_version_and_persists` 原先断言 `update_user` 被调用——这正是计划 Q18 要拿掉的整行写回；改为断言 `rehash_password_hash` / `bump_token_version` 被调用且 `update_user` 未被调用。另有 `test_authenticate_keeps_the_stored_hash_when_the_rehash_lost_the_race` 新增。
 
 ## 验收记录
 
@@ -23,7 +29,11 @@
 - Task 9 GREEN：同一命令 → `60 passed`；加计划 Step 7 的回归 `tests/test_auth.py tests/test_logout_revocation.py tests/test_auth_middleware.py tests/test_auth_admin_users.py` → `203 passed, 2 warnings in 47.53s`。
 - Task 9 变异验证（改动后看测试真红，之后恢复）：去掉 `route_class=RedactedValidationRoute` → 8 个用例红（含全部 4 种非对象请求体）；`password_meets_policy` 去掉 `isinstance(str)` → 数组/对象初始密码两例与失败日志例红；`secrets.choice` 换成 `random.choice` → 仅 `test_generator_draws_every_character_with_secrets_choice` 红（统计型用例本就分辨不出）；去掉 `admin` 目标拒绝 → `test_admin_targets_including_the_caller_are_refused_and_untouched` 红；去掉 `Cache-Control: no-store` → 重置成功例红；重置 UPDATE 去掉 `token_version + 1` → 5 例红；去掉 `needs_setup=False` → 仅在把用例改成从 legacy `needs_setup=true` 账号起步后才红（第一版用例对该变异是绿的，已补强）；预建时 `must_change_password=False` → 2 例红。
 
-（Task 10–12 的验收记录随后补充。）
+- Task 10 RED：`PYTHONPATH=. uv run pytest tests/test_auth_middleware.py tests/test_auth.py tests/test_logout_revocation.py tests/test_auth_type_system.py -q` → `58 failed, 188 passed`（强制会话拒绝矩阵 51 例 + `new_email` / `LoginResponse` / rehash / logout 改写后的 7 例）；`tests/test_forced_password_change.py` 因 `PasswordSetupNotRequiredError` 尚不存在而收集失败。内部身份豁免用例（`test_internal_callers_are_exempt_from_the_forced_password_check`）在实现前即绿——当时没有任何代码读强制标记，它是防回归用例，已由下面的变异 B 证明有效。
+- Task 10 GREEN：`tests/test_forced_password_change.py tests/test_auth_middleware.py tests/test_auth.py tests/test_logout_revocation.py tests/test_auth_type_system.py tests/test_initialize_admin.py` → `287 passed, 10 warnings in 34.50s`；加计划 Step 6 的其余回归与相关套件（`test_csrf_middleware.py`、Task 5/9 的管理端用例、`test_auth_profile_routes.py`、`test_ensure_admin.py`、`test_harness_boundary.py` 等 16 个文件）→ `502 passed, 10 warnings in 94.41s (0:01:34)`。
+- Task 10 变异验证（改动后看测试真红，之后恢复；恢复后 `/tmp/ua-c-mut` 备份目录为空）：A 关掉中间件强制判定 → 55 例红（矩阵 51 + 4 个端到端）；B 把强制标记也套到 internal 身份 → `AttributeError: 'types.SimpleNamespace' object has no attribute 'needs_setup'`，内部身份用例红；C 允许名单加 `PATCH /me` → 4 例红；D 去掉 `password_reuse` 判定 → 3 个端到端用例红；E `complete` 的条件更新去掉 `token_version` → 交错用例 + 仓储用例红；F 去掉 `(needs_setup OR must_change_password)` → 仅仓储用例红（见裁定）；G logout 改回“读-改-整行写回” → 交错用例、`test_logout_revocation`、`update_user` 零调用方扫描 3 例红；H rehash 去掉 `password_hash = :old` → 交错用例 + 仓储用例红；I 普通改密去掉 `token_version` 条件 → 交错用例 + 仓储用例红；J `ChangePasswordRequest` 去掉 `extra="forbid"` → `new_email` 夹带用例与模型用例红；K 登录响应不再带 `must_change_password` → 4 个端到端用例红。
+
+（Task 11–12 的验收记录随后补充。）
 
 ## 未验证项
 

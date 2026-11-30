@@ -48,12 +48,15 @@ class LocalAuthProvider(AuthProvider):
             return None
 
         if needs_rehash(user.password_hash):
+            # Opportunistic upgrade: a transient DB error — or a reset that replaced the hash while we were
+            # hashing — must not stop an otherwise-valid login. The write is conditional on the hash we
+            # verified, so it can never overwrite a newer one (and never touches token_version).
             try:
-                user.password_hash = await hash_password_async(password)
-                await self._repo.update_user(user)
+                old_hash = user.password_hash
+                new_hash = await hash_password_async(password)
+                if await self._repo.rehash_password_hash(str(user.id), old_hash=old_hash, new_hash=new_hash):
+                    user.password_hash = new_hash
             except Exception:
-                # Rehash is an opportunistic upgrade; a transient DB error must not
-                # prevent an otherwise-valid login from succeeding.
                 logger.warning("Failed to rehash password for user %s; login will still succeed", user.email, exc_info=True)
 
         return user
@@ -131,6 +134,22 @@ class LocalAuthProvider(AuthProvider):
     async def reset_local_password(self, user_id: str, password_hash: str) -> User:
         """Replace the password hash, revoke every session and force a change (see ``UserRepository.reset_local_password``)."""
         return await self._repo.reset_local_password(user_id, password_hash)
+
+    async def complete_password_setup(self, user_id: str, *, expected_token_version: int, password_hash: str) -> User:
+        """Finish a forced password change (see ``UserRepository.complete_password_setup``)."""
+        return await self._repo.complete_password_setup(user_id, expected_token_version=expected_token_version, password_hash=password_hash)
+
+    async def change_password(self, user_id: str, *, expected_token_version: int, password_hash: str) -> User:
+        """Ordinary password change guarded by the token_version the caller read (see ``UserRepository.change_password``)."""
+        return await self._repo.change_password(user_id, expected_token_version=expected_token_version, password_hash=password_hash)
+
+    async def bump_token_version(self, user_id: str) -> int:
+        """Revoke every session of one user; returns the new version (see ``UserRepository.bump_token_version``)."""
+        return await self._repo.bump_token_version(user_id)
+
+    async def rehash_password_hash(self, user_id: str, *, old_hash: str, new_hash: str) -> bool:
+        """Swap a legacy hash for its upgraded form only if it is still the stored one (see ``UserRepository.rehash_password_hash``)."""
+        return await self._repo.rehash_password_hash(user_id, old_hash=old_hash, new_hash=new_hash)
 
     async def get_user_by_email(self, email: str) -> User | None:
         """Get user by email."""
