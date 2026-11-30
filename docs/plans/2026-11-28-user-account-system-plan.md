@@ -269,11 +269,11 @@
 - Produces（纯文件层）：`AvatarStore.write(user_id: str, file: UploadFile) -> StoredAvatar`、`AvatarStore.resolve(user_id: str, avatar_key: str) -> Path`、`AvatarStore.delete(user_id: str, avatar_key: str | None) -> None`；`StoredAvatar.key` 只含 `<32hex>.png`。
 - Produces（事务编排层）：`AvatarService.upload(user_id: str, file: UploadFile) -> User`、`AvatarService.remove(user_id: str) -> User`，以及 `get_avatar_service() -> AvatarService`。Service 调用仓储 `set_avatar` 并负责新旧文件补偿；Store 不 import provider，路由不自行拼事务步骤。
 
-- [ ] **Step 1：写失败测试。** 用 Pillow 在内存生成合法 jpg/jpeg/png/webp；验证 2MiB 恰好接受、+1 字节 413、空文件/伪造 SVG/文本/损坏图/超 4096px 或 16MP 拒绝；扩展名缺失或与真实格式不符但真实格式合法 → 接受并按真实格式处理（记 warning，Q8）；路径穿越文件名不进入存储名；EXIF orientation 与 RGBA 正确转换；最终 PNG 最长边≤512。
-- [ ] **Step 2：写生命周期失败测试。** write 生成随机 key，resolve 只接受严格格式且拒绝 `../`/斜杠/绝对路径；用真实 SQLite + AvatarService 验证 upload 在 DB 失败时删新留旧、成功后删旧；remove 在 DB 提交后才删文件；重复删除文件不报错；set_avatar(NULL) round-trip；**并发补偿（CAS，Q22）**：在 `set_avatar` 读旧值与条件 UPDATE 之间注入一次并发替换（确定性 hook，不靠线程），断言重试后返回的旧 key 正是被覆盖的那个；“本人上传 A”与“管理员代传 B”交错后，DB 指向的文件一定存在、被替换的文件一定被删、无孤儿文件；连续 3 次 CAS 失败时抛错且新文件被删。
-- [ ] **Step 3：确认 RED。** `PYTHONPATH=. uv run pytest tests/test_avatar_store.py -q`。
-- [ ] **Step 4：实现 Store、Service 与流式上限。** Store 使用临时目录/随机临时文件、原子 rename、`ImageOps.exif_transpose` 和现有 Pillow；Service 按第 4.3 节编排 DB 与文件补偿。不读取整个上传文件到内存，不跟随用户 filename 写路径，不新增依赖。
-- [ ] **Step 5：确认 GREEN 并提交。** 重跑本文件和 `test_upload_validation_logo.py`；提交 `feat(auth): 增加私有头像安全存储`。
+- [x] **Step 1：写失败测试。** 用 Pillow 在内存生成合法 jpg/jpeg/png/webp；验证 2MiB 恰好接受、+1 字节 413、空文件/伪造 SVG/文本/损坏图/超 4096px 或 16MP 拒绝；扩展名缺失或与真实格式不符但真实格式合法 → 接受并按真实格式处理（记 warning，Q8）；路径穿越文件名不进入存储名；EXIF orientation 与 RGBA 正确转换；最终 PNG 最长边≤512。
+- [x] **Step 2：写生命周期失败测试。** write 生成随机 key，resolve 只接受严格格式且拒绝 `../`/斜杠/绝对路径；用真实 SQLite + AvatarService 验证 upload 在 DB 失败时删新留旧、成功后删旧；remove 在 DB 提交后才删文件；重复删除文件不报错；set_avatar(NULL) round-trip；**并发补偿（CAS，Q22）**：在 `set_avatar` 读旧值与条件 UPDATE 之间注入一次并发替换（确定性 hook，不靠线程），断言重试后返回的旧 key 正是被覆盖的那个；“本人上传 A”与“管理员代传 B”交错后，DB 指向的文件一定存在、被替换的文件一定被删、无孤儿文件；连续 3 次 CAS 失败时抛错且新文件被删。
+- [x] **Step 3：确认 RED。** `PYTHONPATH=. uv run pytest tests/test_avatar_store.py -q`。
+- [x] **Step 4：实现 Store、Service 与流式上限。** Store 使用临时目录/随机临时文件、原子 rename、`ImageOps.exif_transpose` 和现有 Pillow；Service 按第 4.3 节编排 DB 与文件补偿。不读取整个上传文件到内存，不跟随用户 filename 写路径，不新增依赖。
+- [x] **Step 5：确认 GREEN 并提交。** 重跑本文件和 `test_upload_validation_logo.py`；提交 `feat(auth): 增加私有头像安全存储`。
 
 ## Task 4：当前用户资料与头像 API、CSRF 收紧
 

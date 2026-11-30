@@ -15,13 +15,14 @@ from __future__ import annotations
 from datetime import UTC
 from uuid import UUID
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.gateway.auth.models import User
 from app.gateway.auth.repositories.base import (
     MAX_LIST_PAGE_SIZE,
+    AvatarWriteConflictError,
     EmailAlreadyExistsError,
     UsernameAlreadyExistsError,
     UserNotFoundError,
@@ -33,6 +34,9 @@ from deerflow.persistence.user.model import UserRow
 # Names of the unique indexes a failed INSERT/UPDATE on ``users`` can hit.
 _EMAIL_UNIQUE_INDEX = "ix_users_email"
 _USERNAME_UNIQUE_INDEX = "uq_users_username_lower"
+
+# Compare-and-swap attempts for ``set_avatar`` before giving up (human-paced uploads: 3 is plenty).
+_AVATAR_CAS_ATTEMPTS = 3
 
 
 def _classify_unique_violation(exc: IntegrityError) -> str | None:
@@ -193,6 +197,26 @@ class SQLiteUserRepository(UserRepository):
                 raise
             await session.refresh(row)
             return self._row_to_user(row)
+
+    async def set_avatar(self, user_id: str, avatar_key: str | None) -> tuple[User, str | None]:
+        for _attempt in range(_AVATAR_CAS_ATTEMPTS):
+            async with self._sf() as session:
+                row = await session.get(UserRow, user_id)
+                if row is None:
+                    raise UserNotFoundError(f"User {user_id} no longer exists")
+                seen = row.avatar_url
+                # Compare-and-swap on the value we just read: it succeeds only if nobody replaced the
+                # avatar in between, so ``seen`` is exactly what this write overwrites. (``RETURNING``
+                # would hand back the *new* value, not the old one.) ``IS NOT DISTINCT FROM`` also
+                # matches NULL = NULL; SQLite renders it as ``IS``.
+                result = await session.execute(update(UserRow).where(UserRow.id == user_id, UserRow.avatar_url.is_not_distinct_from(seen)).values(avatar_url=avatar_key).execution_options(synchronize_session=False))
+                if result.rowcount == 1:
+                    await session.commit()
+                    # Nothing awaited after the commit: once the write is durable this call cannot fail,
+                    # so the caller never deletes the new file for a write that actually happened.
+                    return self._row_to_user(row).model_copy(update={"avatar_url": avatar_key}), seen
+                await session.rollback()  # lost the race (or the row vanished): re-read and try again
+        raise AvatarWriteConflictError(f"avatar of user {user_id} kept changing; gave up after {_AVATAR_CAS_ATTEMPTS} attempts")
 
     async def list_users(self, *, q: str, page: int, page_size: int) -> tuple[list[User], int]:
         if page < 1 or not 1 <= page_size <= MAX_LIST_PAGE_SIZE:
