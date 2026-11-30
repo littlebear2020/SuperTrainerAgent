@@ -1305,3 +1305,38 @@ async def test_upload_visual_rejects_frame_in_regen_inflight(tmp_path):
         router._regen_inflight.pop(("vg_upload", 1), None)
     assert _frame(task_dir, 1) == before
     assert sorted(p.name for p in (task_dir / "visuals").iterdir()) == before_files
+
+
+@pytest.mark.asyncio
+async def test_upload_visual_lock_recheck_when_regen_starts_mid_flight(tmp_path):
+    """校验与写入之间有 await（读文件、写盘）：期间同帧被 /regenerate 启动并写 running →
+    updater 锁内复核不得覆盖路径/清掉 running，调用方 409 并删掉刚上传的文件（TOCTOU，OCR 46326693093）。"""
+    import io
+
+    from starlette.datastructures import UploadFile
+
+    from app.gateway.routers import video_gen as router
+
+    svc = _make_service(tmp_path)
+    task_dir = _task_dir(tmp_path, "vg_toctou", "ai_image")
+    _route_svc(svc, "ai_image")
+    real_update = svc._update_storyboard
+
+    async def _racy_update(task_dir_: Path, updater) -> None:
+        # 模拟：上传校验通过后、写 storyboard 前，另一请求对该帧发起重生并写入 running
+        sb = json.loads((task_dir_ / "storyboard.json").read_text(encoding="utf-8"))
+        sb["frames"][1]["regen_state"] = "running"
+        sb["frames"][1]["regen_state_at"] = "2026-11-30T00:00:00+00:00"
+        (task_dir_ / "storyboard.json").write_text(json.dumps(sb, ensure_ascii=False), encoding="utf-8")
+        await real_update(task_dir_, updater)
+
+    svc._update_storyboard = _racy_update
+    # 1x1 真 PNG（魔数嗅探要认）：与 test_e2e_recompose 同一夹具
+    png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x00\x03\x00\x01\x5c\xcd\xff\x69\x00\x00\x00\x00IEND\xaeB`\x82"
+    up = UploadFile(filename="f.png", file=io.BytesIO(png), headers={"content-type": "image/png"})
+    with pytest.raises(HTTPException) as ei:
+        await router.upload_frame_visual(_make_route_request(svc), "vg_toctou", 1, file=up)
+    assert ei.value.status_code == 409
+    f = _frame(task_dir, 1)
+    assert f["regen_state"] == "running" and f["local_visual_path"] == "visuals/img_0001.png"
+    assert not (task_dir / "visuals" / "frame_001.png").exists()

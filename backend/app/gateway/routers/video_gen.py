@@ -3201,9 +3201,17 @@ async def upload_frame_visual(
     _visual_type = "image" if file.content_type.startswith("image/") else "video"
     _frame_index = frame_index
 
+    applied = [False]
+
     def _visual_updater(data: dict) -> None:
         frames = data.get("frames", [])
         if 0 <= _frame_index < len(frames):
+            # 2026-11-30 锁内复核（与 dismiss 同口径）：函数开头的在途校验基于快照，校验与写入之间有
+            # await（读文件、写盘）——期间同帧可能被 /regenerate 启动并写 running。此时不得改
+            # （否则覆盖其路径、pop 掉刚写入的 running，重生跟踪失真且 bg 回滚会覆盖上传引用），
+            # 调用方据此 409 并删掉刚落盘的上传文件。盘上状态也覆盖多进程部署下他进程发起的重生。
+            if frames[_frame_index].get("regen_state") == "running":
+                return
             frames[_frame_index]["local_visual_path"] = _local_path
             frames[_frame_index]["visual_type"] = _visual_type
             # Clear remote URL so Worker uses the local file
@@ -3214,8 +3222,12 @@ async def upload_frame_visual(
             frames[_frame_index].pop("regen_state", None)
             frames[_frame_index].pop("regen_error", None)
             frames[_frame_index].pop("preview_error", None)
+            applied[0] = True
 
     await svc._update_storyboard(task_dir, _visual_updater)
+    if not applied[0]:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(status_code=409, detail="该镜正在重新生成，请等待完成后再操作")
 
     # B2: track this frame as dirty (pending recompose)
     await svc.repo.add_dirty_frame(task_id, frame_index)
