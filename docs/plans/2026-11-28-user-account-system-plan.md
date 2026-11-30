@@ -387,10 +387,10 @@
 **Interfaces:**
 - Consumes: Task 5 admin API 与 Task 6 共享组件；本任务不提供预建/重置按钮，二者在 Task 11 接入同一页面。
 
-- [ ] **Step 1：写入口与列表失败测试。** 普通用户仍只有 account/appearance；admin 为 9 个 section 且可见用户管理；role 从 admin→user 时菜单和内容同帧收口。列表展示头像/username/未设置+邮箱前缀/email/role/created_at/normal，搜索、20 条分页、空态、加载和错误重试可用；卸载后重新挂载不得先渲染上一次的列表数据；**不卸载组件**、actor 从管理员 A 变为管理员 B（AuthProvider 的 `user.id` 变化）时，同帧清空旧列表并丢弃 A 的迟到响应。
-- [ ] **Step 2：写编辑行为失败测试。** 管理员可修改 username、上传和删除头像；成功后更新当前行；若目标是当前登录 admin，同时 refreshUser 更新侧边栏；失败保留弹窗和原行数据。
-- [ ] **Step 3：确认 RED 后实现。** 设置新增 `users` section（UsersIcon），不放 console；搜索时 page 重置 1，page_size 固定 20；列表数据用组件局部状态，以当前 `user.id` 作为列表组件 key/隔离键，请求携带发起时的 actor id、响应到达时 actor 已变则丢弃——**不跨账号留缓存**（登出不清 react-query 缓存是既有 backlog，列表含全员邮箱）；编辑 dialog 使用受控状态，关闭清理文件选择和错误，不写 localStorage。
-- [ ] **Step 4：写并运行管理端 Playwright。** 覆盖按邮箱/用户名搜索、分页、未设置显示、用户名纠错、代传/代删头像、普通用户入口隐藏（角色门控由 Vitest 补齐）。
+- [x] **Step 1：写入口与列表失败测试。** 普通用户仍只有 account/appearance；admin 为 9 个 section 且可见用户管理；role 从 admin→user 时菜单和内容同帧收口。列表展示头像/username/未设置+邮箱前缀/email/role/created_at/normal，搜索、20 条分页、空态、加载和错误重试可用；卸载后重新挂载不得先渲染上一次的列表数据；**不卸载组件**、actor 从管理员 A 变为管理员 B（AuthProvider 的 `user.id` 变化）时，同帧清空旧列表并丢弃 A 的迟到响应。
+- [x] **Step 2：写编辑行为失败测试。** 管理员可修改 username、上传和删除头像；成功后更新当前行；若目标是当前登录 admin，同时 refreshUser 更新侧边栏；失败保留弹窗和原行数据。
+- [x] **Step 3：确认 RED 后实现。** 设置新增 `users` section（UsersIcon），不放 console；搜索时 page 重置 1，page_size 固定 20；列表数据用组件局部状态，以当前 `user.id` 作为列表组件 key/隔离键，请求携带发起时的 actor id、响应到达时 actor 已变则丢弃——**不跨账号留缓存**（登出不清 react-query 缓存是既有 backlog，列表含全员邮箱）；编辑 dialog 使用受控状态，关闭清理文件选择和错误，不写 localStorage。
+- [x] **Step 4：写并运行管理端 Playwright。** 覆盖按邮箱/用户名搜索、分页、未设置显示、用户名纠错、代传/代删头像、普通用户入口隐藏（角色门控由 Vitest 补齐）。
 - [ ] **Step 5：运行 PR B 门禁并走 PR。** **先** `pre-commit run --files <本 PR 改动文件>`（格式化在前，理由见 Task 5 Step 4），再 `pnpm check && pnpm test`，目标 Playwright；后台跑 backend 全量确认前端阶段无回归；根 `make check` 全过。提交 `feat(account-admin): 增加设置内用户管理与资料纠错`；Batch B changelog 记录实际输出，按「五」的合入判据处理 OCR、CI 全绿后合入。
 
 ## Task 9：管理员预建普通账号、密码重置与一次性临时密码 API

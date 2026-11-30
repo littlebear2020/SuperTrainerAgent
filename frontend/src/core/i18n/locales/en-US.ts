@@ -985,6 +985,32 @@ export const enUS: Translations = {
       updated: "Password changed successfully",
     },
     signOut: "Sign Out",
+    users: {
+      title: "User Management",
+      description:
+        "View every account and correct usernames and avatars. Email, role and status can't be changed here.",
+      searchPlaceholder: "Search by email or username",
+      search: "Search",
+      columns: {
+        user: "User",
+        email: "Email",
+        role: "Role",
+        createdAt: "Created",
+        status: "Status",
+        actions: "Actions",
+      },
+      usernameNotSet: "Not set",
+      statusNormal: "Normal",
+      edit: "Edit",
+      empty: "No matching users",
+      retry: "Retry",
+      pagePrev: "Previous",
+      pageNext: "Next",
+      pageInfo: (page: number, totalPages: number, total: number) =>
+        `Page ${page} of ${totalPages} · ${total} users`,
+      editTitle: "Edit user",
+      editDescription: "Correct this user's username and avatar.",
+    },
   },
 
   // Chats
@@ -1108,6 +1134,7 @@ export const enUS: Translations = {
     description: "Adjust how Trainer AI looks and behaves for you.",
     sections: {
       account: "Account",
+      users: "User Management",
       appearance: "Appearance",
       memory: "Memory",
       tools: "Tools",
