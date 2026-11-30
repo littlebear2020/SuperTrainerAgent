@@ -1,5 +1,6 @@
 """Tests for CSRF middleware."""
 
+import pytest
 from fastapi import FastAPI
 from starlette.testclient import TestClient
 
@@ -22,7 +23,50 @@ def _make_app() -> FastAPI:
     async def protected_mutation():
         return {"ok": True}
 
+    @app.patch("/api/v1/auth/me")
+    async def patch_me():
+        return {"ok": True}
+
+    @app.post("/api/v1/auth/me/avatar")
+    async def upload_my_avatar():
+        return {"ok": True}
+
+    @app.delete("/api/v1/auth/me/avatar")
+    async def delete_my_avatar():
+        return {"ok": True}
+
     return app
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("PATCH", "/api/v1/auth/me"),
+        ("PATCH", "/api/v1/auth/me/"),  # 尾斜杠不能绕过
+        ("POST", "/api/v1/auth/me/avatar"),
+        ("DELETE", "/api/v1/auth/me/avatar"),
+    ],
+)
+def test_profile_mutations_no_longer_exempt_from_csrf(method, path):
+    """/api/v1/auth/me 不再有「全方法豁免」：已认证的资料写接口一律要 Double Submit。"""
+    client = TestClient(_make_app(), base_url="https://deerflow.example")
+
+    missing = client.request(method, path, headers={"Origin": "https://deerflow.example"}, follow_redirects=False)
+    assert missing.status_code == 403
+    assert missing.json()["detail"] == "CSRF token missing. Include X-CSRF-Token header."
+
+    client.cookies.set("csrf_token", "known-token")
+    ok = client.request(method, path, headers={"Origin": "https://deerflow.example", "X-CSRF-Token": "known-token"}, follow_redirects=False)
+    assert ok.status_code in (200, 307), ok.text  # 307 = Starlette 的尾斜杠重定向，已过 CSRF 这一关
+    mismatch = client.request(method, path, headers={"Origin": "https://deerflow.example", "X-CSRF-Token": "different"}, follow_redirects=False)
+    assert mismatch.status_code == 403 and mismatch.json()["detail"] == "CSRF token mismatch."
+
+
+def test_login_and_register_remain_exempt_from_the_double_submit_token():
+    """不扩大也不收紧既有的认证入口豁免。"""
+    client = TestClient(_make_app(), base_url="https://deerflow.example")
+    for path in ("/api/v1/auth/login/local", "/api/v1/auth/register"):
+        assert client.post(path, headers={"Origin": "https://deerflow.example"}).status_code == 200
 
 
 def test_auth_post_rejects_cross_origin_browser_request():

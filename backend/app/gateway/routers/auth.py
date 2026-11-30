@@ -18,6 +18,7 @@ from app.gateway.auth import (
 )
 from app.gateway.auth.config import get_auth_config
 from app.gateway.auth.errors import AuthErrorCode, AuthErrorResponse
+from app.gateway.auth.serializers import user_to_response
 from app.gateway.csrf_middleware import (
     CSRF_COOKIE_NAME,
     generate_csrf_token,
@@ -356,7 +357,7 @@ async def register(request: Request, response: Response, body: RegisterRequest):
     token = create_access_token(str(user.id), token_version=user.token_version)
     _set_session_cookie(response, token, request)
 
-    return UserResponse(id=str(user.id), email=user.email, system_role=user.system_role)
+    return user_to_response(user)
 
 
 @router.post("/logout", response_model=MessageResponse)
@@ -426,7 +427,7 @@ async def change_password(request: Request, response: Response, body: ChangePass
 async def get_me(request: Request):
     """Get current authenticated user info."""
     user = await get_current_user_from_request(request)
-    return UserResponse(id=str(user.id), email=user.email, system_role=user.system_role, needs_setup=user.needs_setup)
+    return user_to_response(user)
 
 
 # Per-IP cache: ip → (timestamp, result_dict).
@@ -535,7 +536,7 @@ async def initialize_admin(request: Request, response: Response, body: Initializ
     token = create_access_token(str(user.id), token_version=user.token_version)
     _set_session_cookie(response, token, request)
 
-    return UserResponse(id=str(user.id), email=user.email, system_role=user.system_role)
+    return user_to_response(user)
 
 
 # ── Invite Code Helpers & Admin Endpoints ──────────────────────────────────

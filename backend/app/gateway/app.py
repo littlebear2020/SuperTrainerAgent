@@ -19,6 +19,7 @@ from app.gateway.routers import (
     assets,
     assistants_compat,
     auth,
+    auth_profile,
     channels,
     console,
     content_tasks,
@@ -808,6 +809,9 @@ This gateway provides custom endpoints for models, MCP configuration, skills, an
 
     # Auth API is mounted at /api/v1/auth
     app.include_router(auth.router)
+
+    # Current-user profile (display name, private avatar) — also under /api/v1/auth
+    app.include_router(auth_profile.router)
 
     # Feedback API is mounted at /api/threads/{thread_id}/runs/{run_id}/feedback
     app.include_router(feedback.router)

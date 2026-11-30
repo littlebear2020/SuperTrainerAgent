@@ -293,12 +293,12 @@
 - Consumes: `get_avatar_service()` 处理上传/删除的事务编排，`AvatarStore.resolve()` 只负责已认证 GET 的文件定位。
 - Produces: `user_to_response(user: User) -> UserResponse`，把内部 avatar key 转成带版本号的受保护 URL；实现 Task 6 的 /me、PATCH、self avatar 和 GET avatar 契约。
 
-- [ ] **Step 1：写 API 失败测试。** 使用真实 SQLite + AuthMiddleware + CSRFMiddleware：/me 新字段；PATCH trim 成功、422/409、邮箱不变；上传后 GET 200 PNG、URL 版本变化、刷新仍可读取；`v` 四组——缺失、格式错误、旧版本 → 404，当前版本 → 200；DELETE 后 GET 404（旧 `v` 亦 404）、再次 DELETE 仍 200；其他登录用户 GET 200、匿名 401；私有缓存/nosniff/Vary 头正确。
-- [ ] **Step 2：写安全失败测试。** PATCH /me 无 CSRF 403、正确 CSRF 才进入校验；POST/DELETE avatar 同样检查；PATCH /me 带未知字段 422（`extra_forbidden`，FastAPI 默认列表形态）；非法 id 422、目标不存在 404；所有响应不含 password_hash；错误 detail code 与第四节一致。
-- [ ] **Step 3：确认 RED。** `PYTHONPATH=. uv run pytest tests/test_auth_profile_routes.py tests/test_csrf_middleware.py tests/test_auth_middleware.py -q`。
-- [ ] **Step 4：实现路由与序列化。** auth.py 的 GET /me、register、initialize 改用统一序列化器 `user_to_response`（新 router 的端点同样只用它）；新 router 挂载到 app；删除 `/me` 的特殊 CSRF 豁免但不动登录/注册等豁免；结构化错误码加入 AuthErrorCode；PATCH /me 请求模型 `extra="forbid"`。
-- [ ] **Step 5：确认 GREEN 与认证回归。** 重跑上述文件以及 `test_auth.py test_auth_type_system.py test_initialize_admin.py test_csrf_token_endpoint.py test_admin_dependency.py test_harness_boundary.py`。
-- [ ] **Step 6：提交。** 提交 `feat(auth): 开放当前用户资料与私有头像接口`（PR A 全量门禁在 Task 5 Step 4）。
+- [x] **Step 1：写 API 失败测试。** 使用真实 SQLite + AuthMiddleware + CSRFMiddleware：/me 新字段；PATCH trim 成功、422/409、邮箱不变；上传后 GET 200 PNG、URL 版本变化、刷新仍可读取；`v` 四组——缺失、格式错误、旧版本 → 404，当前版本 → 200；DELETE 后 GET 404（旧 `v` 亦 404）、再次 DELETE 仍 200；其他登录用户 GET 200、匿名 401；私有缓存/nosniff/Vary 头正确。
+- [x] **Step 2：写安全失败测试。** PATCH /me 无 CSRF 403、正确 CSRF 才进入校验；POST/DELETE avatar 同样检查；PATCH /me 带未知字段 422（`extra_forbidden`，FastAPI 默认列表形态）；非法 id 422、目标不存在 404；所有响应不含 password_hash；错误 detail code 与第四节一致。
+- [x] **Step 3：确认 RED。** `PYTHONPATH=. uv run pytest tests/test_auth_profile_routes.py tests/test_csrf_middleware.py tests/test_auth_middleware.py -q`。
+- [x] **Step 4：实现路由与序列化。** auth.py 的 GET /me、register、initialize 改用统一序列化器 `user_to_response`（新 router 的端点同样只用它）；新 router 挂载到 app；删除 `/me` 的特殊 CSRF 豁免但不动登录/注册等豁免；结构化错误码加入 AuthErrorCode；PATCH /me 请求模型 `extra="forbid"`。
+- [x] **Step 5：确认 GREEN 与认证回归。** 重跑上述文件以及 `test_auth.py test_auth_type_system.py test_initialize_admin.py test_csrf_token_endpoint.py test_admin_dependency.py test_harness_boundary.py`。
+- [x] **Step 6：提交。** 提交 `feat(auth): 开放当前用户资料与私有头像接口`（PR A 全量门禁在 Task 5 Step 4）。
 
 ## Task 5：管理端用户列表与用户名/头像纠错 API
 

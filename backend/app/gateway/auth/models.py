@@ -38,12 +38,27 @@ class User(BaseModel):
 
 
 class UserResponse(BaseModel):
-    """Response model for user info endpoint."""
+    """Response model for user info endpoint.
+
+    Always built through ``serializers.user_to_response`` — never by hand — so the avatar key
+    is turned into its versioned, login-protected URL in exactly one place.
+    """
 
     id: str
     email: str
     system_role: Literal["admin", "user"]
     needs_setup: bool = False
+    must_change_password: bool = False
+    username: str | None = None
+    avatar_url: str | None = None
+
+
+class UsernameUpdateRequest(BaseModel):
+    """Body of PATCH /me and of the admin user-update route: just the new display name."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    username: str
 
 
 class InviteConfigResponse(BaseModel):
