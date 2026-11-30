@@ -36,20 +36,50 @@ drift, ``safe_add_column`` compares the existing column's ``nullable`` /
 vs ``JSONB``) as equivalent to avoid false positives while still catching
 wholesale type mismatches like ``TEXT`` vs ``JSON``. We do not auto-repair --
 a warning is enough for operators to notice and decide.
+
+Expression indexes
+------------------
+
+``safe_create_index`` / ``safe_drop_index`` accept SQL expressions in
+*columns* (e.g. ``sa.text("lower(username)")``). SQLAlchemy cannot reflect
+expression indexes on SQLite, so on that dialect index existence is read from
+``sqlite_master`` (``_existing_index_names``); for the same reason a SQLite
+``batch_alter_table`` that rebuilds a table silently drops its expression
+indexes -- a revision that does so must recreate them itself.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 
 import sqlalchemy as sa
 from alembic import op
 
 logger = logging.getLogger(__name__)
 
+# Reflected/declared spellings of Boolean defaults that mean the same thing
+# (SQLite ``0``/``1`` vs Postgres ``false``/``true``); see ``_normalize_default``.
+_BOOLEAN_DEFAULT_ALIASES = {"0": "false", "1": "true"}
+
 
 def _inspector():
     return sa.inspect(op.get_bind())
+
+
+def _existing_index_names(table: str) -> set[str]:
+    """Names of every index on *table*, expression indexes included.
+
+    SQLAlchemy's SQLite reflection skips expression-based indexes (it warns and
+    leaves them out of ``get_indexes()``), so on SQLite the names are read
+    straight from ``sqlite_master``. Other dialects keep the inspector path --
+    Postgres reflects expression indexes by name.
+    """
+    bind = op.get_bind()
+    if bind.dialect.name == "sqlite":
+        rows = bind.execute(sa.text("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = :t"), {"t": table})
+        return {row[0] for row in rows}
+    return {ix["name"] for ix in _inspector().get_indexes(table)}
 
 
 def _normalize_default(value: object) -> str | None:
@@ -82,6 +112,12 @@ def _normalize_default(value: object) -> str | None:
     # carries the bare literal. Normalize both to the unquoted form.
     if len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
         text = text[1:-1]
+    # Boolean literals: SQLite reflects ``DEFAULT 0/1`` while Postgres reflects
+    # ``false/true`` and the model side says ``sa.false()``/``sa.true()``. Fold
+    # the pairs together so a Boolean ``server_default`` never drift-warns on a
+    # DB the revision (or ``create_all``) created itself.
+    lowered = text.lower()
+    text = _BOOLEAN_DEFAULT_ALIASES.get(lowered, lowered if lowered in ("true", "false") else text)
     return text or None
 
 
@@ -109,7 +145,14 @@ def _normalize_type(value: object) -> str:
 # proven to be a false positive in a deployment -- not pre-emptively, since
 # overly broad equivalence would re-open the silent-drift hole this helper
 # exists to close.
-_EQUIVALENT_TYPE_FAMILIES: tuple[frozenset[str], ...] = (frozenset({"JSON", "JSONB"}),)
+_EQUIVALENT_TYPE_FAMILIES: tuple[frozenset[str], ...] = (
+    frozenset({"JSON", "JSONB"}),
+    # ``sa.String`` is the generic spelling of VARCHAR on every dialect: the
+    # model/revision side normalizes to STRING while reflection says VARCHAR.
+    # Proven false positive: re-running ``r1a2b3c4d5e6`` on a DB that already
+    # has its columns (app rollback then roll-forward) warned on every String column.
+    frozenset({"STRING", "VARCHAR"}),
+)
 
 
 def _type_equivalent(actual: object, desired: object) -> bool:
@@ -195,19 +238,25 @@ def safe_drop_column(table: str, column_name: str) -> None:
         batch.drop_column(column_name)
 
 
-def safe_create_index(table: str, index_name: str, columns: list[str], *, unique: bool = False, **kw) -> None:
+def safe_create_index(table: str, index_name: str, columns: Sequence[str | sa.sql.ClauseElement], *, unique: bool = False, **kw) -> None:
     """``op.create_index`` that no-ops when the table or index is already there.
 
     Local counterpart to ``safe_add_column`` for the index case. The
     ``ensure_*_schema`` patches created some indexes by hand (see
     ``ensure_writer_versions_unique``), so an index revision must tolerate
     finding its index already present.
+
+    *columns* may mix column names with SQL expressions (``sa.text("lower(username)")``)
+    for functional indexes. Existence is decided by index **name** only -- a
+    same-named index with a different definition is left alone, not silently
+    "fixed" (so no ``CREATE INDEX IF NOT EXISTS``). On SQLite the names come
+    from ``sqlite_master`` because the SQLAlchemy inspector skips expression
+    indexes; without that a second run would try to recreate one and fail.
     """
     insp = _inspector()
     if table not in insp.get_table_names():
         return
-    existing = {ix["name"] for ix in insp.get_indexes(table)}
-    if index_name in existing:
+    if index_name in _existing_index_names(table):
         return
     op.create_index(index_name, table, columns, unique=unique, **kw)
 
@@ -217,13 +266,14 @@ def safe_drop_index(table: str, index_name: str) -> None:
 
     A bare ``op.drop_index`` explodes on a partially rolled-back DB (index
     already dropped by hand, column still present), which aborts the whole
-    downgrade. Mirror ``safe_drop_column``: check first, drop second.
+    downgrade. Mirror ``safe_drop_column``: check first, drop second. Uses the
+    same name lookup as ``safe_create_index`` so expression indexes on SQLite
+    are found (and therefore dropped) too.
     """
     insp = _inspector()
     if table not in insp.get_table_names():
         return
-    existing = {ix["name"] for ix in insp.get_indexes(table)}
-    if index_name not in existing:
+    if index_name not in _existing_index_names(table):
         return
     op.drop_index(index_name, table_name=table)
 
