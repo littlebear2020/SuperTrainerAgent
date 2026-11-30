@@ -110,3 +110,15 @@ def test_coverage_without_first_error_has_fallback():
     msg = to_user_message(RuntimeError("coverage too low: 3/10 frames"))
     assert "成功率过低" in msg
     assert "服务商" not in msg
+
+
+def test_user_facing_error_passes_through_without_parameter_prefix():
+    """P3-2（2026-11-30）：字幕升级失败是面向用户的可操作文案（「…请重新生成配音后再合成」），
+    ValueError 兜底会给它加「参数或配置错误：」前缀误导用户；带 user_facing 标记的异常原文透传，
+    普通 ValueError 仍加前缀。"""
+    from app.gateway._shared.task_framework.error_messages import to_user_message
+    from app.gateway.video_gen.service import SubtitleUpgradeError
+
+    msg = "字幕升级失败：第 3 镜等 2 镜缺少音频时长，无法重排字幕；请重新生成配音后再合成"
+    assert to_user_message(SubtitleUpgradeError(msg)) == msg
+    assert to_user_message(ValueError("bad config")) == "参数或配置错误：bad config"

@@ -776,8 +776,11 @@ export function RemotionCourseStoryboard({ taskId }: { taskId: string }) {
       {
         startedAt?: string;
         mode?: RegenMode;
-        /** 首见 running 时该帧的 visual_committed：模式未知时起始已为 true 的不算本轮提交画面 */
+        /** 首次从服务端看到该帧 running 时的 visual_committed：模式未知时只认「明确 false → true」的翻转
+         *  （缓存常过期——本页只在有帧 running 时才轮询——202 受理时不能从缓存取起始值） */
         committedAtStart?: boolean | null;
+        /** 已从服务端观察到本轮 running（此后不再改写起始值） */
+        seenRunning?: boolean;
       }
     >(),
   );
@@ -786,12 +789,9 @@ export function RemotionCourseStoryboard({ taskId }: { taskId: string }) {
       regenTrackedRef.current.set(frameIndex, {
         startedAt: accepted.started_at ?? undefined,
         mode: accepted.status === "started" ? accepted.mode : undefined,
-        committedAtStart: qc
-          .getQueryData<StoryboardData>([STORYBOARD_KEY, taskId])
-          ?.frames?.find((fr) => fr.index === frameIndex)?.visual_committed,
       });
     },
-    [qc, taskId],
+    [],
   );
   // 批量重生配音在途：逐帧 running 由音频设置区 watcher 反馈，本页不逐帧跟踪
   const batchAudioRunning = task?.payload?.audio_regen_running === true;
@@ -804,11 +804,17 @@ export function RemotionCourseStoryboard({ taskId }: { taskId: string }) {
     }
     for (const f of storyboard?.frames ?? []) {
       if (f.regen_state === "running") {
-        if (!regenTrackedRef.current.has(f.index)) {
+        const tracked = regenTrackedRef.current.get(f.index);
+        if (!tracked) {
           regenTrackedRef.current.set(f.index, {
             startedAt: f.regen_state_at ?? undefined,
             committedAtStart: f.visual_committed,
+            seenRunning: true,
           });
+        } else if (!tracked.seenRunning) {
+          // 本页发起（started / already_running）的轮次：首次从服务端看到 running 时记下起始值
+          tracked.committedAtStart = f.visual_committed;
+          tracked.seenRunning = true;
         }
         continue;
       }
@@ -825,7 +831,7 @@ export function RemotionCourseStoryboard({ taskId }: { taskId: string }) {
       // 模式未知时 visual_committed 跨轮次残留，起始已为 true 的不算本轮。纯配音阶段的终态不在此提示。
       const visualCommitted =
         f.visual_committed === true &&
-        (tracked.mode !== undefined || tracked.committedAtStart !== true);
+        (tracked.mode !== undefined || tracked.committedAtStart === false);
       const visualRound =
         tracked.mode !== undefined ||
         visualCommitted ||

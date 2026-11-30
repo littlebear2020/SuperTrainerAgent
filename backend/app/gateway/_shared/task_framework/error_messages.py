@@ -94,6 +94,10 @@ def to_user_message(exc: BaseException | str, *, limit: int = 500) -> str:
             return "分镜生成超时，请重试；已完成批次会被复用"[:limit]
         return "分镜生成超时，请重试"[:limit]
     raw = str(exc)
+    # 2026-11-30（P3-2）：异常自带 ``user_facing = True`` 表示消息本身就是面向用户的可操作文案
+    # （如字幕升级失败「…请重新生成配音后再合成」），不走模式映射、不加「参数或配置错误：」前缀。
+    if isinstance(exc, BaseException) and getattr(exc, "user_facing", False):
+        return raw[:limit]
     if not raw.strip():
         if isinstance(exc, BaseException):
             raw = type(exc).__name__
