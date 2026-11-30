@@ -25,7 +25,9 @@
 - Task 8：同一组命令（含新增 `user-management-page` / `edit-user-dialog` / 9 段设置菜单）→ `Test Files 13 passed (13)`、`Tests 182 passed (182)`，且这 13 个文件输出无任何警告/噪声（全量日志里的 `ECONNREFUSED ::1:3000`、`blob:mock` 来自存量用例，与本批无关）；i18n → `782 个叶子全活`；`pnpm check:dead`（knip）→ 仅存量的 `knip.json` 配置提示。**变异验证**：去掉 `UserManagementPage` 的 `key={user.id}` → 「同帧清空」与「丢弃前一位管理员的迟到响应」两个用例真红；把 `settled` 改成总是取最近一次结果 → 「换页时不显示上一页的行」真红。
 - Playwright（复用 `.next` 构建、手动起服务、用未入库的临时配置 `frontend/playwright.manual.config.ts`，以免每次都重跑 `pnpm build`）：`pnpm exec playwright test --config playwright.manual.config.ts tests/e2e/account-profile.spec.ts` → `7 passed`；`tests/e2e/user-management.spec.ts` → `8 passed`（第一次 `14 passed, 1 failed`：管理员自编辑用例的 mock id 与合成用户 id 不一致，见裁定，已修）。**变异验证**：让头像读取返回非图片 404 → 上传用例真红（头像回落成首字、`<img>` 不存在）；用「404 + 合法 PNG 字节」做的第一次变异**没有**变红（浏览器仍会解码合法图片），已换成非图片 body。
 - 提交前门禁（Task 8 Step 5，先 `pre-commit run --files …` 无文件被改写，再跑全量）：`cd frontend && pnpm check` → `✖ 120 problems (0 errors, 120 warnings)`（与基线一致，本批 0 新增告警）、`All matched files use Prettier code style!`、`pnpm-check exit=0`；`pnpm test` → `Test Files 317 passed (317)`、`Tests 2401 passed (2401)`、`pnpm-test exit=0`。
-- （`pnpm perf:check`、后端全量 pytest、根 `make check` 结果见下，合入前补全）
+- 性能预算（Task 8 Step 5）：`cd frontend && pnpm perf:check`（生产构建 + 路由资源量，与 `performance-budgets.json` 比对）→ `perf-check exit=0`；`/` JS 757242 B（预算 850000）、`/workspace/chats` JS 3303536 B（3750000）、`/workspace/chats/<id>` JS 3607425 B（4100000）、`/workspace/video-gen` JS 3628500 B（4100000）、`/workspace/writer` JS 3805403 B（4350000），各路由 CSS 均 ≤ 262808 B（预算 300000）。
+- 后端全量回归（`git diff --stat 20104fdf HEAD -- backend` 为空：本批不含后端改动，此次是 PR A 之上的基线确认）：`cd backend && DEER_FLOW_HOME=<临时目录> CI=true uv run pytest tests/ -q -p no:cacheprovider -x -n 4` → `10885 passed, 96 skipped, 557 warnings in 588.97s (0:09:48)`、`pytest-full exit=0`。
+- 根 `make check` → ruff `All checks passed!` + `1365 files already formatted`；前端 `✖ 120 problems (0 errors, 120 warnings)`、`All matched files use Prettier code style!`；knip 仅存量 `knip.json` 配置提示；`i18n key 存活检测通过：782 个叶子全活。`；`OK 仓库治理约定全过`；`make-check exit=0`。
 
 ## 未验证项
 
