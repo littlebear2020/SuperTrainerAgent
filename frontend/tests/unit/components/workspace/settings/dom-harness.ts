@@ -50,6 +50,17 @@ export function structuredError(
   return jsonResponse(status, { detail: { code, message } });
 }
 
+/** A promise settled from the outside: lets a test hold a response "in flight" and release it later. */
+export function deferred<T = Response>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 export interface RecordedCall {
   method: string;
   /** Path without the query string. */

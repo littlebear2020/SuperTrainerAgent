@@ -19,6 +19,20 @@ export const userSchema = z.object({
 
 export type User = z.infer<typeof userSchema>;
 
+/**
+ * What a successful login (or registration) answers with — only the parts the login page acts on.
+ *
+ * The two flags say whether the account must set a new password before anything else; a login
+ * response carries `expires_in` and a registration response is a whole user, so everything is
+ * optional and unknown keys are ignored. An unreadable body is treated as "nothing pending": the
+ * workspace layout re-checks the flags on the server, so that costs one extra redirect, never a bypass.
+ */
+export const loginResponseSchema = z.object({
+  expires_in: z.number().optional(),
+  needs_setup: z.boolean().nullish(),
+  must_change_password: z.boolean().nullish(),
+});
+
 // ── SSR auth result (tagged union) ────────────────────────────────
 
 export type AuthResult =
@@ -59,6 +73,14 @@ const AUTH_ERROR_CODES = [
   "avatar_unsupported_type",
   "avatar_invalid",
   "avatar_not_found",
+  // Admin-created accounts, password resets and the forced password change
+  "email_required",
+  "initial_password_invalid",
+  "admin_target_forbidden",
+  "password_change_required",
+  "password_setup_not_required",
+  "password_reuse",
+  "password_state_conflict",
 ] as const;
 
 export type AuthErrorCode = (typeof AUTH_ERROR_CODES)[number];

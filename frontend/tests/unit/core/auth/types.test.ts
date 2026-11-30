@@ -9,7 +9,12 @@
 
 import { describe, expect, it } from "vitest";
 
-import { parseAuthError, type User, userSchema } from "@/core/auth/types";
+import {
+  loginResponseSchema,
+  parseAuthError,
+  type User,
+  userSchema,
+} from "@/core/auth/types";
 
 // 编译期守卫：旧夹具形态必须仍是合法的 User。
 const legacyFixture: User = {
@@ -99,5 +104,59 @@ describe("parseAuthError knows the profile error codes", () => {
     expect(
       parseAuthError({ detail: { code: "made_up", message: "x" } }).code,
     ).toBe("invalid_credentials");
+  });
+});
+
+describe("parseAuthError knows the account-creation and forced-password codes", () => {
+  it.each([
+    "email_required",
+    "initial_password_invalid",
+    "admin_target_forbidden",
+    "password_change_required",
+    "password_setup_not_required",
+    "password_reuse",
+    "password_state_conflict",
+  ])("keeps %s from the FastAPI detail envelope", (code) => {
+    expect(
+      parseAuthError({ detail: { code, message: "server text" } }),
+    ).toEqual({ code, message: "server text" });
+  });
+});
+
+describe("loginResponseSchema", () => {
+  it("reads both forced-change flags from the login response", () => {
+    expect(
+      loginResponseSchema.parse({
+        expires_in: 604800,
+        needs_setup: false,
+        must_change_password: true,
+      }),
+    ).toMatchObject({ must_change_password: true, needs_setup: false });
+  });
+
+  it("accepts the pre-upgrade shape that has no must_change_password", () => {
+    const parsed = loginResponseSchema.parse({
+      expires_in: 604800,
+      needs_setup: true,
+    });
+    expect(parsed.needs_setup).toBe(true);
+    expect(parsed.must_change_password).toBeUndefined();
+  });
+
+  it("also accepts the register response, which is a user and has no expires_in", () => {
+    expect(
+      loginResponseSchema.safeParse({
+        id: "u-1",
+        email: "a@b.co",
+        system_role: "user",
+        needs_setup: false,
+        must_change_password: false,
+      }).success,
+    ).toBe(true);
+  });
+
+  it("rejects something that is not an object", () => {
+    expect(loginResponseSchema.safeParse(null).success).toBe(false);
+    expect(loginResponseSchema.safeParse("ok").success).toBe(false);
   });
 });

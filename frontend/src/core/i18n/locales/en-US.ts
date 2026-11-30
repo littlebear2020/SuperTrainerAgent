@@ -914,9 +914,9 @@ export const enUS: Translations = {
     confirmPlaceholder: "Confirm password",
     createAdminAccount: "Create Admin Account",
     creating: "Creating account...",
-    completeSetupSubtitle: "Complete admin account setup",
-    completeSetupHint: "Set your real email and a new password.",
-    yourEmailPlaceholder: "Your email",
+    completeSetupSubtitle: "Set a new password",
+    completeSetupHint:
+      "You are signed in with a password an administrator set for you. Choose a new one to continue — your login email stays the same.",
     currentPasswordPlaceholder: "Current password",
     newPasswordPlaceholder: "New password",
     confirmNewPlaceholder: "Confirm new password",
@@ -926,6 +926,13 @@ export const enUS: Translations = {
     forgotPassword: "Forgot password?",
     forgotPasswordHint:
       "Please contact your administrator to reset your password.",
+    passwordReuse: "The new password must be different from the current one",
+    passwordTooCommon:
+      "That password is too common. Please choose a stronger one",
+    sessionEndedTitle: "Your session has ended",
+    sessionEndedHint:
+      "An administrator may have reset your password again, or you signed out somewhere else. Sign in again with your latest password.",
+    signInAgain: "Sign in again",
   },
 
   // Account settings (用户账号系统)
@@ -959,6 +966,11 @@ export const enUS: Translations = {
       forbidden: "You don't have permission to do this",
       notFound: "User not found",
       generic: "Something went wrong. Please try again",
+      initialPasswordInvalid:
+        "The initial password must be at least 8 characters and not a commonly used password",
+      emailAlreadyExists: "That email address is already registered",
+      adminTargetForbidden:
+        "Administrator passwords can't be reset here — use the command line on the server",
     },
     invite: {
       title: "Invite Code",
@@ -988,7 +1000,7 @@ export const enUS: Translations = {
     users: {
       title: "User Management",
       description:
-        "View every account and correct usernames and avatars. Email, role and status can't be changed here.",
+        "View every account, correct usernames and avatars, create regular accounts and reset their passwords. Email, role and status can't be changed here.",
       searchPlaceholder: "Search by email or username",
       search: "Search",
       columns: {
@@ -1010,6 +1022,32 @@ export const enUS: Translations = {
         `Page ${page} of ${totalPages} · ${total} users`,
       editTitle: "Edit user",
       editDescription: "Correct this user's username and avatar.",
+      create: "New user",
+      createDescription:
+        "Pre-create a regular account. You choose the initial password; the user must change it at first sign-in.",
+      createInitialPassword: "Initial password",
+      createInitialPasswordHint:
+        "At least 8 characters, not a commonly used password. It is never shown again — note it down and hand it over through a secure channel.",
+      createUsername: "Username (optional)",
+      createRoleNote:
+        "The account is always a regular user and does not use an invite code.",
+      createSubmit: "Create account",
+      createdNotice: (email: string) =>
+        `Account created for ${email}. Give the user this login email and the initial password; they must change the password at first sign-in.`,
+      confirmTitle: "Create this account?",
+      confirmWarning:
+        "Once created, the email can't be changed and the account can't be deleted. Check the address above character by character.",
+      confirmFinalNote:
+        "The login email shown after creation is the final one (the domain part is lower-cased).",
+      confirmBack: "Go back",
+      confirmCreate: "Create",
+      reset: "Reset password",
+      resetConfirm: (email: string) =>
+        `Reset the password for ${email}? Every device this user is signed in on is signed out immediately, and the next sign-in has to use the temporary password and then choose a new one.`,
+      resetConfirmAction: "Reset password",
+      resetResultTitle: "Temporary password",
+      resetResultHint:
+        "This password is shown only once and can't be viewed again after you close this dialog. Copy it and hand it over through a secure channel; if it is lost, reset again.",
     },
   },
 

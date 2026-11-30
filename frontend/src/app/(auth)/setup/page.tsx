@@ -7,20 +7,26 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { FlickeringGrid } from "@/components/ui/flickering-grid";
 import { Input } from "@/components/ui/input";
-import { getCsrfHeaders } from "@/core/api/fetcher";
+import { AccountApiError, completePasswordSetup } from "@/core/account/api";
+import { describeAccountError } from "@/core/account/messages";
+import { requiresPasswordSetup } from "@/core/account/profile";
 import { useAuth } from "@/core/auth/AuthProvider";
+import { looksLikeEmail } from "@/core/auth/email";
 import { parseAuthError } from "@/core/auth/types";
 import { useI18n } from "@/core/i18n/hooks";
 import { cn } from "@/lib/utils";
 
-type SetupMode = "loading" | "init_admin" | "change_password";
-
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/**
+ * `init_admin` — an unauthenticated visitor on a system with no administrator yet: create the first one.
+ * `forced_password` — an account that must set a new password before anything else (created or reset
+ * by an administrator or the CLI): new password + confirmation, nothing else.
+ */
+type SetupMode = "loading" | "init_admin" | "forced_password";
 
 export default function SetupPage() {
   const { t } = useI18n();
   const router = useRouter();
-  const { user, isAuthenticated } = useAuth();
+  const { user, isAuthenticated, refreshUser } = useAuth();
   const { theme, resolvedTheme } = useTheme();
   const [mode, setMode] = useState<SetupMode>("loading");
 
@@ -34,18 +40,19 @@ export default function SetupPage() {
     email?: string;
     password?: string;
     confirmPassword?: string;
-    currentPassword?: string;
   }>({});
   const [loading, setLoading] = useState(false);
 
-  // --- Change-password mode only ---
-  const [currentPassword, setCurrentPassword] = useState("");
+  // --- Forced-password mode only ---
+  // The session died under the form (an admin reset the account again, or it signed out elsewhere):
+  // the form is replaced by an explanation, because nothing typed into it can be submitted any more.
+  const [sessionEnded, setSessionEnded] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
 
-    if (isAuthenticated && user?.needs_setup) {
-      setMode("change_password");
+    if (isAuthenticated && requiresPasswordSetup(user)) {
+      setMode("forced_password");
     } else if (!isAuthenticated) {
       // Check if the system has no users yet
       void fetch("/api/v1/auth/setup-status")
@@ -71,7 +78,7 @@ export default function SetupPage() {
           if (!cancelled) setMode("init_admin");
         });
     } else {
-      // Authenticated but needs_setup is false — already set up
+      // Authenticated and nothing left to set up
       router.push("/workspace");
     }
 
@@ -89,7 +96,7 @@ export default function SetupPage() {
     const errs: typeof fieldErrors = {};
     if (!email.trim()) {
       errs.email = t.auth.emailRequired;
-    } else if (!EMAIL_RE.test(email.trim())) {
+    } else if (!looksLikeEmail(email)) {
       errs.email = t.auth.emailInvalid;
     }
     if (newPassword.length < 8) {
@@ -128,18 +135,19 @@ export default function SetupPage() {
     }
   };
 
-  // ── Change-password handler ────────────────────────────────────────
-  const handleChangePassword = async (e: React.SubmitEvent) => {
+  // ── Forced password change handler ─────────────────────────────────
+  // The session is the proof of identity, so only the new password is asked for and sent.
+  const finishSetup = async () => {
+    await refreshUser();
+    router.push("/workspace");
+  };
+
+  const handleCompleteSetup = async (e: React.SubmitEvent) => {
     e.preventDefault();
+    if (loading) return;
     setError("");
 
     const errs: typeof fieldErrors = {};
-    if (email && !EMAIL_RE.test(email.trim())) {
-      errs.email = t.auth.emailInvalid;
-    }
-    if (!currentPassword) {
-      errs.currentPassword = t.auth.passwordRequired;
-    }
     if (newPassword.length < 8) {
       errs.password = t.auth.passwordMin(8);
     }
@@ -147,43 +155,36 @@ export default function SetupPage() {
       errs.confirmPassword = t.auth.passwordMismatch;
     }
     setFieldErrors(errs);
-    if (
-      errs.email ||
-      errs.password ||
-      errs.confirmPassword ||
-      errs.currentPassword
-    )
-      return;
+    if (errs.password || errs.confirmPassword) return;
 
     setLoading(true);
     try {
-      const res = await fetch("/api/v1/auth/change-password", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...getCsrfHeaders(),
-        },
-        credentials: "include",
-        body: JSON.stringify({
-          current_password: currentPassword,
-          new_password: newPassword,
-          new_email: email || undefined,
-        }),
-      });
-
-      if (!res.ok) {
-        const data = await res.json();
-        const authError = parseAuthError(data);
-        setError(authError.message);
-        return;
-      }
-
-      router.push("/workspace");
-    } catch {
-      setError(t.auth.networkError);
-    } finally {
+      await completePasswordSetup(newPassword);
+    } catch (failure) {
       setLoading(false);
+      if (failure instanceof AccountApiError) {
+        if (
+          failure.status === 401 ||
+          failure.code === "password_state_conflict"
+        ) {
+          // An administrator reset the account again, or it signed out elsewhere: this session is gone.
+          setSessionEnded(true);
+          return;
+        }
+        if (failure.code === "password_setup_not_required") {
+          await finishSetup(); // already done (another tab): nothing left to ask
+          return;
+        }
+        if (failure.status === 422 && failure.code === "request_failed") {
+          setError(t.auth.passwordTooCommon); // the gateway's own list-shaped 422
+          return;
+        }
+      }
+      setError(describeAccountError(failure, t));
+      return;
     }
+    await finishSetup();
+    setLoading(false);
   };
 
   const actualTheme = theme === "system" ? resolvedTheme : theme;
@@ -315,7 +316,7 @@ export default function SetupPage() {
     );
   }
 
-  // ── Change-password form (needs_setup after login) ─────────────────
+  // ── Forced password change (admin-created / admin-reset / legacy needs_setup) ──
   return (
     <div className="bg-background flex min-h-screen items-center justify-center">
       <FlickeringGrid
@@ -339,91 +340,112 @@ export default function SetupPage() {
             className="mx-auto mb-3 h-10 w-10"
           />
           <h1 className="font-serif text-3xl">Trainer AI</h1>
-          <p className="text-muted-foreground mt-2">
-            {t.auth.completeSetupSubtitle}
-          </p>
-          <p className="text-muted-foreground mt-1 text-xs">
-            {t.auth.completeSetupHint}
-          </p>
+          {!sessionEnded && (
+            <>
+              <p className="text-muted-foreground mt-2">
+                {t.auth.completeSetupSubtitle}
+              </p>
+              <p className="text-muted-foreground mt-1 text-xs">
+                {t.auth.completeSetupHint}
+              </p>
+            </>
+          )}
         </div>
-        <form onSubmit={handleChangePassword} className="space-y-4">
-          <div className="flex flex-col space-y-1">
-            <Input
-              type="email"
-              placeholder={t.auth.yourEmailPlaceholder}
-              value={email}
-              onChange={(e) => {
-                setEmail(e.target.value);
-                clearField("email");
-              }}
-              aria-invalid={!!fieldErrors.email}
-              className={cn(fieldErrors.email && "border-destructive")}
-            />
-            {fieldErrors.email && (
-              <p className="text-xs text-red-500">{fieldErrors.email}</p>
-            )}
+        {sessionEnded ? (
+          <div
+            role="alert"
+            data-testid="setup-session-ended"
+            className="space-y-4 text-center"
+          >
+            <p className="font-medium">{t.auth.sessionEndedTitle}</p>
+            <p className="text-muted-foreground text-sm">
+              {t.auth.sessionEndedHint}
+            </p>
+            <Button
+              type="button"
+              className="w-full"
+              data-testid="setup-sign-in-again"
+              onClick={() => router.push("/login")}
+            >
+              {t.auth.signInAgain}
+            </Button>
           </div>
-          <div className="flex flex-col space-y-1">
-            <Input
-              type="password"
-              placeholder={t.auth.currentPasswordPlaceholder}
-              value={currentPassword}
-              onChange={(e) => {
-                setCurrentPassword(e.target.value);
-                clearField("currentPassword");
-              }}
-              aria-invalid={!!fieldErrors.currentPassword}
-              className={cn(
-                fieldErrors.currentPassword && "border-destructive",
+        ) : (
+          <form
+            onSubmit={handleCompleteSetup}
+            data-testid="setup-forced-form"
+            className="space-y-4"
+            noValidate
+          >
+            <div className="flex flex-col space-y-1">
+              <Input
+                type="password"
+                autoComplete="new-password"
+                data-testid="setup-new-password"
+                aria-label={t.auth.newPasswordPlaceholder}
+                placeholder={t.auth.newPasswordPlaceholder}
+                value={newPassword}
+                onChange={(e) => {
+                  setNewPassword(e.target.value);
+                  clearField("password");
+                }}
+                aria-invalid={!!fieldErrors.password}
+                className={cn(fieldErrors.password && "border-destructive")}
+              />
+              {fieldErrors.password && (
+                <p
+                  data-testid="setup-password-error"
+                  className="text-xs text-red-500"
+                >
+                  {fieldErrors.password}
+                </p>
               )}
-            />
-            {fieldErrors.currentPassword && (
-              <p className="text-xs text-red-500">
-                {fieldErrors.currentPassword}
+            </div>
+            <div className="flex flex-col space-y-1">
+              <Input
+                type="password"
+                autoComplete="new-password"
+                data-testid="setup-confirm-password"
+                aria-label={t.auth.confirmNewPlaceholder}
+                placeholder={t.auth.confirmNewPlaceholder}
+                value={confirmPassword}
+                onChange={(e) => {
+                  setConfirmPassword(e.target.value);
+                  clearField("confirmPassword");
+                }}
+                aria-invalid={!!fieldErrors.confirmPassword}
+                className={cn(
+                  fieldErrors.confirmPassword && "border-destructive",
+                )}
+              />
+              {fieldErrors.confirmPassword && (
+                <p
+                  data-testid="setup-confirm-error"
+                  className="text-xs text-red-500"
+                >
+                  {fieldErrors.confirmPassword}
+                </p>
+              )}
+            </div>
+            {error && (
+              <p
+                role="alert"
+                data-testid="setup-error"
+                className="text-sm text-red-500"
+              >
+                {error}
               </p>
             )}
-          </div>
-          <div className="flex flex-col space-y-1">
-            <Input
-              type="password"
-              placeholder={t.auth.newPasswordPlaceholder}
-              value={newPassword}
-              onChange={(e) => {
-                setNewPassword(e.target.value);
-                clearField("password");
-              }}
-              aria-invalid={!!fieldErrors.password}
-              className={cn(fieldErrors.password && "border-destructive")}
-            />
-            {fieldErrors.password && (
-              <p className="text-xs text-red-500">{fieldErrors.password}</p>
-            )}
-          </div>
-          <div className="flex flex-col space-y-1">
-            <Input
-              type="password"
-              placeholder={t.auth.confirmNewPlaceholder}
-              value={confirmPassword}
-              onChange={(e) => {
-                setConfirmPassword(e.target.value);
-                clearField("confirmPassword");
-              }}
-              aria-invalid={!!fieldErrors.confirmPassword}
-              className={cn(
-                fieldErrors.confirmPassword && "border-destructive",
-              )}
-            />
-            {fieldErrors.confirmPassword && (
-              <p className="text-xs text-red-500">
-                {fieldErrors.confirmPassword}
-              </p>
-            )}
-          </div>
-          {error && <p className="text-sm text-red-500">{error}</p>}
-          <Button type="submit" className="w-full" disabled={loading}>
-            {loading ? t.auth.settingUp : t.auth.completeSetup}
-          </Button>
-        </form>
+            <Button
+              type="submit"
+              className="w-full"
+              data-testid="setup-submit"
+              disabled={loading}
+            >
+              {loading ? t.auth.settingUp : t.auth.completeSetup}
+            </Button>
+          </form>
+        )}
       </div>
     </div>
   );

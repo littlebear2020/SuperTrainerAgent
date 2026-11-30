@@ -22,6 +22,16 @@ export function describeAccountError(error: unknown, t: Translations): string {
         return t.account.errors.avatarInvalid;
       case "user_not_found":
         return t.account.errors.notFound;
+      case "email_required":
+        return t.auth.emailRequired;
+      case "initial_password_invalid":
+        return t.account.errors.initialPasswordInvalid;
+      case "email_already_exists":
+        return t.account.errors.emailAlreadyExists;
+      case "admin_target_forbidden":
+        return t.account.errors.adminTargetForbidden;
+      case "password_reuse":
+        return t.auth.passwordReuse;
       case "network_error":
         return t.auth.networkError;
     }
