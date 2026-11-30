@@ -46,10 +46,14 @@
 - Playwright（复用 `.next` 构建、单 worker）：`video-gen-frame-regen.spec.ts` `22 passed`（含新增「首见 running 且起始 committed=true → 重新生成完成、帧条不刷新」）；`video-gen-edit-safety.spec.ts` + `video-gen-storyboard-edit.spec.ts` → `9 passed`。
 - `cd frontend && pnpm check && pnpm test` → eslint `0 errors, 119 warnings`（均存量）、vitest `Test Files 308 passed`、`Tests 2229 passed`；`make check` → `All checks passed!`；`python3 scripts/check_docs_convention.py` → `OK 仓库治理约定全过`；`pre-commit run --files <改动文件>` → ruff / eslint / prettier / gitleaks / docs 全 Passed。
 
+### 评审轮次（跟进 2）
+
+- OCR 第 1 轮（run 46344887759）：9 条 = 2 medium + 7 low。修复 medium：① 分镜页「帧回到无状态 → 条目作废」分支会误删本页 202 刚受理、尚未从服务端看到 running 的条目（失效回读落地前缓存里帧仍空闲），丢失 202 的 mode/started_at 判代 → 该类条目跳过作废（+用例，修前 RED）；② `batchAudioRunning` 只在 AI 管线分支生效、remotion 分支未透传 → 经 `RemotionCourseFrameOps` 传到素材区，上传按钮同步禁用。顺手修 3 条 low：dismiss 端点的在途 409 也用 `_regen_inflight_detail`（批量配音文案一致）；`user_facing` 透传挪到空消息兜底之后；`_regen_inflight_detail` 的两个参数因此不再死。婉拒：批量配音标记落库前的短窗口文案（非阻塞、不影响正确性）与其余 low（轮次上限）。
+
 ## 验收记录（跟进 2，PR #75）
 
 - 新/改用例 RED 证据：分镜页 `already_running` 他处 audio_only 用例修前 `toast.success` 被以「帧 1 画面已更新」调用 → 修后 34/34；`to_user_message(SubtitleUpgradeError(...))` 修前带「参数或配置错误：」前缀 → 修后等于原文；批量配音期间上传 409 文案修前不含「配音」→ 修后通过；详情页「只认明确翻转」用例改回旧判据即失败（已验证）、新判据 4/4。
-- `npx vitest run tests/unit/core/video-gen tests/unit/components/workspace/video-gen src/core/video-gen src/components/workspace/video-gen` → `Test Files 93 passed`、`Tests 671 passed`；`cd frontend && pnpm check && pnpm test` → eslint `0 errors, 120 warnings`（均存量）、vitest `Test Files 308 passed`、`Tests 2232 passed`。
-- 后端定向 `uv run pytest tests/test_frame_regenerate_target_outcome.py tests/test_e2e_recompose.py tests/test_frame_upload.py tests/test_preview_preserves_upload.py -q` → `90 passed`；`tests/test_error_message_cn.py tests/test_error_message_empty_fallback.py tests/test_subtitle_single_line.py` → `109 passed`；全量 `cd backend && uv run pytest tests/ -q` → `10613 passed, 95 skipped, 458 warnings in 438.83s`。
+- `npx vitest run tests/unit/core/video-gen tests/unit/components/workspace/video-gen src/core/video-gen src/components/workspace/video-gen` → `Test Files 93 passed`、`Tests 671 passed`（OCR 第 1 轮修复后 `672 passed`）；`cd frontend && pnpm check && pnpm test` → eslint `0 errors, 120 warnings`（均存量）、vitest `Test Files 308 passed`、`Tests 2232 passed`（修复后 `2233 passed`）。
+- 后端定向 `uv run pytest tests/test_frame_regenerate_target_outcome.py tests/test_e2e_recompose.py tests/test_frame_upload.py tests/test_preview_preserves_upload.py -q` → `90 passed`；`tests/test_error_message_cn.py tests/test_error_message_empty_fallback.py tests/test_subtitle_single_line.py` → `109 passed`；全量 `cd backend && uv run pytest tests/ -q` → `10613 passed, 95 skipped, 458 warnings in 438.83s`（OCR 第 1 轮修复后 `10613 passed, 95 skipped, 457 warnings in 341.54s`）。
 - Playwright（复用 `.next` 构建、单 worker）：`video-gen-frame-regen.spec.ts` `22 passed`；`video-gen-edit-safety.spec.ts` + `video-gen-storyboard-edit.spec.ts` → `9 passed`。
 - `make check` → `All checks passed!`（首次因测试文件一个未使用变量被 ruff 拦下，修后通过）；`python3 scripts/check_docs_convention.py` → `OK 仓库治理约定全过`；`pre-commit run --files <改动文件>` → 全 Passed。
