@@ -32,6 +32,10 @@ class AuthErrorCode(StrEnum):
     AVATAR_UNSUPPORTED_TYPE = "avatar_unsupported_type"
     AVATAR_INVALID = "avatar_invalid"
     AVATAR_NOT_FOUND = "avatar_not_found"
+    # Admin-created accounts and resets (用户账号系统 Task 9)
+    EMAIL_REQUIRED = "email_required"
+    INITIAL_PASSWORD_INVALID = "initial_password_invalid"
+    ADMIN_TARGET_FORBIDDEN = "admin_target_forbidden"
 
 
 class TokenError(StrEnum):

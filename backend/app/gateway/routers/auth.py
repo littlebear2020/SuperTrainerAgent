@@ -18,6 +18,7 @@ from app.gateway.auth import (
 )
 from app.gateway.auth.config import get_auth_config
 from app.gateway.auth.errors import AuthErrorCode, AuthErrorResponse
+from app.gateway.auth.password import MIN_PASSWORD_LENGTH, password_is_common
 from app.gateway.auth.serializers import user_to_response
 from app.gateway.csrf_middleware import (
     CSRF_COOKIE_NAME,
@@ -41,63 +42,6 @@ class LoginResponse(BaseModel):
     needs_setup: bool = False
 
 
-# Top common-password blocklist. Drawn from the public SecLists "10k worst
-# passwords" set, lowercased + length>=8 only (shorter ones already fail
-# the min_length check). Kept tight on purpose: this is the **lower bound**
-# defense, not a full HIBP / passlib check, and runs in-process per request.
-_COMMON_PASSWORDS: frozenset[str] = frozenset(
-    {
-        "password",
-        "password1",
-        "password12",
-        "password123",
-        "password1234",
-        "12345678",
-        "123456789",
-        "1234567890",
-        "qwerty12",
-        "qwertyui",
-        "qwerty123",
-        "abc12345",
-        "abcd1234",
-        "iloveyou",
-        "letmein1",
-        "welcome1",
-        "welcome123",
-        "admin123",
-        "administrator",
-        "passw0rd",
-        "p@ssw0rd",
-        "monkey12",
-        "trustno1",
-        "sunshine",
-        "princess",
-        "football",
-        "baseball",
-        "superman",
-        "batman123",
-        "starwars",
-        "dragon123",
-        "master123",
-        "shadow12",
-        "michael1",
-        "jennifer",
-        "computer",
-    }
-)
-
-
-def _password_is_common(password: str) -> bool:
-    """Case-insensitive blocklist check.
-
-    Lowercases the input so trivial mutations like ``Password`` /
-    ``PASSWORD`` are also rejected. Does not normalize digit substitutions
-    (``p@ssw0rd`` is included as a literal entry instead) — keeping the
-    rule cheap and predictable.
-    """
-    return password.lower() in _COMMON_PASSWORDS
-
-
 def _validate_strong_password(value: str) -> str:
     """Pydantic field-validator body shared by Register + ChangePassword.
 
@@ -106,7 +50,7 @@ def _validate_strong_password(value: str) -> str:
     rule. Lifting it into a free function lets each model bind it via
     ``@field_validator(field_name)`` without inheritance gymnastics.
     """
-    if _password_is_common(value):
+    if password_is_common(value):
         raise ValueError("Password is too common; choose a stronger password.")
     return value
 
@@ -115,7 +59,7 @@ class RegisterRequest(BaseModel):
     """Request model for user registration."""
 
     email: EmailStr
-    password: str = Field(..., min_length=8)
+    password: str = Field(..., min_length=MIN_PASSWORD_LENGTH)
     invite_code: str | None = Field(None, description="Invite code required when invite system is enabled")
 
     _strong_password = field_validator("password")(classmethod(lambda cls, v: _validate_strong_password(v)))
@@ -125,7 +69,7 @@ class ChangePasswordRequest(BaseModel):
     """Request model for password change (also handles setup flow)."""
 
     current_password: str
-    new_password: str = Field(..., min_length=8)
+    new_password: str = Field(..., min_length=MIN_PASSWORD_LENGTH)
     new_email: EmailStr | None = None
 
     _strong_password = field_validator("new_password")(classmethod(lambda cls, v: _validate_strong_password(v)))
@@ -502,7 +446,7 @@ class InitializeAdminRequest(BaseModel):
     """Request model for first-boot admin account creation."""
 
     email: EmailStr
-    password: str = Field(..., min_length=8)
+    password: str = Field(..., min_length=MIN_PASSWORD_LENGTH)
 
     _strong_password = field_validator("password")(classmethod(lambda cls, v: _validate_strong_password(v)))
 

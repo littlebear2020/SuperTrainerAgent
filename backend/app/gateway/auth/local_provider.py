@@ -62,7 +62,16 @@ class LocalAuthProvider(AuthProvider):
         """Get user by ID."""
         return await self._repo.get_user_by_id(user_id)
 
-    async def create_user(self, email: str, password: str | None = None, system_role: str = "user", needs_setup: bool = False) -> User:
+    async def create_user(
+        self,
+        email: str,
+        password: str | None = None,
+        system_role: str = "user",
+        needs_setup: bool = False,
+        *,
+        username: str | None = None,
+        must_change_password: bool = False,
+    ) -> User:
         """Create a new local user.
 
         Args:
@@ -70,9 +79,15 @@ class LocalAuthProvider(AuthProvider):
             password: Plain text password (will be hashed)
             system_role: Role to assign ("admin" or "user")
             needs_setup: If True, user must complete setup on first login
+            username: Display name, already validated/NFC-normalized by the caller (``None`` = unset)
+            must_change_password: If True, the first login can only complete the forced password change
 
         Returns:
             Created User instance
+
+        Raises:
+            EmailAlreadyExistsError: the email is registered (a ``ValueError``)
+            UsernameAlreadyExistsError: the username clashes case-insensitively
         """
         password_hash = await hash_password_async(password) if password else None
         user = User(
@@ -80,6 +95,8 @@ class LocalAuthProvider(AuthProvider):
             password_hash=password_hash,
             system_role=system_role,
             needs_setup=needs_setup,
+            username=username,
+            must_change_password=must_change_password,
         )
         return await self._repo.create_user(user)
 
@@ -110,6 +127,10 @@ class LocalAuthProvider(AuthProvider):
     async def list_users(self, *, q: str, page: int, page_size: int) -> tuple[list[User], int]:
         """Page through users, newest first, optionally filtered by email/username substring."""
         return await self._repo.list_users(q=q, page=page, page_size=page_size)
+
+    async def reset_local_password(self, user_id: str, password_hash: str) -> User:
+        """Replace the password hash, revoke every session and force a change (see ``UserRepository.reset_local_password``)."""
+        return await self._repo.reset_local_password(user_id, password_hash)
 
     async def get_user_by_email(self, email: str) -> User | None:
         """Get user by email."""

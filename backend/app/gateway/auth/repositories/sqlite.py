@@ -235,6 +235,19 @@ class SQLiteUserRepository(UserRepository):
             rows = (await session.scalars(stmt)).all()
         return [self._row_to_user(row) for row in rows], total
 
+    async def reset_local_password(self, user_id: str, password_hash: str) -> User:
+        stmt = update(UserRow).where(UserRow.id == user_id).values(password_hash=password_hash, token_version=UserRow.token_version + 1, must_change_password=True, needs_setup=False).execution_options(synchronize_session=False)
+        async with self._sf() as session:
+            result = await session.execute(stmt)
+            if result.rowcount != 1:
+                await session.rollback()
+                raise UserNotFoundError(f"User {user_id} no longer exists")
+            # Read back inside the same transaction: it sees this write and nobody can change the row before the commit.
+            row = await session.get(UserRow, user_id)
+            user = self._row_to_user(row)
+            await session.commit()
+        return user
+
     async def count_users(self) -> int:
         stmt = select(func.count()).select_from(UserRow)
         async with self._sf() as session:

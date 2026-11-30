@@ -151,6 +151,20 @@ class UserRepository(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    async def reset_local_password(self, user_id: str, password_hash: str) -> User:
+        """Overwrite a user's password with *password_hash* and force a change at the next login.
+
+        One ``UPDATE`` that sets ``password_hash``, ``token_version = token_version + 1`` (computed in
+        the database, so no stale ``User`` can roll it back), ``must_change_password = true`` and
+        ``needs_setup = false``. Shared by the admin reset route and the ``reset_admin`` CLI; it
+        never sees or returns a plaintext password.
+
+        Raises:
+            UserNotFoundError: the target row does not exist
+        """
+        raise NotImplementedError
+
+    @abstractmethod
     async def count_users(self) -> int:
         """Return total number of registered users."""
         raise NotImplementedError
