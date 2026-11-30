@@ -1,6 +1,6 @@
 # 用户账号系统（用户名 / 头像 / 预建账号 / 密码重置）实施计划
 
-> **状态**：未执行（定稿 2026-11-28，2026-11-29 按五轮评审修订并增补管理员预建账号，2026-11-30 第六轮代码与运行时实测核对修订——终版，修订点见「评审决策记录」Q1、Q15–Q25 与「六、风险与回滚方案」；调研基准 commit `5b8fd0fb`；执行前须检查漂移与 Alembic 链头；三个串行 PR，确认计划后方可开发）。
+> **状态**：未执行（执行中：PR A，2026-11-30 开工，用户以 /goal 确认计划；定稿 2026-11-28，2026-11-29 按五轮评审修订并增补管理员预建账号，2026-11-30 第六轮代码与运行时实测核对修订——终版，修订点见「评审决策记录」Q1、Q15–Q25 与「六、风险与回滚方案」；调研基准 commit `5b8fd0fb`；开工漂移检查：仅 video_gen 文件有变化，Alembic 链头仍为 `q0d1e2f3a4b5`；三个串行 PR）。
 > **TL;DR**：新增用户名、受登录保护的头像、管理端用户列表/资料纠错、普通用户预建与密码重置；强制改密使用独立 `must_change_password` 和独立提交接口，并在后端限制强制改密会话访问业务 API。三个串行 PR = 身份数据与管理接口 → 用户/管理界面 → 预建/重置与强制改密闭环；不改配置 schema、不引入邮件/对象存储、不部署。
 > 2026-11-29 评审修订：强制改密拒绝复用初始/临时密码（Q15）、“旧会话失效”如实限定为新请求（Q16）、不改邮箱显式声明（Q17）、认证列写回全部改为聚焦条件更新（Q18）、头像用 `<img>`（Q19）；回滚默认只回应用代码、不 downgrade schema；预建账号由管理员设置初始密码、可选预填用户名且首登强制改密（Q20）。三轮补订：预建错邮箱的不可纠正后果显式化、create 冲突映射按实测形态写死；四轮补订：关闭缺 email 时 422 回显初始密码（`email_required`）、登录邮箱以归一化后的响应为准、创建/重置弹窗纳入 actor 隔离、预建失败日志 `target_user_id=null`、错邮箱处置 Q21 用户拍板；五轮补订：`initial_password` 改 `Any` 并由路由做类型/强度校验，关闭字段级 422 回显路径。
 > 2026-11-30 六轮修订（逐条以代码/运行时实测核对）：非对象请求体（数组/字符串/表单编码）的 422 仍整体回显初始密码 → 管理端 router 统一去掉 `input`/`ctx`（Q23）；`UPDATE … RETURNING` 拿不到旧 key → `set_avatar` 改 CAS（Q22）；用户名先 NFC 再校验，杜绝兼容区同形重名（Q24）；应用回滚须先把 `alembic_version` 改回旧 head，否则旧代码启动即失败（Q25）；另订正前端 `User` 新字段类型（不加 zod `.default()`）、CLI 回归测试指错、PR B 状态更新时机与 OCR 合入判据。
@@ -212,10 +212,10 @@
 - Create: `docs/changelog/changelog-<执行日>-user-account-system-batch-a.md`
 - Reference: `docs/findings-backlog.md`（只读复核；不修改用户当前未提交内容）
 
-- [ ] **Step 1：检查漂移。** 运行 `git status --short`、`git diff --stat 5b8fd0fb -- backend/app/gateway backend/packages/harness/deerflow/persistence frontend/src/core/auth frontend/src/core/account frontend/src/components/workspace/settings frontend/src/components/workspace/workspace-nav-menu.tsx`；确认唯一 Alembic head 仍是 `q0d1e2f3a4b5`，否则更新本计划的 revision/down_revision/测试常量并说明。
-- [ ] **Step 2：建立隔离工作区。** 使用 `using-git-worktrees`；不碰主 clone 的未提交文件，使用全新临时 `DEER_FLOW_HOME` 和 SQLite，不链接真实运行数据库。**本计划文件在主 clone 中是未跟踪状态：执行开始时先把它单独作为纯 docs 提交直推 main（只含该文件，AGENTS.md 允许纯 docs 直推），之后每个批次分支从 `origin/main` 开出即自带本文件，各 PR 只勾自己的框；不得把主 clone 其他未提交/未跟踪文件带入。** 环境初始化：`cd backend && uv sync --frozen`、`cd frontend && pnpm install --frozen-lockfile`（离线可用则加 `--offline`）。
-- [ ] **Step 3：跑基线定向回归。** `cd backend && PYTHONPATH=. uv run pytest tests/test_auth.py tests/test_auth_type_system.py tests/test_auth_middleware.py tests/test_csrf_middleware.py tests/test_initialize_admin.py -q`；`cd frontend && pnpm exec vitest run --project dom tests/unit/components/workspace/settings/settings-dialog-roles.dom.test.tsx tests/unit/components/workspace/workspace-nav-menu.dom.test.tsx`。基线红先报告，不在本批修无关问题。
-- [ ] **Step 4：创建 Batch A changelog 并更新状态。** 状态原行改为“未执行（执行中：PR A）”，changelog 含 TL;DR、验收记录、未验证项、部署注意项。
+- [x] **Step 1：检查漂移。** 运行 `git status --short`、`git diff --stat 5b8fd0fb -- backend/app/gateway backend/packages/harness/deerflow/persistence frontend/src/core/auth frontend/src/core/account frontend/src/components/workspace/settings frontend/src/components/workspace/workspace-nav-menu.tsx`；确认唯一 Alembic head 仍是 `q0d1e2f3a4b5`，否则更新本计划的 revision/down_revision/测试常量并说明。
+- [x] **Step 2：建立隔离工作区。** 使用 `using-git-worktrees`；不碰主 clone 的未提交文件，使用全新临时 `DEER_FLOW_HOME` 和 SQLite，不链接真实运行数据库。**本计划文件在主 clone 中是未跟踪状态：执行开始时先把它单独作为纯 docs 提交直推 main（只含该文件，AGENTS.md 允许纯 docs 直推），之后每个批次分支从 `origin/main` 开出即自带本文件，各 PR 只勾自己的框；不得把主 clone 其他未提交/未跟踪文件带入。** 环境初始化：`cd backend && uv sync --frozen`、`cd frontend && pnpm install --frozen-lockfile`（离线可用则加 `--offline`）。
+- [x] **Step 3：跑基线定向回归。** `cd backend && PYTHONPATH=. uv run pytest tests/test_auth.py tests/test_auth_type_system.py tests/test_auth_middleware.py tests/test_csrf_middleware.py tests/test_initialize_admin.py -q`；`cd frontend && pnpm exec vitest run --project dom tests/unit/components/workspace/settings/settings-dialog-roles.dom.test.tsx tests/unit/components/workspace/workspace-nav-menu.dom.test.tsx`。基线红先报告，不在本批修无关问题。
+- [x] **Step 4：创建 Batch A changelog 并更新状态。** 状态原行改为“未执行（执行中：PR A）”，changelog 含 TL;DR、验收记录、未验证项、部署注意项。
 
 ## Task 1：用户字段、函数唯一索引与幂等迁移
 
