@@ -312,9 +312,9 @@
 - Consumes: Task 2 `list_users/set_username`、Task 3 `get_avatar_service()/AvatarStore.resolve()`、Task 4 序列化器。
 - Produces: Task 8 的列表和资料纠错接口；本任务尚不实现预建账号或 reset-password。
 
-- [ ] **Step 1：写权限与列表失败测试。** admin 200、普通用户 403、匿名 401；检查路由 dependencies 确实为 require_admin。构造 21 个用户验证默认 20+1、total_pages、q 搜索 email/username、未设置 username 返回 null、status=normal、created_at 合法、响应无 hash/oauth_id、响应带 `Cache-Control: no-store`。管理端 PATCH / POST / DELETE avatar 缺失、错误 CSRF 均 403，合法 CSRF 才进入业务校验。
-- [ ] **Step 2：写纠错与日志失败测试。** admin 可改普通/管理员 username，可代传/代删头像；非法用户名/重名/目标不存在按契约；caplog 含 actor/target/action/occurred_at，且不含 password_hash、临时秘密或原始 filename；失败路径（目标不存在、重名）记 warning 且含 reason。
-- [ ] **Step 3：确认 RED 后实现。** 新 router 以 `/api/v1/auth/admin/users` 为 prefix 并 router 级 Depends(require_admin)；共享用户端校验和存储，不写第二套规则。
+- [x] **Step 1：写权限与列表失败测试。** admin 200、普通用户 403、匿名 401；检查路由 dependencies 确实为 require_admin。构造 21 个用户验证默认 20+1、total_pages、q 搜索 email/username、未设置 username 返回 null、status=normal、created_at 合法、响应无 hash/oauth_id、响应带 `Cache-Control: no-store`。管理端 PATCH / POST / DELETE avatar 缺失、错误 CSRF 均 403，合法 CSRF 才进入业务校验。
+- [x] **Step 2：写纠错与日志失败测试。** admin 可改普通/管理员 username，可代传/代删头像；非法用户名/重名/目标不存在按契约；caplog 含 actor/target/action/occurred_at，且不含 password_hash、临时秘密或原始 filename；失败路径（目标不存在、重名）记 warning 且含 reason。
+- [x] **Step 3：确认 RED 后实现。** 新 router 以 `/api/v1/auth/admin/users` 为 prefix 并 router 级 Depends(require_admin)；共享用户端校验和存储，不写第二套规则。
 - [ ] **Step 4：确认 GREEN 并跑 PR A 全量门禁。** 定向测试 + `test_admin_dependency.py test_auth_profile_routes.py test_auth_middleware.py`；**先**跑 `pre-commit run --files <本 PR 改动文件>`（ruff format / eslint --fix / prettier --write 会改写文件，必须在全量测试之前，保证被测树 = 提交树），若有文件被改写则重跑定向测试；再后台运行 `cd backend && uv run pytest tests/ -q` 等完成；最后 `uv run ruff check app tests packages/harness/deerflow/persistence` 与根 `make check`。
 - [ ] **Step 5：补 changelog、提交并走 PR。** 提交 `feat(auth-admin): 增加用户列表与资料纠错接口`；changelog 验收记录逐条填实际输出；推送后按「五」的合入判据处理 OCR，CI 全绿后 rebase 合入，再开 PR B。
 
