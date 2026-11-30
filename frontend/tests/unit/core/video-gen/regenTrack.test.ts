@@ -7,7 +7,9 @@ import {
   isRegenResolved,
   isRegenTimedOut,
   parseServerIso,
+  REGEN_SERVER_FOLD_MS,
   REGEN_TIMEOUT_MS,
+  isRegenRoundFresh,
   regenBlockReasonFor,
   regenFailureHint,
 } from "@/core/video-gen/regenTrack";
@@ -107,6 +109,19 @@ test("isRegenResolved only on terminal states", () => {
   expect(isRegenResolved({ regen_state: "running" })).toBe(false);
   expect(isRegenResolved(undefined)).toBe(false);
   expect(isRegenResolved({})).toBe(false);
+});
+
+test("isRegenRoundFresh：202 受理后尚未见 running 的条目只在服务端折算窗口（10min）内保留", () => {
+  const now = Date.parse("2026-11-30T10:00:00Z");
+  expect(isRegenRoundFresh("2026-11-30T09:55:00Z", now)).toBe(true);
+  // 6 位微秒先归一到毫秒：恰好 10min 边界不算新鲜
+  expect(isRegenRoundFresh("2026-11-30T09:50:00.000999+00:00", now)).toBe(
+    false,
+  );
+  expect(isRegenRoundFresh("2026-11-30T09:50:01.000999+00:00", now)).toBe(true);
+  expect(isRegenRoundFresh(undefined, now)).toBe(false);
+  expect(isRegenRoundFresh("garbage", now)).toBe(false);
+  expect(REGEN_SERVER_FOLD_MS).toBe(600_000);
 });
 
 test("isRegenTimedOut", () => {

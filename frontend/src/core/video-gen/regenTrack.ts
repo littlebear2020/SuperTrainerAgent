@@ -138,6 +138,19 @@ export function regenFailureHint(frame: {
   return "请重新生成";
 }
 
+/** 服务端 GET 侧把 >10min 的 running 折算为 error 的窗口（`fold_stale_running_states`）。 */
+export const REGEN_SERVER_FOLD_MS = 600_000;
+
+/** 202 受理后尚未从服务端看到 running 的跟踪条目是否仍「新鲜」：只在服务端折算窗口内保留，
+ *  超时仍无状态视为本轮已被清空（放弃 / 取消 / worker 异常），作废以免下一轮终态误判。 */
+export function isRegenRoundFresh(
+  startedAt: string | null | undefined,
+  now: number,
+): boolean {
+  const started = parseServerIso(startedAt);
+  return !Number.isNaN(started) && now - started < REGEN_SERVER_FOLD_MS;
+}
+
 export function isRegenTimedOut(startedAt: number, now: number): boolean {
   return now - startedAt > REGEN_TIMEOUT_MS;
 }
