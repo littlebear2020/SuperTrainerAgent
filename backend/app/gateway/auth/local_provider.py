@@ -99,6 +99,14 @@ class LocalAuthProvider(AuthProvider):
         """Update an existing user."""
         return await self._repo.update_user(user)
 
+    async def set_username(self, user_id: str, username: str) -> User:
+        """Set a validated display name on one user (see ``UserRepository.set_username``)."""
+        return await self._repo.set_username(user_id, username)
+
+    async def list_users(self, *, q: str, page: int, page_size: int) -> tuple[list[User], int]:
+        """Page through users, newest first, optionally filtered by email/username substring."""
+        return await self._repo.list_users(q=q, page=page, page_size=page_size)
+
     async def get_user_by_email(self, email: str) -> User | None:
         """Get user by email."""
         return await self._repo.get_user_by_email(email)

@@ -15,13 +15,57 @@ from __future__ import annotations
 from datetime import UTC
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.gateway.auth.models import User
-from app.gateway.auth.repositories.base import UserNotFoundError, UserRepository
+from app.gateway.auth.repositories.base import (
+    MAX_LIST_PAGE_SIZE,
+    EmailAlreadyExistsError,
+    UsernameAlreadyExistsError,
+    UserNotFoundError,
+    UserRepository,
+)
+from app.gateway.auth.username import username_lookup_key
 from deerflow.persistence.user.model import UserRow
+
+# Names of the unique indexes a failed INSERT/UPDATE on ``users`` can hit.
+_EMAIL_UNIQUE_INDEX = "ix_users_email"
+_USERNAME_UNIQUE_INDEX = "uq_users_username_lower"
+
+
+def _classify_unique_violation(exc: IntegrityError) -> str | None:
+    """Say which ``users`` unique index an ``IntegrityError`` hit: ``"email"``, ``"username"`` or ``None``.
+
+    Postgres (asyncpg) puts the violated index name on the driver exception as
+    ``constraint_name`` (``orig.__cause__``, falling back to ``orig`` itself); when present it is
+    authoritative. SQLite has no stable constraint name — an email conflict reads
+    ``UNIQUE constraint failed: users.email`` (column only) while the expression index reads
+    ``UNIQUE constraint failed: index 'uq_users_username_lower'`` — so SQLite is matched by substring.
+    ``None`` (primary key, OAuth identity, ...) means "not one of ours": callers must re-raise it
+    unchanged, never report it as a duplicate email.
+    """
+    orig = exc.orig
+    for candidate in (getattr(orig, "__cause__", None), orig):
+        name = getattr(candidate, "constraint_name", None)
+        if name:
+            if name == _EMAIL_UNIQUE_INDEX:
+                return "email"
+            if name == _USERNAME_UNIQUE_INDEX:
+                return "username"
+            return None
+    message = str(orig)
+    if _USERNAME_UNIQUE_INDEX in message:
+        return "username"
+    if "users.email" in message:
+        return "email"
+    return None
+
+
+def _escape_like(term: str) -> str:
+    """Escape ``\\``, ``%`` and ``_`` so *term* matches literally in ``LIKE ... ESCAPE '\\'``."""
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 class SQLiteUserRepository(UserRepository):
@@ -46,6 +90,9 @@ class SQLiteUserRepository(UserRepository):
             oauth_id=row.oauth_id,
             needs_setup=row.needs_setup,
             token_version=row.token_version,
+            username=row.username,
+            avatar_url=row.avatar_url,
+            must_change_password=row.must_change_password,
         )
 
     @staticmethod
@@ -60,12 +107,20 @@ class SQLiteUserRepository(UserRepository):
             oauth_id=user.oauth_id,
             needs_setup=user.needs_setup,
             token_version=user.token_version,
+            username=user.username,
+            avatar_url=user.avatar_url,
+            must_change_password=user.must_change_password,
         )
 
     # ── CRUD ──────────────────────────────────────────────────────────
 
     async def create_user(self, user: User) -> User:
-        """Insert a new user. Raises ``ValueError`` on duplicate email."""
+        """Insert a new user.
+
+        Raises ``EmailAlreadyExistsError`` (a ``ValueError``) on a duplicate email and
+        ``UsernameAlreadyExistsError`` on a case-insensitive username clash; any other
+        ``IntegrityError`` propagates unchanged.
+        """
         row = self._user_to_row(user)
         async with self._sf() as session:
             session.add(row)
@@ -73,7 +128,12 @@ class SQLiteUserRepository(UserRepository):
                 await session.commit()
             except IntegrityError as exc:
                 await session.rollback()
-                raise ValueError(f"Email already registered: {user.email}") from exc
+                violated = _classify_unique_violation(exc)
+                if violated == "email":
+                    raise EmailAlreadyExistsError(f"Email already registered: {user.email}") from exc
+                if violated == "username":
+                    raise UsernameAlreadyExistsError(user.username) from exc
+                raise
         return user
 
     async def get_user_by_id(self, user_id: str) -> User | None:
@@ -106,8 +166,50 @@ class SQLiteUserRepository(UserRepository):
             row.oauth_id = user.oauth_id
             row.needs_setup = user.needs_setup
             row.token_version = user.token_version
+            # username / avatar_url / must_change_password are intentionally NOT written:
+            # callers hold a possibly stale ``User``, and those columns only change through
+            # the focused methods (set_username, ...), so a write-back can't roll them back.
             await session.commit()
         return user
+
+    async def set_username(self, user_id: str, username: str) -> User:
+        key = username_lookup_key(username)
+        async with self._sf() as session:
+            row = await session.get(UserRow, user_id)
+            if row is None:
+                raise UserNotFoundError(f"User {user_id} no longer exists")
+            # App-level check (excluding self, so a user may change the case of their own
+            # name) inside the same transaction; the unique index below settles races.
+            taken = await session.scalar(select(UserRow.id).where(func.lower(UserRow.username) == key, UserRow.id != user_id).limit(1))
+            if taken is not None:
+                raise UsernameAlreadyExistsError(username)
+            row.username = username
+            try:
+                await session.commit()
+            except IntegrityError as exc:
+                await session.rollback()
+                if _classify_unique_violation(exc) == "username":
+                    raise UsernameAlreadyExistsError(username) from exc
+                raise
+            await session.refresh(row)
+            return self._row_to_user(row)
+
+    async def list_users(self, *, q: str, page: int, page_size: int) -> tuple[list[User], int]:
+        if page < 1 or not 1 <= page_size <= MAX_LIST_PAGE_SIZE:
+            raise ValueError(f"page must be >= 1 and page_size within 1..{MAX_LIST_PAGE_SIZE}, got page={page} page_size={page_size}")
+        stmt = select(UserRow)
+        count_stmt = select(func.count()).select_from(UserRow)
+        needle = q.strip()
+        if needle:
+            pattern = f"%{_escape_like(needle)}%"
+            match = or_(UserRow.email.ilike(pattern, escape="\\"), UserRow.username.ilike(pattern, escape="\\"))
+            stmt = stmt.where(match)
+            count_stmt = count_stmt.where(match)
+        stmt = stmt.order_by(UserRow.created_at.desc(), UserRow.id.desc()).limit(page_size).offset((page - 1) * page_size)
+        async with self._sf() as session:
+            total = await session.scalar(count_stmt) or 0
+            rows = (await session.scalars(stmt)).all()
+        return [self._row_to_user(row) for row in rows], total
 
     async def count_users(self) -> int:
         stmt = select(func.count()).select_from(UserRow)
