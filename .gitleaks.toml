@@ -17,6 +17,8 @@ regexes = [
   '''password=hunter2''',
   '''sk-secret-qihu-123456''',
   '''aB3xK9mN_pQ7rT2w''',
+  # 用户账号系统 Batch A（2026-11-30）：头像存储 key 的测试夹具——按构造的假 32hex（0123…cdef 顺序串），不是任何凭据
+  '''0123456789abcdef0123456789abcdef''',
 ]
 
 [[allowlists]]
