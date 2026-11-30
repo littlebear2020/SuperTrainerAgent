@@ -522,34 +522,40 @@ def test_token_version_mismatch_rejects(monkeypatch):
 # ── change-password extension ──────────────────────────────────────────────
 
 
-def test_change_password_request_accepts_new_email():
-    """ChangePasswordRequest model accepts optional new_email."""
+def test_change_password_request_rejects_new_email():
+    """Changing the email through change-password is closed (用户账号系统 Q5/Q17): the field is an unknown extra now."""
+    from pydantic import ValidationError
+
     from app.gateway.routers.auth import ChangePasswordRequest
 
-    req = ChangePasswordRequest(
-        current_password="old",
-        new_password="newpassword",
-        new_email="new@example.com",
-    )
-    assert req.new_email == "new@example.com"
+    with pytest.raises(ValidationError) as exc:
+        ChangePasswordRequest(
+            current_password="old",
+            new_password="newpassword",
+            new_email="new@example.com",
+        )
+    assert any(error["type"] == "extra_forbidden" and error["loc"] == ("new_email",) for error in exc.value.errors())
 
 
-def test_change_password_request_new_email_optional():
-    """ChangePasswordRequest model works without new_email."""
+def test_change_password_request_has_no_new_email_field():
+    """ChangePasswordRequest carries only the current and the new password."""
     from app.gateway.routers.auth import ChangePasswordRequest
 
     req = ChangePasswordRequest(current_password="old", new_password="newpassword")
-    assert req.new_email is None
+    assert set(ChangePasswordRequest.model_fields) == {"current_password", "new_password"}
+    assert req.new_password == "newpassword"
 
 
 def test_login_response_includes_needs_setup():
-    """LoginResponse includes needs_setup field."""
+    """LoginResponse includes needs_setup and must_change_password, both defaulting to False."""
     from app.gateway.routers.auth import LoginResponse
 
     resp = LoginResponse(expires_in=3600, needs_setup=True)
     assert resp.needs_setup is True
     resp2 = LoginResponse(expires_in=3600)
     assert resp2.needs_setup is False
+    assert resp2.must_change_password is False
+    assert LoginResponse(expires_in=3600, must_change_password=True).must_change_password is True
 
 
 # ── Rate Limiting ──────────────────────────────────────────────────────────
@@ -809,21 +815,23 @@ def test_missing_jwt_secret_generates_ephemeral(monkeypatch, caplog):
 
 
 def test_authenticate_auto_rehashes_legacy_hash():
-    """authenticate() upgrades a bare bcrypt hash to v2 on successful login."""
+    """authenticate() upgrades a bare bcrypt hash to v2 on successful login — through the conditional rehash, never a whole-row write."""
     import asyncio
 
     from app.gateway.auth.local_provider import LocalAuthProvider
 
     password = "rehashTest123"
 
+    legacy_hash = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
     user = User(
         id=uuid4(),
         email="rehash@test.com",
-        password_hash=bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8"),
+        password_hash=legacy_hash,
     )
 
     mock_repo = MagicMock()
     mock_repo.get_user_by_email = AsyncMock(return_value=user)
+    mock_repo.rehash_password_hash = AsyncMock(return_value=True)
     mock_repo.update_user = AsyncMock(return_value=user)
 
     provider = LocalAuthProvider(mock_repo)
@@ -831,7 +839,29 @@ def test_authenticate_auto_rehashes_legacy_hash():
     result = asyncio.run(provider.authenticate({"email": "rehash@test.com", "password": password}))
     assert result is not None
     assert result.password_hash.startswith("$dfv2$")
-    mock_repo.update_user.assert_called_once()
+    mock_repo.rehash_password_hash.assert_awaited_once()
+    args, kwargs = mock_repo.rehash_password_hash.await_args
+    assert args == (str(user.id),) and kwargs["old_hash"] == legacy_hash and kwargs["new_hash"].startswith("$dfv2$")
+    mock_repo.update_user.assert_not_called()
+
+
+def test_authenticate_keeps_the_stored_hash_when_the_rehash_lost_the_race():
+    """If a reset replaced the hash while we were rehashing, the conditional write reports False and the login proceeds untouched."""
+    import asyncio
+
+    from app.gateway.auth.local_provider import LocalAuthProvider
+
+    password = "rehashRace123"
+    legacy_hash = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    user = User(id=uuid4(), email="race@test.com", password_hash=legacy_hash)
+
+    mock_repo = MagicMock()
+    mock_repo.get_user_by_email = AsyncMock(return_value=user)
+    mock_repo.rehash_password_hash = AsyncMock(return_value=False)
+
+    result = asyncio.run(LocalAuthProvider(mock_repo).authenticate({"email": "race@test.com", "password": password}))
+
+    assert result is not None and result.password_hash == legacy_hash
 
 
 def test_authenticate_skips_rehash_for_v2_hash():
@@ -850,12 +880,14 @@ def test_authenticate_skips_rehash_for_v2_hash():
 
     mock_repo = MagicMock()
     mock_repo.get_user_by_email = AsyncMock(return_value=user)
+    mock_repo.rehash_password_hash = AsyncMock(return_value=True)
     mock_repo.update_user = AsyncMock(return_value=user)
 
     provider = LocalAuthProvider(mock_repo)
 
     result = asyncio.run(provider.authenticate({"email": "v2@test.com", "password": password}))
     assert result is not None
+    mock_repo.rehash_password_hash.assert_not_called()
     mock_repo.update_user.assert_not_called()
 
 

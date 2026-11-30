@@ -36,6 +36,11 @@ class AuthErrorCode(StrEnum):
     EMAIL_REQUIRED = "email_required"
     INITIAL_PASSWORD_INVALID = "initial_password_invalid"
     ADMIN_TARGET_FORBIDDEN = "admin_target_forbidden"
+    # Forced password change (用户账号系统 Task 10)
+    PASSWORD_CHANGE_REQUIRED = "password_change_required"
+    PASSWORD_SETUP_NOT_REQUIRED = "password_setup_not_required"
+    PASSWORD_REUSE = "password_reuse"
+    PASSWORD_STATE_CONFLICT = "password_state_conflict"
 
 
 class TokenError(StrEnum):

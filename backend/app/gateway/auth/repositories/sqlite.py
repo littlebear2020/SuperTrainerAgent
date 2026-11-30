@@ -12,10 +12,11 @@ construct this after ``init_engine_from_config()`` has run.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC
 from uuid import UUID
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import Update, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -24,6 +25,8 @@ from app.gateway.auth.repositories.base import (
     MAX_LIST_PAGE_SIZE,
     AvatarWriteConflictError,
     EmailAlreadyExistsError,
+    PasswordSetupNotRequiredError,
+    PasswordStateConflictError,
     UsernameAlreadyExistsError,
     UserNotFoundError,
     UserRepository,
@@ -235,18 +238,77 @@ class SQLiteUserRepository(UserRepository):
             rows = (await session.scalars(stmt)).all()
         return [self._row_to_user(row) for row in rows], total
 
+    # ── Credential writes ─────────────────────────────────────────────
+    #
+    # Every write to the authentication columns (password_hash, token_version, the two forced-change
+    # flags) is one focused UPDATE whose arithmetic and conditions run inside the database. None of
+    # them reads a User, edits it in Python and writes it back — that read-modify-write is exactly how
+    # a stale copy used to undo a concurrent admin reset (plan Q18).
+
+    async def _update_credentials(self, user_id: str, stmt: Update, *, why_nothing_matched: Callable[[UserRow | None], Exception]) -> User:
+        """Run one conditional credential ``UPDATE`` and return the row as it is after it.
+
+        On a miss (no row matched the ``WHERE``) the row is read again and *why_nothing_matched* turns
+        what is found — or its absence — into the exception that explains the miss.
+        """
+        async with self._sf() as session:
+            result = await session.execute(stmt)
+            if result.rowcount == 1:
+                # Read back inside the same transaction: it sees this write, and nobody can change the row before the commit.
+                user = self._row_to_user(await session.get(UserRow, user_id))
+                await session.commit()
+                return user
+            await session.rollback()
+            raise why_nothing_matched(await session.get(UserRow, user_id))
+
     async def reset_local_password(self, user_id: str, password_hash: str) -> User:
         stmt = update(UserRow).where(UserRow.id == user_id).values(password_hash=password_hash, token_version=UserRow.token_version + 1, must_change_password=True, needs_setup=False).execution_options(synchronize_session=False)
+        return await self._update_credentials(user_id, stmt, why_nothing_matched=lambda _row: UserNotFoundError(f"User {user_id} no longer exists"))
+
+    async def complete_password_setup(self, user_id: str, *, expected_token_version: int, password_hash: str) -> User:
+        stmt = (
+            update(UserRow)
+            .where(UserRow.id == user_id, UserRow.token_version == expected_token_version, or_(UserRow.needs_setup, UserRow.must_change_password))
+            .values(password_hash=password_hash, token_version=UserRow.token_version + 1, needs_setup=False, must_change_password=False)
+            .execution_options(synchronize_session=False)
+        )
+
+        def why(row: UserRow | None) -> Exception:
+            if row is None:
+                return UserNotFoundError(f"User {user_id} no longer exists")
+            if not (row.needs_setup or row.must_change_password):
+                return PasswordSetupNotRequiredError(f"User {user_id} has no pending password change")
+            return PasswordStateConflictError(f"User {user_id} credentials changed since they were read")
+
+        return await self._update_credentials(user_id, stmt, why_nothing_matched=why)
+
+    async def change_password(self, user_id: str, *, expected_token_version: int, password_hash: str) -> User:
+        stmt = update(UserRow).where(UserRow.id == user_id, UserRow.token_version == expected_token_version).values(password_hash=password_hash, token_version=UserRow.token_version + 1).execution_options(synchronize_session=False)
+
+        def why(row: UserRow | None) -> Exception:
+            if row is None:
+                return UserNotFoundError(f"User {user_id} no longer exists")
+            return PasswordStateConflictError(f"User {user_id} credentials changed since they were read")
+
+        return await self._update_credentials(user_id, stmt, why_nothing_matched=why)
+
+    async def bump_token_version(self, user_id: str) -> int:
+        stmt = update(UserRow).where(UserRow.id == user_id).values(token_version=UserRow.token_version + 1).execution_options(synchronize_session=False)
         async with self._sf() as session:
             result = await session.execute(stmt)
             if result.rowcount != 1:
                 await session.rollback()
                 raise UserNotFoundError(f"User {user_id} no longer exists")
-            # Read back inside the same transaction: it sees this write and nobody can change the row before the commit.
-            row = await session.get(UserRow, user_id)
-            user = self._row_to_user(row)
+            version = await session.scalar(select(UserRow.token_version).where(UserRow.id == user_id))
             await session.commit()
-        return user
+        return version
+
+    async def rehash_password_hash(self, user_id: str, *, old_hash: str, new_hash: str) -> bool:
+        stmt = update(UserRow).where(UserRow.id == user_id, UserRow.password_hash == old_hash).values(password_hash=new_hash).execution_options(synchronize_session=False)
+        async with self._sf() as session:
+            result = await session.execute(stmt)
+            await session.commit()
+        return result.rowcount == 1
 
     async def count_users(self) -> int:
         stmt = select(func.count()).select_from(UserRow)

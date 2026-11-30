@@ -71,6 +71,26 @@ def _is_public(path_or_request: str | Request) -> bool:
     return any(path.startswith(prefix) for prefix in _PUBLIC_PATH_PREFIXES)
 
 
+# What a session that still owes a password change (``must_change_password`` or the legacy
+# ``needs_setup``) may call — exact method + path, nothing else. Everything not listed here, including
+# routes added later, is refused: deny by default. Logout, login and the other public paths never reach
+# this check (``_is_public`` answers first), so a forced user can still sign out.
+_FORCED_SESSION_ALLOWED: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("GET", "/api/v1/auth/me"),
+        ("POST", "/api/v1/auth/complete-password-setup"),
+    }
+)
+
+
+def _owes_password_change(user: object) -> bool:
+    return bool(user.needs_setup or user.must_change_password)  # type: ignore[attr-defined]
+
+
+def _allowed_while_password_change_pending(request: Request) -> bool:
+    return (request.method, request.url.path.rstrip("/")) in _FORCED_SESSION_ALLOWED
+
+
 class AuthMiddleware(BaseHTTPMiddleware):
     """Strict auth gate: reject requests without a valid session.
 
@@ -141,12 +161,25 @@ class AuthMiddleware(BaseHTTPMiddleware):
         from app.gateway.deps import get_current_user_from_request
 
         if internal_user is not None:
+            # Same-process channel identity: a ``SimpleNamespace(id, system_role)`` with no password
+            # flags, and never a human session — it is exempt from the forced-password check below.
             user = internal_user
         else:
             try:
                 user = await get_current_user_from_request(request)
             except HTTPException as exc:
                 return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+            # Runs after the token_version check above, so a revoked session is still a plain 401.
+            if _owes_password_change(user) and not _allowed_while_password_change_pending(request):
+                return JSONResponse(
+                    status_code=403,
+                    content={
+                        "detail": AuthErrorResponse(
+                            code=AuthErrorCode.PASSWORD_CHANGE_REQUIRED,
+                            message="Password change required: set a new password before using the workspace",
+                        ).model_dump()
+                    },
+                )
 
         # Stamp both request.state.user (for the contextvar pattern)
         # and request.state.auth (so @require_permission's "auth is

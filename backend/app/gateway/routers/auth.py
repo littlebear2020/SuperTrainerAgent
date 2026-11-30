@@ -7,7 +7,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordRequestForm
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from app.gateway._shared.proxy_trust import is_trusted_proxy, is_valid_ip
 from app.gateway.auth import (
@@ -18,7 +18,8 @@ from app.gateway.auth import (
 )
 from app.gateway.auth.config import get_auth_config
 from app.gateway.auth.errors import AuthErrorCode, AuthErrorResponse
-from app.gateway.auth.password import MIN_PASSWORD_LENGTH, password_is_common
+from app.gateway.auth.password import MIN_PASSWORD_LENGTH, hash_password_async, password_is_common, verify_password_async
+from app.gateway.auth.repositories.base import PasswordSetupNotRequiredError, PasswordStateConflictError, UserNotFoundError
 from app.gateway.auth.serializers import user_to_response
 from app.gateway.csrf_middleware import (
     CSRF_COOKIE_NAME,
@@ -40,6 +41,7 @@ class LoginResponse(BaseModel):
 
     expires_in: int  # seconds
     needs_setup: bool = False
+    must_change_password: bool = False
 
 
 def _validate_strong_password(value: str) -> str:
@@ -66,11 +68,26 @@ class RegisterRequest(BaseModel):
 
 
 class ChangePasswordRequest(BaseModel):
-    """Request model for password change (also handles setup flow)."""
+    """Request model for the ordinary password change (needs the current password).
+
+    No ``new_email``: changing a login email through this route is closed for good (plan Q5/Q17),
+    and ``extra="forbid"`` makes a stale client that still sends it fail loudly instead of silently.
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
     current_password: str
     new_password: str = Field(..., min_length=MIN_PASSWORD_LENGTH)
-    new_email: EmailStr | None = None
+
+    _strong_password = field_validator("new_password")(classmethod(lambda cls, v: _validate_strong_password(v)))
+
+
+class CompletePasswordSetupRequest(BaseModel):
+    """Request model for finishing a forced password change: only the new password, never the current one."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    new_password: str = Field(..., min_length=MIN_PASSWORD_LENGTH)
 
     _strong_password = field_validator("new_password")(classmethod(lambda cls, v: _validate_strong_password(v)))
 
@@ -265,6 +282,7 @@ async def login_local(
     return LoginResponse(
         expires_in=get_auth_config().token_expiry_days * 24 * 3600,
         needs_setup=user.needs_setup,
+        must_change_password=user.must_change_password,
     )
 
 
@@ -312,27 +330,35 @@ async def logout(request: Request, response: Response):
     this user's tokens on every device fail the version check with 401 —
     logout is no longer cookie-clearing only. Anonymous logout (no/invalid
     cookie) just clears the cookie.
+
+    The bump is ``token_version = token_version + 1`` inside the database, not "read the user,
+    increment, write the whole row back": a write-back would roll a concurrent admin password
+    reset back to the credentials this request happened to read.
     """
     response.delete_cookie(key="access_token", secure=is_secure_request(request), samesite="lax")
     user = await get_optional_user_from_request(request)
     if user is not None:
-        user.token_version += 1
-        await get_local_provider().update_user(user)
+        try:
+            await get_local_provider().bump_token_version(str(user.id))
+        except UserNotFoundError:
+            pass  # the account vanished mid-request: the cookie is already cleared, nothing is left to revoke
     return MessageResponse(message="Successfully logged out")
+
+
+def _conflict(code: AuthErrorCode, message: str) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=AuthErrorResponse(code=code, message=message).model_dump())
 
 
 @router.post("/change-password", response_model=MessageResponse)
 async def change_password(request: Request, response: Response, body: ChangePasswordRequest):
-    """Change password for the currently authenticated user.
+    """Change the password of the currently authenticated user (the current password is required).
 
-    Also handles the first-boot setup flow:
-    - If new_email is provided, updates email (checks uniqueness)
-    - If user.needs_setup is True and new_email is given, clears needs_setup
     - Always increments token_version to invalidate old sessions
-    - Re-issues session cookie with new token_version
-    """
-    from app.gateway.auth.password import hash_password_async, verify_password_async
+    - Re-issues the session cookie with the new token_version
 
+    The write is conditional on the token_version this request authenticated with, so a concurrent
+    admin reset or logout makes it a 409 instead of being silently overwritten.
+    """
     user = await get_current_user_from_request(request)
 
     if user.password_hash is None:
@@ -341,30 +367,56 @@ async def change_password(request: Request, response: Response, body: ChangePass
     if not await verify_password_async(body.current_password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=AuthErrorResponse(code=AuthErrorCode.INVALID_CREDENTIALS, message="Current password is incorrect").model_dump())
 
-    provider = get_local_provider()
-
-    # Update email if provided
-    if body.new_email is not None:
-        existing = await provider.get_user_by_email(body.new_email)
-        if existing and str(existing.id) != str(user.id):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=AuthErrorResponse(code=AuthErrorCode.EMAIL_ALREADY_EXISTS, message="Email already in use").model_dump())
-        user.email = body.new_email
-
-    # Update password + bump version
-    user.password_hash = await hash_password_async(body.new_password)
-    user.token_version += 1
-
-    # Clear setup flag if this is the setup flow
-    if user.needs_setup and body.new_email is not None:
-        user.needs_setup = False
-
-    await provider.update_user(user)
+    new_hash = await hash_password_async(body.new_password)
+    try:
+        updated = await get_local_provider().change_password(str(user.id), expected_token_version=user.token_version, password_hash=new_hash)
+    except PasswordStateConflictError:
+        raise _conflict(AuthErrorCode.PASSWORD_STATE_CONFLICT, "Your credentials changed while this request was running; sign in again")
+    except UserNotFoundError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=AuthErrorResponse(code=AuthErrorCode.USER_NOT_FOUND, message="User not found").model_dump())
 
     # Re-issue cookie with new token_version
-    token = create_access_token(str(user.id), token_version=user.token_version)
+    token = create_access_token(str(updated.id), token_version=updated.token_version)
     _set_session_cookie(response, token, request)
 
     return MessageResponse(message="Password changed successfully")
+
+
+@router.post("/complete-password-setup", response_model=UserResponse)
+async def complete_password_setup(request: Request, response: Response, body: CompletePasswordSetupRequest):
+    """Finish a forced password change (admin-created account, admin/CLI reset, legacy ``needs_setup``).
+
+    The session itself is the proof of identity — the user just signed in with the initial or
+    temporary password — so only ``new_password`` is accepted. It must differ from the current
+    password: otherwise a password an administrator knows (or that was shown on a screen) would be
+    kept for good. On success both flags clear, ``token_version`` moves on and the cookie is re-issued.
+
+    This route and ``GET /me`` are the only ones a forced session may call (see ``AuthMiddleware``).
+    """
+    user = await get_current_user_from_request(request)
+    if not (user.needs_setup or user.must_change_password):
+        raise _conflict(AuthErrorCode.PASSWORD_SETUP_NOT_REQUIRED, "No password change is pending for this account")
+
+    if user.password_hash is not None and await verify_password_async(body.new_password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=AuthErrorResponse(code=AuthErrorCode.PASSWORD_REUSE, message="The new password must differ from your current password").model_dump(),
+        )
+
+    new_hash = await hash_password_async(body.new_password)
+    try:
+        updated = await get_local_provider().complete_password_setup(str(user.id), expected_token_version=user.token_version, password_hash=new_hash)
+    except PasswordSetupNotRequiredError:
+        raise _conflict(AuthErrorCode.PASSWORD_SETUP_NOT_REQUIRED, "No password change is pending for this account")
+    except PasswordStateConflictError:
+        raise _conflict(AuthErrorCode.PASSWORD_STATE_CONFLICT, "Your credentials changed while this request was running; sign in again")
+    except UserNotFoundError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=AuthErrorResponse(code=AuthErrorCode.USER_NOT_FOUND, message="User not found").model_dump())
+
+    token = create_access_token(str(updated.id), token_version=updated.token_version)
+    _set_session_cookie(response, token, request)
+
+    return user_to_response(updated)
 
 
 @router.get("/me", response_model=UserResponse)
