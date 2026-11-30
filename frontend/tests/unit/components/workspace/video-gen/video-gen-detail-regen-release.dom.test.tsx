@@ -17,6 +17,9 @@ import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
+  /** FrameOpsPanel 桩收到的 props（详情页把 trackRegen / trackRegenAccepted 传给它） */
+  panelProps: undefined as Record<string, unknown> | undefined,
+  stripProps: undefined as Record<string, unknown> | undefined,
   storyboard: { data: undefined as Record<string, unknown> | undefined },
   taskQuery: {
     data: undefined as Record<string, unknown> | undefined,
@@ -62,10 +65,16 @@ vi.mock("@/components/workspace/video-gen/scene-group-progress", () => ({
   SceneGroupProgress: () => null,
 }));
 vi.mock("@/components/workspace/video-gen/video-gen-frame-ops-panel", () => ({
-  FrameOpsPanel: () => null,
+  FrameOpsPanel: (props: Record<string, unknown>) => {
+    h.panelProps = props;
+    return null;
+  },
 }));
 vi.mock("@/components/workspace/video-gen/video-gen-frame-strip", () => ({
-  FrameStrip: () => null,
+  FrameStrip: (props: Record<string, unknown>) => {
+    h.stripProps = props;
+    return null;
+  },
 }));
 vi.mock("@/components/workspace/video-gen/vimax-stage-indicator", () => ({
   VimaxStageIndicator: () => null,
@@ -178,14 +187,44 @@ describe("详情页重生释放：模式未知轮次的「画面已更新」判�
     expect(toast.success).toHaveBeenCalledWith("帧 1 画面已更新");
   });
 
-  it("轮次在两次轮询间走完（从未以 running 出现、起始未知）：保守按未更新画面，不冒「画面已更新」", async () => {
+  it("already_running（模式未知）且轮次在两次轮询间走完（从未以 running 出现、起始未知）：保守按未更新画面，提示「重新生成完成」", async () => {
+    h.storyboard.data = storyboardWith({
+      visual_committed: true, // 跨轮次残留
+    });
+    await renderDetail();
+    // 选中帧 0（面板才渲染）→ 本页点击（onMutate → trackRegen 登记 pending）→ 202 already_running（模式未知）
+    const onSelect = h.stripProps?.onSelect as
+      | ((i: number) => void)
+      | undefined;
+    expect(typeof onSelect).toBe("function");
+    await act(async () => {
+      onSelect?.(0);
+    });
+    const onRegenStart = h.panelProps?.onRegenStart as
+      | ((i: number) => void)
+      | undefined;
+    const onRegenAccepted = h.panelProps?.onRegenAccepted as
+      | ((i: number, accepted: unknown) => void)
+      | undefined;
+    expect(typeof onRegenStart).toBe("function");
+    await act(async () => {
+      onRegenStart?.(0);
+    });
+    await act(async () => {
+      onRegenAccepted?.(0, {
+        status: "already_running",
+        started_at: "2026-11-30T09:00:00Z",
+      });
+    });
+    // 下一次轮询直接是 done + committed=true（帧从未以 running 出现）
     h.storyboard.data = storyboardWith({
       regen_state: "done",
       regen_state_at: "2026-11-30T09:01:00Z",
       visual_committed: true,
     });
     await renderDetail();
-    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.success).toHaveBeenCalledWith("帧 1 重新生成完成");
+    expect(toast.success).not.toHaveBeenCalledWith("帧 1 画面已更新");
   });
 
   it("迟到的上一轮终态（早于首见时间）不结案", async () => {

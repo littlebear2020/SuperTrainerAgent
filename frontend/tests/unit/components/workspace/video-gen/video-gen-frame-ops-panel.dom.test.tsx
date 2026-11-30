@@ -80,6 +80,7 @@ function renderPanel(
     taskStatus?: string;
     frame?: StoryboardFrameData;
     regenPending?: boolean;
+    batchAudioRunning?: boolean;
   } = {},
 ) {
   container = document.createElement("div");
@@ -97,6 +98,7 @@ function renderPanel(
           refRecord={undefined}
           onVisualChanged={() => undefined}
           regenPending={opts.regenPending ?? false}
+          batchAudioRunning={opts.batchAudioRunning}
           videoType={opts.videoType}
         />
       ) as ReactElement,
@@ -323,6 +325,15 @@ describe("在途重生期间「上传替换」禁用（Trae 审查发现 2：后
     act(() => root?.unmount());
     renderPanel({ videoType: "ai_image", regenPending: false });
     expect(findButton("上传替换").hasAttribute("disabled")).toBe(false);
+  });
+
+  it("批量重生配音在途（batchAudioRunning）→ 上传按钮禁用并给出原因", () => {
+    renderPanel({ videoType: "ai_image", batchAudioRunning: true });
+    const upload = findButton("上传替换");
+    expect(upload.hasAttribute("disabled")).toBe(true);
+    expect(upload.parentElement?.getAttribute("title")).toContain(
+      "批量重生配音进行中",
+    );
   });
 });
 

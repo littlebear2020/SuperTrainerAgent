@@ -1122,7 +1122,12 @@ SUBTITLE_POLICY_VERSION = 1  # 当前字幕策略版本：单行语义 + 字符�
 
 
 class SubtitleUpgradeError(ValueError):
-    """字幕升级/派生失败的可操作错误（面向用户文案已在消息里；任务框架按 ValueError 不可重试直接 failed）。"""
+    """字幕升级/派生失败的可操作错误（面向用户文案已在消息里；任务框架按 ValueError 不可重试直接 failed）。
+
+    ``user_facing = True``：``to_user_message`` 原文透传，不加「参数或配置错误：」前缀（2026-11-30 P3-2）。
+    """
+
+    user_facing = True
 
 
 def _legacy_llm_chunks_for_upgrade(task_dir: Path, storyboard: Storyboard) -> dict[int, list[str]]:

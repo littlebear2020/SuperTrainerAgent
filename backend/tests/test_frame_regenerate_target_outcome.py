@@ -1379,3 +1379,33 @@ async def test_upload_visual_allows_stale_running_after_backend_restart(tmp_path
     assert "regen_state" not in f and f["local_visual_path"] == "visuals/frame_001.png"
     assert (task_dir / "visuals" / "frame_001.png").read_bytes() == png
     assert sorted(p.name for p in (task_dir / "visuals").iterdir() if p.name.startswith(".frame_")) == []
+
+
+@pytest.mark.asyncio
+async def test_upload_visual_during_batch_audio_regen_gives_dubbing_specific_409(tmp_path):
+    """批量重生配音把全部帧登记进 _regen_inflight：此时上传 409 的文案要说「正在重新生成配音」，
+    不能说「正在重新生成」误导用户等一个画面重生（PR #74 引入的 409 对配音轮次过宽，P3-3）。"""
+    import io
+
+    from starlette.datastructures import UploadFile
+
+    from app.gateway.routers import video_gen as router
+
+    svc = _make_service(tmp_path)
+    _task_dir(tmp_path, "vg_batch", "ai_image")
+    _route_svc(svc, "ai_image")
+    task = _ready_task("ai_image")
+    task.payload = json.dumps({"engine": "auto", "audio_regen_running": True})
+    svc.get_task = AsyncMock(return_value=task)
+    for i in range(3):
+        router._regen_inflight[("vg_batch", i)] = asyncio.current_task()
+    try:
+        png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x00\x03\x00\x01\x5c\xcd\xff\x69\x00\x00\x00\x00IEND\xaeB`\x82"
+        up = UploadFile(filename="f.png", file=io.BytesIO(png), headers={"content-type": "image/png"})
+        with pytest.raises(HTTPException) as ei:
+            await router.upload_frame_visual(_make_route_request(svc), "vg_batch", 1, file=up)
+        assert ei.value.status_code == 409
+        assert "配音" in ei.value.detail
+    finally:
+        for i in range(3):
+            router._regen_inflight.pop(("vg_batch", i), None)

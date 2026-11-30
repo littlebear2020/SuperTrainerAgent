@@ -1109,6 +1109,7 @@ export function VideoGenDetailPage() {
                       thumbVersion={thumbVersion}
                       refRecord={refRecord}
                       regenPending={regenPending.has(f.index)}
+                      batchAudioRunning={batchAudioRunning}
                       onRegenStart={trackRegen}
                       onRegenAccepted={trackRegenAccepted}
                       onRegenSyncError={releaseRegen}

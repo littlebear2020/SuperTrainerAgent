@@ -360,6 +360,7 @@ describe("RemotionCourseStoryboard", () => {
         mkFrame(0, {
           regen_state: "running",
           regen_state_at: "2026-11-30T00:00:00Z",
+          visual_committed: false, // 画面轮次：后端写 running 时同次写 false
         }),
       ],
       { status: "ready" },
@@ -445,6 +446,99 @@ describe("RemotionCourseStoryboard", () => {
     );
     await renderStoryboard();
     expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("already_running：起始值不取过期缓存 → 服务端首见 running 时记录 → 他处 audio_only 轮次不误报「画面已更新」", async () => {
+    setStatus("ready");
+    const base = {
+      layout: "ImageTextLeft",
+      local_visual_path: "visuals/img_0003.png",
+      visual_source: "ai_image",
+    };
+    setFrames([mkFrame(0, { ...base, visual_committed: true })]);
+    await renderStoryboard();
+    await click(findButton(cardOf(container, 1), "重新生成配图"));
+    const onAccepted = h.regenOpts?.onAccepted as
+      | ((i: number, accepted: unknown) => void)
+      | undefined;
+    act(() => {
+      onAccepted?.(0, {
+        status: "already_running",
+        started_at: "2026-11-30T00:00:00Z",
+      });
+    });
+    // 服务端当前：audio_only 轮次（画面轮次会写 false），上一轮 committed=true 原样保留
+    setFrames(
+      [
+        mkFrame(0, {
+          ...base,
+          regen_state: "running",
+          regen_state_at: "2026-11-30T00:00:00Z",
+          visual_committed: true,
+        }),
+      ],
+      { status: "ready" },
+    );
+    await renderStoryboard();
+    setFrames(
+      [
+        mkFrame(0, {
+          ...base,
+          regen_state: "done",
+          regen_state_at: "2026-11-30T00:01:00Z",
+          visual_committed: true,
+        }),
+      ],
+      { status: "ready" },
+    );
+    await renderStoryboard();
+    expect(toast.success).not.toHaveBeenCalledWith("帧 1 画面已更新");
+  });
+
+  it("already_running：缓存为 true 但服务端实为画面轮次（首见 running 已写 false）→ done 后提示「画面已更新」", async () => {
+    setStatus("ready");
+    const base = {
+      layout: "ImageTextLeft",
+      local_visual_path: "visuals/img_0003.png",
+      visual_source: "ai_image",
+    };
+    setFrames([mkFrame(0, { ...base, visual_committed: true })]);
+    await renderStoryboard();
+    await click(findButton(cardOf(container, 1), "重新生成配图"));
+    const onAccepted = h.regenOpts?.onAccepted as
+      | ((i: number, accepted: unknown) => void)
+      | undefined;
+    act(() => {
+      onAccepted?.(0, {
+        status: "already_running",
+        started_at: "2026-11-30T00:00:00Z",
+      });
+    });
+    setFrames(
+      [
+        mkFrame(0, {
+          ...base,
+          regen_state: "running",
+          regen_state_at: "2026-11-30T00:00:00Z",
+          visual_committed: false,
+        }),
+      ],
+      { status: "ready" },
+    );
+    await renderStoryboard();
+    setFrames(
+      [
+        mkFrame(0, {
+          ...base,
+          regen_state: "done",
+          regen_state_at: "2026-11-30T00:01:00Z",
+          visual_committed: true,
+        }),
+      ],
+      { status: "ready" },
+    );
+    await renderStoryboard();
+    expect(toast.success).toHaveBeenCalledWith("帧 1 画面已更新");
   });
 
   it("首见 running：本轮 error 到达时提示失败原因", async () => {

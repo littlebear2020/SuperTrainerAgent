@@ -36,6 +36,8 @@ export interface FrameOpsPanelProps {
   onVisualChanged?: () => void;
   /** H4: 该帧重生在途（异步化后由父组件 tracker 驱动，关面板不丢追踪）。 */
   regenPending?: boolean;
+  /** 批量重生配音在途（父页面 payload.audio_regen_running）：全部帧都在后端在途表里，上传会被 409。 */
+  batchAudioRunning?: boolean;
   /** H4: 重生点击回调（父组件据此 track pending + 乐观清旧 regen_state）。 */
   onRegenStart?: (frameIndex: number) => void;
   /** H4: 同步校验错误回调（立即释放 pending）。 */
@@ -97,6 +99,7 @@ export function FrameOpsPanel({
   refRecord,
   onVisualChanged,
   regenPending,
+  batchAudioRunning = false,
   onRegenStart,
   onRegenSyncError,
   onRegenAccepted,
@@ -308,11 +311,15 @@ export function FrameOpsPanel({
             <span
               className="col-span-2 min-w-0"
               title={
-                canUpload
-                  ? "上传本地图片/视频替换该帧画面"
-                  : taskStatus === "failed"
+                !canUpload
+                  ? taskStatus === "failed"
                     ? "failed 状态不支持上传替换（请先重新生成该帧或直接重新合成）"
                     : "当前状态不支持上传替换"
+                  : batchAudioRunning
+                    ? "批量重生配音进行中，完成后再上传替换（后端会拒绝）"
+                    : regenPending
+                      ? "该镜正在重新生成，完成后再上传替换"
+                      : "上传本地图片/视频替换该帧画面"
               }
             >
               {/* 2026-11-30：在途重生的帧不接受上传替换（后端同步 409，避免验收回滚覆盖上传引用） */}
@@ -320,7 +327,12 @@ export function FrameOpsPanel({
                 size="sm"
                 variant="outline"
                 className="h-7 w-full text-xs"
-                disabled={!canUpload || uploadMut.isPending || !!regenPending}
+                disabled={
+                  !canUpload ||
+                  uploadMut.isPending ||
+                  !!regenPending ||
+                  batchAudioRunning
+                }
                 onClick={() => uploadRef.current?.click()}
               >
                 <Upload className="mr-1 h-3 w-3" />

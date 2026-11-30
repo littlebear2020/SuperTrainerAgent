@@ -3140,6 +3140,18 @@ async def _regenerate_frame_bg(svc, task_id: str, frame_index: int, user_id: str
 # ---------------------------------------------------------------------------
 
 
+def _regen_inflight_detail(task, task_id: str, frame_index: int) -> str:
+    """在途 409 文案：批量重生配音期间（payload.audio_regen_running）全部帧都在 _regen_inflight，
+    此时的「在途」是配音而非画面——文案要说清楚，别让用户等一个不存在的画面重生（2026-11-30 P3-3）。"""
+    try:
+        payload = json.loads(task.payload) if isinstance(task.payload, str) else (task.payload or {})
+    except (TypeError, ValueError):
+        payload = {}
+    if isinstance(payload, dict) and payload.get("audio_regen_running"):
+        return "该镜正在重新生成配音，请等待完成后再操作"
+    return "该镜正在重新生成，请等待完成后再操作"
+
+
 @router.post("/tasks/{task_id}/frames/{frame_index}/upload-visual")
 async def upload_frame_visual(
     request: Request,
@@ -3169,7 +3181,7 @@ async def upload_frame_visual(
     # 2026-11-30：在途重生的帧不接受上传替换——重生后置验收失败时 _restore_frame_visual 的回滚
     # 会把上传引用覆盖回重生前画面（与 dismiss 端点同口径同步 409，前端上传按钮同步禁用）
     if (task_id, frame_index) in _regen_inflight:
-        raise HTTPException(status_code=409, detail="该镜正在重新生成，请等待完成后再操作")
+        raise HTTPException(status_code=409, detail=_regen_inflight_detail(task, task_id, frame_index))
 
     # Validate file type
     allowed_types = {"image/jpeg", "image/png", "image/webp", "video/mp4", "video/webm"}
@@ -3238,7 +3250,7 @@ async def upload_frame_visual(
     try:
         await svc._update_storyboard(task_dir, _visual_updater)
         if applied[0] == "running":
-            raise HTTPException(status_code=409, detail="该镜正在重新生成，请等待完成后再操作")
+            raise HTTPException(status_code=409, detail=_regen_inflight_detail(task, task_id, frame_index))
         if applied[0] != "applied":
             # 分镜已不存在 / 帧被删除：与 dismiss 同口径，不冒「正在重新生成」误导前端禁用等待
             raise HTTPException(status_code=409, detail="该镜状态已变化，请刷新后重试")
