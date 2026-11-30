@@ -818,12 +818,15 @@ export function RemotionCourseStoryboard({ taskId }: { taskId: string }) {
         }
         continue;
       }
-      // 帧回到无状态（取消 AI 生成 / 放弃重生把状态清空）：条目作废，避免下一轮别的模式终态被误判
+      const tracked = regenTrackedRef.current.get(f.index);
+      // 帧回到无状态（取消 AI 生成 / 放弃重生把状态清空）：条目作废，避免下一轮别的模式终态被误判。
+      // 例外：本页 202 刚受理、尚未从服务端看到 running 的条目——此时缓存里帧仍空闲是正常的，
+      // 不能据此作废（否则丢失 202 带来的 mode / started_at 判代）
       if (!f.regen_state) {
+        if (tracked && !tracked.seenRunning && tracked.startedAt) continue;
         regenTrackedRef.current.delete(f.index);
         continue;
       }
-      const tracked = regenTrackedRef.current.get(f.index);
       if (!tracked) continue;
       if (!isRegenResolved(f, tracked.startedAt)) continue;
       regenTrackedRef.current.delete(f.index);

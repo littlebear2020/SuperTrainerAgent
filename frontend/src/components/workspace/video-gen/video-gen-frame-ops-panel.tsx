@@ -165,6 +165,7 @@ export function FrameOpsPanel({
         taskStatus={taskStatus}
         onClose={onClose}
         regenPending={regenPending}
+        batchAudioRunning={batchAudioRunning}
         onRegenStart={onRegenStart}
         onRegenSyncError={onRegenSyncError}
         onRegenAccepted={onRegenAccepted}

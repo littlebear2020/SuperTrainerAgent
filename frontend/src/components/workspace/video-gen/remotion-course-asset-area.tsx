@@ -62,6 +62,8 @@ export interface RemotionCourseAssetAreaProps {
   onRegenAccepted?: (frameIndex: number, accepted: RegenAccepted) => void;
   /** 该帧重生在途（父页面跟踪）：重生按钮禁用、显示在途态。 */
   regenPending?: boolean;
+  /** 批量重生配音在途（父页面 payload.audio_regen_running）：上传会被后端 409，按钮同步禁用。 */
+  batchAudioRunning?: boolean;
   /** 上传成功回调（详情页 onVisualChanged）。 */
   onUploaded?: () => void;
   /** 预览与操作排之间插入的内容（分镜页的 PromptField）。 */
@@ -84,6 +86,7 @@ export function RemotionCourseAssetArea({
   onRegenSyncError,
   onRegenAccepted,
   regenPending = false,
+  batchAudioRunning = false,
   onUploaded,
   children,
 }: RemotionCourseAssetAreaProps) {
@@ -311,7 +314,12 @@ export function RemotionCourseAssetArea({
             title={
               uploadFullWidth ? "上传本地图片/视频替换该帧素材" : undefined
             }
-            disabled={uploadVisual.isPending || regenPending || clickWindow}
+            disabled={
+              uploadVisual.isPending ||
+              regenPending ||
+              clickWindow ||
+              batchAudioRunning
+            }
             onClick={() => fileRef.current?.click()}
           >
             <Upload className="mr-1 h-3 w-3" />
