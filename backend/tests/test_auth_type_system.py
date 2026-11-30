@@ -135,6 +135,18 @@ def test_csrf_skips_get_requests():
     assert should_check_csrf(req) is False
 
 
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
+@pytest.mark.parametrize("path", ["/api/v1/auth/me", "/api/v1/auth/me/", "/api/v1/auth/me/avatar"])
+def test_csrf_checks_every_mutation_on_me_paths(method, path):
+    """/me 不再整体豁免 CSRF（PATCH /me 与头像写接口都必须校验）。"""
+    assert should_check_csrf(_FakeRequest(path, method=method)) is True
+
+
+@pytest.mark.parametrize("path", ["/api/v1/auth/login/local", "/api/v1/auth/register", "/api/v1/auth/logout", "/api/v1/auth/initialize"])
+def test_csrf_auth_entrypoint_exemptions_are_unchanged(path):
+    assert is_auth_endpoint(_FakeRequest(path, method="POST")) is True
+
+
 def test_csrf_checks_post_to_protected():
     req = _FakeRequest("/api/v1/some/endpoint", method="POST")
     assert should_check_csrf(req) is True

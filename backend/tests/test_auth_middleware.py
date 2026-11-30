@@ -43,6 +43,9 @@ def test_public_paths(path: str):
         "/api/threads/123/runs",
         "/api/v1/auth/me",
         "/api/v1/auth/change-password",
+        "/api/v1/auth/me/avatar",
+        "/api/v1/auth/users/00000000-0000-4000-8000-000000000000/avatar",
+        "/api/v1/auth/admin/users",
     ],
 )
 def test_protected_paths(path: str):

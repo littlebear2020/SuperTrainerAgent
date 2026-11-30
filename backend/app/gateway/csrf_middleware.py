@@ -36,15 +36,14 @@ def should_check_csrf(request: Request) -> bool:
 
     CSRF is checked for state-changing methods (POST, PUT, DELETE, PATCH).
     GET, HEAD, OPTIONS, and TRACE are exempt per RFC 7231.
-    """
-    if request.method not in ("POST", "PUT", "DELETE", "PATCH"):
-        return False
 
-    path = request.url.path.rstrip("/")
-    # Exempt /api/v1/auth/me endpoint
-    if path == "/api/v1/auth/me":
-        return False
-    return True
+    No path is exempt here. ``/api/v1/auth/me`` used to be exempt for every method; that was
+    only safe while it had no write method. Profile writes (PATCH /me, avatar upload/delete)
+    are authenticated state changes and need the Double Submit token like everything else.
+    The login/register/logout/initialize entrypoints are handled separately by
+    ``is_auth_endpoint`` (they have no token yet).
+    """
+    return request.method in ("POST", "PUT", "DELETE", "PATCH")
 
 
 _AUTH_EXEMPT_PATHS: frozenset[str] = frozenset(

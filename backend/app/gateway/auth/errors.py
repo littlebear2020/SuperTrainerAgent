@@ -25,6 +25,13 @@ class AuthErrorCode(StrEnum):
     INVITE_CODE_INVALID = "invite_code_invalid"
     INVITE_CODE_EXHAUSTED = "invite_code_exhausted"
     INVITE_CODE_EXPIRED = "invite_code_expired"
+    # Profile: display name and private avatar (用户账号系统)
+    USERNAME_INVALID = "username_invalid"
+    USERNAME_TAKEN = "username_taken"
+    AVATAR_TOO_LARGE = "avatar_too_large"
+    AVATAR_UNSUPPORTED_TYPE = "avatar_unsupported_type"
+    AVATAR_INVALID = "avatar_invalid"
+    AVATAR_NOT_FOUND = "avatar_not_found"
 
 
 class TokenError(StrEnum):
