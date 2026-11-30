@@ -678,4 +678,345 @@ describe("UserManagementPage", () => {
     expect(dialog()?.querySelector("[role='alert']")).toBeNull();
     expect(dialog()?.querySelector("[role='status']")).toBeNull();
   });
+
+  // ── 新建用户 / 重置密码（计划 Task 11） ─────────────────────────────────
+
+  const CREATE_PASSWORD = "Init#Pass-2026-x";
+  const TEMP_PASSWORD = "Xk2Xk2Xk2Xk2";
+  const RESET_PATH = (n: number) => `${LIST}/${uid(n)}/reset-password`;
+  const inBody = <T extends HTMLElement>(testId: string) =>
+    document.body.querySelector<T>(`[data-testid='${testId}']`);
+  const notice = () => q("users-created-notice");
+  const confirmBoxPresent = () =>
+    document.body.querySelector("[data-slot='alert-dialog-content']") !== null;
+
+  async function openCreateDialog() {
+    await click(q("users-create")!);
+    await flush();
+  }
+
+  async function createAccount(
+    email = "User@EXAMPLE.COM",
+    password = CREATE_PASSWORD,
+  ) {
+    await typeInto(inBody<HTMLInputElement>("create-user-email")!, email);
+    await typeInto(inBody<HTMLInputElement>("create-user-password")!, password);
+    await click(inBody("create-user-submit")!);
+    await flush();
+    await click(inBody("create-user-confirm-submit")!);
+    await flush();
+  }
+
+  async function switchActor(next: typeof ADMIN_A) {
+    h.auth.user = next;
+    await act(async () => {
+      root.render(tree());
+    });
+  }
+
+  it("offers a reset button on ordinary users' rows and never on an administrator's", async () => {
+    router.on("GET", LIST, () =>
+      jsonResponse(
+        200,
+        listBody([
+          row(1, { email: "admin-a@example.com", system_role: "admin" }),
+          row(3),
+          row(4),
+        ]),
+      ),
+    );
+    await renderPage();
+
+    const resetButton = (n: number) =>
+      rowOf(n).querySelector("[data-testid='user-row-reset']");
+    expect(resetButton(1)).toBeNull();
+    expect(resetButton(3)?.textContent).toBe(enUS.account.users.reset);
+    expect(resetButton(4)).not.toBeNull();
+  });
+
+  it("opens the create dialog from a New user button", async () => {
+    router.on("GET", LIST, () => jsonResponse(200, listBody([row(3)])));
+    await renderPage();
+    expect(q("users-create")?.textContent).toBe(enUS.account.users.create);
+    expect(dialog()).toBeNull();
+
+    await openCreateDialog();
+
+    expect(inBody("create-user-email")).not.toBeNull();
+    expect(dialog()?.textContent).toContain(enUS.account.users.createRoleNote);
+  });
+
+  it("creates an account, announces the normalized login email and refreshes the list in place", async () => {
+    let reads = 0;
+    router.on("GET", LIST, () =>
+      jsonResponse(
+        200,
+        ++reads === 1
+          ? listBody([row(3)])
+          : listBody([
+              row(9, { email: "User@example.com", must_change_password: true }),
+              row(3),
+            ]),
+      ),
+    );
+    router.on("POST", LIST, () =>
+      jsonResponse(
+        201,
+        row(9, { email: "User@example.com", must_change_password: true }),
+      ),
+    );
+    await renderPage();
+    await openCreateDialog();
+
+    await createAccount("User@EXAMPLE.COM");
+
+    expect(router.callsTo("POST", LIST)).toHaveLength(1);
+    expect(dialog()).toBeNull(); // the form is unmounted and its inputs are gone
+    expect(inBody("create-user-password")).toBeNull();
+    expect(notice()?.textContent).toContain(
+      enUS.account.users.createdNotice("User@example.com"),
+    );
+    expect(notice()?.textContent).not.toContain("User@EXAMPLE.COM"); // not the typed form
+    expect(notice()?.getAttribute("role")).toBe("status");
+    expect(listCalls()).toHaveLength(2); // refreshed
+    expect(text()).toContain("User@example.com");
+    expect(q("users-page-info")?.textContent).toBe(
+      enUS.account.users.pageInfo(1, 1, 2),
+    );
+    expect(document.body.textContent).not.toContain(CREATE_PASSWORD);
+  });
+
+  it("refreshes the list the admin is looking at, keeping the search term", async () => {
+    router.on("GET", LIST, () => jsonResponse(200, listBody([row(3)])));
+    router.on("POST", LIST, () => jsonResponse(201, row(9)));
+    await renderPage();
+    await submitSearch("user");
+    await openCreateDialog();
+
+    await createAccount();
+
+    const last = listCalls().at(-1)!;
+    expect(listCalls()).toHaveLength(3); // first load, search, refresh after creating
+    expect(last.query.get("q")).toBe("user");
+    expect(last.query.get("page")).toBe("1");
+  });
+
+  it("can dismiss the notice, and a refused creation never produces one", async () => {
+    router.on("GET", LIST, () => jsonResponse(200, listBody([row(3)])));
+    router.on("POST", LIST, () => structuredError(409, "email_already_exists"));
+    await renderPage();
+    await openCreateDialog();
+    await createAccount();
+    expect(notice()).toBeNull();
+    expect(inBody("create-user-error")?.textContent).toBe(
+      enUS.account.errors.emailAlreadyExists,
+    );
+    expect(listCalls()).toHaveLength(1); // nothing to refresh
+
+    router.on("POST", LIST, () => jsonResponse(201, row(9)));
+    await click(inBody("create-user-submit")!);
+    await flush();
+    await click(inBody("create-user-confirm-submit")!);
+    await flush();
+    expect(notice()).not.toBeNull();
+
+    await click(q("users-created-notice-dismiss")!);
+    expect(notice()).toBeNull();
+  });
+
+  it("still announces an account whose creation finished after the dialog was closed — and re-opens nothing", async () => {
+    const pending = deferred();
+    router.on("GET", LIST, () => jsonResponse(200, listBody([row(3)])));
+    router.on("POST", LIST, () => pending.promise);
+    await renderPage();
+    await openCreateDialog();
+    await typeInto(
+      inBody<HTMLInputElement>("create-user-email")!,
+      "User@EXAMPLE.COM",
+    );
+    await typeInto(
+      inBody<HTMLInputElement>("create-user-password")!,
+      CREATE_PASSWORD,
+    );
+    await click(inBody("create-user-submit")!);
+    await flush();
+    await click(inBody("create-user-confirm-submit")!);
+    await flush();
+
+    await click(dialog()!.querySelector("[data-slot='dialog-close']")!); // closed mid-flight
+    expect(dialog()).toBeNull();
+
+    await act(async () =>
+      pending.resolve(jsonResponse(201, row(9, { email: "User@example.com" }))),
+    );
+    await flush();
+
+    expect(dialog()).toBeNull();
+    expect(notice()?.textContent).toContain(
+      enUS.account.users.createdNotice("User@example.com"),
+    );
+    expect(document.body.textContent).not.toContain(CREATE_PASSWORD);
+  });
+
+  it("unmounts an open create dialog when the signed-in admin changes, and ignores the previous admin's late answer", async () => {
+    const pending = deferred();
+    let reads = 0;
+    router.on("GET", LIST, () => {
+      reads += 1;
+      return jsonResponse(
+        200,
+        listBody([row(reads, { email: `r${reads}@x.com` })]),
+      );
+    });
+    router.on("POST", LIST, () => pending.promise);
+    await renderPage();
+    await openCreateDialog();
+    await typeInto(
+      inBody<HTMLInputElement>("create-user-email")!,
+      "User@EXAMPLE.COM",
+    );
+    await typeInto(
+      inBody<HTMLInputElement>("create-user-password")!,
+      CREATE_PASSWORD,
+    );
+    await click(inBody("create-user-submit")!);
+    await flush();
+    await click(inBody("create-user-confirm-submit")!); // admin A's creation is in flight
+
+    await switchActor(ADMIN_B); // same frame, page not unmounted
+
+    expect(dialog()).toBeNull();
+    expect(confirmBoxPresent()).toBe(false);
+    expect(inBody("create-user-password")).toBeNull();
+    expect(document.body.textContent).not.toContain(CREATE_PASSWORD);
+
+    await flush();
+    const listReadsBeforeLateAnswer = listCalls().length;
+    await act(async () =>
+      pending.resolve(
+        jsonResponse(201, row(9, { email: "for-a@example.com" })),
+      ),
+    );
+    await flush();
+
+    expect(notice()).toBeNull(); // admin B is never told about admin A's account
+    expect(listCalls()).toHaveLength(listReadsBeforeLateAnswer); // and the late answer triggered no refresh
+    expect(text()).not.toContain("for-a@example.com");
+  });
+
+  it("asks for confirmation naming the account before a reset, then shows the temporary password once", async () => {
+    router.on("GET", LIST, () => jsonResponse(200, listBody([row(3), row(4)])));
+    router.on("POST", RESET_PATH(3), () =>
+      jsonResponse(200, { temporary_password: TEMP_PASSWORD }),
+    );
+    await renderPage();
+
+    await click(rowOf(3).querySelector("[data-testid='user-row-reset']")!);
+    await flush();
+    expect(dialog()?.textContent).toContain(
+      enUS.account.users.resetConfirm("user3@example.com"),
+    );
+    expect(router.callsTo("POST", RESET_PATH(3))).toHaveLength(0);
+
+    await click(inBody("reset-password-confirm")!);
+    await flush();
+
+    expect(router.callsTo("POST", RESET_PATH(3))).toHaveLength(1);
+    expect(router.callsTo("POST", RESET_PATH(4))).toHaveLength(0);
+    expect(inBody("reset-password-value")?.textContent).toBe(TEMP_PASSWORD);
+    expect(listCalls()).toHaveLength(1); // a reset changes nothing the list shows
+
+    await click(inBody("reset-password-done")!);
+    await flush();
+    expect(dialog()).toBeNull();
+    expect(document.body.textContent).not.toContain(TEMP_PASSWORD);
+
+    await click(rowOf(3).querySelector("[data-testid='user-row-reset']")!);
+    await flush();
+    expect(inBody("reset-password-value")).toBeNull(); // reopened: back at the confirmation
+  });
+
+  it("keeps showing a temporary password even if the list it came from refreshes underneath", async () => {
+    let reads = 0;
+    router.on("GET", LIST, () =>
+      jsonResponse(200, listBody(++reads === 1 ? [row(3)] : [row(8)])),
+    );
+    router.on("POST", RESET_PATH(3), () =>
+      jsonResponse(200, { temporary_password: TEMP_PASSWORD }),
+    );
+    await renderPage();
+    await click(rowOf(3).querySelector("[data-testid='user-row-reset']")!);
+    await flush();
+    await click(inBody("reset-password-confirm")!);
+    await flush();
+
+    await submitSearch("zzz"); // a refresh that no longer contains the target row
+
+    expect(inBody("reset-password-value")?.textContent).toBe(TEMP_PASSWORD);
+  });
+
+  it("clears a shown temporary password in the same frame the signed-in admin changes", async () => {
+    router.on("GET", LIST, () => jsonResponse(200, listBody([row(3)])));
+    router.on("POST", RESET_PATH(3), () =>
+      jsonResponse(200, { temporary_password: TEMP_PASSWORD }),
+    );
+    await renderPage();
+    await click(rowOf(3).querySelector("[data-testid='user-row-reset']")!);
+    await flush();
+    await click(inBody("reset-password-confirm")!);
+    await flush();
+    expect(document.body.textContent).toContain(TEMP_PASSWORD);
+
+    await switchActor(ADMIN_B);
+
+    expect(document.body.textContent).not.toContain(TEMP_PASSWORD);
+    expect(dialog()).toBeNull();
+  });
+
+  it("discards a reset answer that arrives after the signed-in admin changed", async () => {
+    const pending = deferred();
+    router.on("GET", LIST, () => jsonResponse(200, listBody([row(3)])));
+    router.on("POST", RESET_PATH(3), () => pending.promise);
+    await renderPage();
+    await click(rowOf(3).querySelector("[data-testid='user-row-reset']")!);
+    await flush();
+    await click(inBody("reset-password-confirm")!);
+    await flush();
+
+    await switchActor(ADMIN_B);
+    await act(async () =>
+      pending.resolve(jsonResponse(200, { temporary_password: TEMP_PASSWORD })),
+    );
+    await flush();
+
+    expect(document.body.textContent).not.toContain(TEMP_PASSWORD);
+    expect(dialog()).toBeNull();
+  });
+
+  it("explains a refused reset in the dialog without a password", async () => {
+    router.on("GET", LIST, () => jsonResponse(200, listBody([row(3)])));
+    router.on("POST", RESET_PATH(3), () =>
+      structuredError(403, "admin_target_forbidden"),
+    );
+    await renderPage();
+    await click(rowOf(3).querySelector("[data-testid='user-row-reset']")!);
+    await flush();
+
+    await click(inBody("reset-password-confirm")!);
+    await flush();
+
+    expect(inBody("reset-password-error")?.textContent).toBe(
+      enUS.account.errors.adminTargetForbidden,
+    );
+    expect(inBody("reset-password-value")).toBeNull();
+  });
+
+  it("localizes the new controls in Chinese", async () => {
+    router.on("GET", LIST, () => jsonResponse(200, listBody([row(3)])));
+    await renderPage("zh-CN");
+    expect(q("users-create")?.textContent).toBe(zhCN.account.users.create);
+    expect(
+      rowOf(3).querySelector("[data-testid='user-row-reset']")?.textContent,
+    ).toBe(zhCN.account.users.reset);
+  });
 });

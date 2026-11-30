@@ -7,9 +7,9 @@
  * body is only trusted after it parses against its zod schema.
  */
 
-import { type z } from "zod";
+import { z } from "zod";
 
-import { fetch } from "@/core/api/fetcher";
+import { fetch, readCsrfCookie } from "@/core/api/fetcher";
 import { type User, userSchema } from "@/core/auth/types";
 
 import {
@@ -21,6 +21,7 @@ import {
 
 const ME_URL = "/api/v1/auth/me";
 const ADMIN_USERS_URL = "/api/v1/auth/admin/users";
+const COMPLETE_PASSWORD_SETUP_URL = "/api/v1/auth/complete-password-setup";
 
 /**
  * A failed account request.
@@ -71,14 +72,18 @@ function isAbortError(err: unknown): boolean {
   return err instanceof Error && err.name === "AbortError";
 }
 
+/** How a request is sent: the fetcher by default (credentials, CSRF, and "401 → /login"). */
+type Transport = (url: string, init: RequestInit) => Promise<Response>;
+
 async function request<S extends z.ZodTypeAny>(
   url: string,
   init: RequestInit,
   schema: S,
+  send: Transport = fetch,
 ): Promise<z.infer<S>> {
   let res: Response;
   try {
-    res = await fetch(url, init);
+    res = await send(url, init);
   } catch (err) {
     // A cancelled request is the caller's own doing, and the fetcher's 401 handling
     // (redirect to /login) throws "Unauthorized" — neither is a network failure to report.
@@ -105,7 +110,7 @@ async function request<S extends z.ZodTypeAny>(
   return parsed.data as z.infer<S>;
 }
 
-function jsonBody(method: "PATCH", payload: unknown): RequestInit {
+function jsonBody(method: "PATCH" | "POST", payload: unknown): RequestInit {
   return {
     method,
     headers: { "Content-Type": "application/json" },
@@ -184,5 +189,84 @@ export function deleteUserAvatar(userId: string): Promise<AdminUser> {
     `${adminUserUrl(userId)}/avatar`,
     { method: "DELETE" },
     adminUserSchema,
+  );
+}
+
+export interface NewAccount {
+  email: string;
+  /** Set by the admin; the user must change it at first sign-in. Sent once and never kept. */
+  initialPassword: string;
+  /** `null` leaves the username unset. */
+  username: string | null;
+}
+
+/**
+ * Create a plain-user account with an admin-chosen initial password. The answer is the new
+ * account — whose `email` is the normalized login address (domain lower-cased) and the one to hand
+ * over, not what was typed. The password is in the request only: the response never carries it.
+ */
+export function createUserByAdmin(account: NewAccount): Promise<AdminUser> {
+  return request(
+    ADMIN_USERS_URL,
+    jsonBody("POST", {
+      email: account.email,
+      initial_password: account.initialPassword,
+      username: account.username,
+    }),
+    adminUserSchema,
+  );
+}
+
+const temporaryPasswordSchema = z.object({
+  temporary_password: z.string().min(1),
+});
+
+/**
+ * Reset a plain user's password and return the one-time temporary password — the only time the
+ * gateway ever shows it. Never cached; pass `signal` to drop the answer when the dialog closes.
+ */
+export async function resetUserPassword(
+  userId: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  const { temporary_password } = await request(
+    `${adminUserUrl(userId)}/reset-password`,
+    { method: "POST", cache: "no-store", signal },
+    temporaryPasswordSchema,
+  );
+  return temporary_password;
+}
+
+// ── Forced password change ────────────────────────────────────────────────
+
+/**
+ * POST with credentials and the CSRF header like the fetcher does — but a 401 stays an error here
+ * instead of sending the whole page to /login (see `completePasswordSetup`).
+ */
+function sendKeepingUnauthorized(
+  url: string,
+  init: RequestInit,
+): Promise<Response> {
+  const headers = new Headers(init.headers);
+  const token = readCsrfCookie();
+  if (token && !headers.has("X-CSRF-Token")) headers.set("X-CSRF-Token", token);
+  return globalThis.fetch(url, { ...init, headers, credentials: "include" });
+}
+
+/**
+ * Finish the forced password change: set the new password for the signed-in account. Only
+ * `new_password` is sent (the session is the proof of identity) and the gateway rejects it when it
+ * equals the current one (`password_reuse`).
+ *
+ * A 401 is an *expected* answer here — an administrator reset the account again, or it signed out
+ * elsewhere, while the form was open — and the page has to say so, so unlike every other call in
+ * this module it is reported instead of redirecting to /login.
+ */
+export function completePasswordSetup(newPassword: string): Promise<User> {
+  return request(
+    COMPLETE_PASSWORD_SETUP_URL,
+    jsonBody("POST", { new_password: newPassword }),
+    userSchema,
+    sendKeepingUnauthorized,
   );
 }

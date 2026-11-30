@@ -576,7 +576,6 @@ export interface Translations {
     creating: string;
     completeSetupSubtitle: string;
     completeSetupHint: string;
-    yourEmailPlaceholder: string;
     currentPasswordPlaceholder: string;
     newPasswordPlaceholder: string;
     confirmNewPlaceholder: string;
@@ -585,6 +584,14 @@ export interface Translations {
     loading: string;
     forgotPassword: string;
     forgotPasswordHint: string;
+    /** Forced password change: the new password may not equal the one the user signed in with. */
+    passwordReuse: string;
+    /** The gateway's own list-shaped 422: the password is on its "too common" list. */
+    passwordTooCommon: string;
+    /** The session died while the forced-change form was open (reset again / signed out elsewhere). */
+    sessionEndedTitle: string;
+    sessionEndedHint: string;
+    signInAgain: string;
   };
 
   // Account settings (用户账号系统): profile, invite code, password
@@ -616,6 +623,9 @@ export interface Translations {
       forbidden: string;
       notFound: string;
       generic: string;
+      initialPasswordInvalid: string;
+      emailAlreadyExists: string;
+      adminTargetForbidden: string;
     };
     invite: {
       title: string;
@@ -664,6 +674,27 @@ export interface Translations {
       pageInfo: (page: number, totalPages: number, total: number) => string;
       editTitle: string;
       editDescription: string;
+      /** The "New user" button and the title of the create dialog. */
+      create: string;
+      createDescription: string;
+      createInitialPassword: string;
+      createInitialPasswordHint: string;
+      createUsername: string;
+      createRoleNote: string;
+      createSubmit: string;
+      /** Shown after a creation succeeded; `email` is the normalized login address from the response. */
+      createdNotice: (email: string) => string;
+      confirmTitle: string;
+      confirmWarning: string;
+      confirmFinalNote: string;
+      confirmBack: string;
+      confirmCreate: string;
+      /** The row button and the title of the reset dialog. */
+      reset: string;
+      resetConfirm: (email: string) => string;
+      resetConfirmAction: string;
+      resetResultTitle: string;
+      resetResultHint: string;
     };
   };
 

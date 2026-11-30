@@ -19,9 +19,12 @@ import {
 
 import {
   AccountApiError,
+  completePasswordSetup,
+  createUserByAdmin,
   deleteMyAvatar,
   deleteUserAvatar,
   listUsers,
+  resetUserPassword,
   updateMyUsername,
   updateUserUsername,
   uploadMyAvatar,
@@ -237,6 +240,216 @@ describe("account api", () => {
       );
       await updateUserUsername("../x?y", "Alice_01");
       expect(lastCall().url).toBe("/api/v1/auth/admin/users/..%2Fx%3Fy");
+    });
+  });
+
+  describe("admin: create an account and reset a password", () => {
+    const INITIAL = "Init#Pass-2026-x";
+
+    it("POSTs the account as JSON with the CSRF header and returns the password-free user", async () => {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse(201, {
+          ...ADMIN_USER_JSON,
+          email: "User@example.com",
+          must_change_password: true,
+        }),
+      );
+
+      const created = await createUserByAdmin({
+        email: "User@EXAMPLE.COM",
+        initialPassword: INITIAL,
+        username: null,
+      });
+
+      const { url, init } = lastCall();
+      expect(url).toBe("/api/v1/auth/admin/users");
+      expect(init.method).toBe("POST");
+      expect(init.credentials).toBe("include");
+      expect(headersOf(init).get("X-CSRF-Token")).toBe("csrf-abc");
+      expect(headersOf(init).get("Content-Type")).toBe("application/json");
+      expect(jsonOf(init)).toEqual({
+        email: "User@EXAMPLE.COM",
+        initial_password: INITIAL,
+        username: null,
+      });
+      expect(created.email).toBe("User@example.com");
+      expect(created.must_change_password).toBe(true);
+      expect(JSON.stringify(created)).not.toContain(INITIAL);
+    });
+
+    it("sends the username when one is given", async () => {
+      fetchMock.mockResolvedValueOnce(jsonResponse(201, ADMIN_USER_JSON));
+      await createUserByAdmin({
+        email: "a@example.com",
+        initialPassword: INITIAL,
+        username: "Newbie",
+      });
+      expect(jsonOf(lastCall().init)).toMatchObject({ username: "Newbie" });
+    });
+
+    it.each([
+      [409, "email_already_exists"],
+      [409, "username_taken"],
+      [422, "email_required"],
+      [422, "initial_password_invalid"],
+      [422, "username_invalid"],
+    ])(
+      "keeps the gateway's %i %s refusal as a structured error",
+      async (status, code) => {
+        fetchMock.mockResolvedValueOnce(
+          jsonResponse(status, { detail: { code, message: "server text" } }),
+        );
+        await expect(
+          createUserByAdmin({
+            email: "a@example.com",
+            initialPassword: INITIAL,
+            username: null,
+          }),
+        ).rejects.toMatchObject({
+          name: "AccountApiError",
+          code,
+          status,
+          message: "server text",
+        });
+      },
+    );
+
+    it("keeps Pydantic's list-shaped 422 as request_failed, without echoing the body", async () => {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse(422, {
+          detail: [
+            { type: "value_error", loc: ["body", "email"], msg: "bad email" },
+          ],
+        }),
+      );
+      const error = await createUserByAdmin({
+        email: "nope",
+        initialPassword: INITIAL,
+        username: null,
+      }).catch((e: unknown) => e);
+      expect(error).toMatchObject({ code: "request_failed", status: 422 });
+      expect(JSON.stringify(error)).not.toContain(INITIAL);
+    });
+
+    it("POSTs the reset with no body and returns only the temporary password", async () => {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse(200, { temporary_password: "Xk2Xk2Xk2Xk2" }),
+      );
+      const controller = new AbortController();
+
+      const password = await resetUserPassword(USER_ID, controller.signal);
+
+      expect(password).toBe("Xk2Xk2Xk2Xk2");
+      const { url, init } = lastCall();
+      expect(url).toBe(`/api/v1/auth/admin/users/${USER_ID}/reset-password`);
+      expect(init.method).toBe("POST");
+      expect(init.cache).toBe("no-store");
+      expect(init.signal).toBe(controller.signal);
+      expect(init.body).toBeUndefined();
+      expect(headersOf(init).get("X-CSRF-Token")).toBe("csrf-abc");
+      expect(init.credentials).toBe("include");
+    });
+
+    it("encodes the user id into the reset path", async () => {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse(200, { temporary_password: "Xk2Xk2Xk2Xk2" }),
+      );
+      await resetUserPassword("../x?y");
+      expect(lastCall().url).toBe(
+        "/api/v1/auth/admin/users/..%2Fx%3Fy/reset-password",
+      );
+    });
+
+    it.each([{}, { temporary_password: "" }, { temporary_password: 12 }])(
+      "rejects a reset response without a usable password: %j",
+      async (body) => {
+        fetchMock.mockResolvedValueOnce(jsonResponse(200, body));
+        await expect(resetUserPassword(USER_ID)).rejects.toMatchObject({
+          code: "invalid_response",
+        });
+      },
+    );
+
+    it("keeps admin_target_forbidden from the gateway's 403", async () => {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse(403, {
+          detail: { code: "admin_target_forbidden", message: "no" },
+        }),
+      );
+      await expect(resetUserPassword(USER_ID)).rejects.toMatchObject({
+        code: "admin_target_forbidden",
+        status: 403,
+      });
+    });
+  });
+
+  describe("complete-password-setup", () => {
+    const NEW_PASSWORD = "Brand#New-Pass-77";
+
+    it("POSTs only new_password with credentials and the CSRF header", async () => {
+      fetchMock.mockResolvedValueOnce(jsonResponse(200, USER_JSON));
+
+      const user = await completePasswordSetup(NEW_PASSWORD);
+
+      const { url, init } = lastCall();
+      expect(url).toBe("/api/v1/auth/complete-password-setup");
+      expect(init.method).toBe("POST");
+      expect(init.credentials).toBe("include");
+      expect(headersOf(init).get("X-CSRF-Token")).toBe("csrf-abc");
+      expect(headersOf(init).get("Content-Type")).toBe("application/json");
+      expect(jsonOf(init)).toEqual({ new_password: NEW_PASSWORD });
+      expect(user.email).toBe("alice@example.com");
+    });
+
+    it.each([
+      [422, "password_reuse"],
+      [409, "password_state_conflict"],
+      [409, "password_setup_not_required"],
+    ])(
+      "keeps the gateway's %i %s answer as a structured error",
+      async (status, code) => {
+        fetchMock.mockResolvedValueOnce(
+          jsonResponse(status, { detail: { code, message: "server text" } }),
+        );
+        await expect(completePasswordSetup(NEW_PASSWORD)).rejects.toMatchObject(
+          {
+            code,
+            status,
+          },
+        );
+      },
+    );
+
+    it("hands a 401 back as an error instead of redirecting the page to /login", async () => {
+      // The other calls go through the fetcher, which on 401 sends the browser to /login and
+      // throws "Unauthorized". Here a dead session is an *expected* answer (an admin reset the
+      // account again while the form was open) and the page has to explain it — so the call must
+      // stay on the page and report it.
+      const before = window.location.href;
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse(401, {
+          detail: {
+            code: "token_invalid",
+            message: "Token revoked (password changed)",
+          },
+        }),
+      );
+
+      const error = await completePasswordSetup(NEW_PASSWORD).catch(
+        (e: unknown) => e,
+      );
+
+      expect(error).toBeInstanceOf(AccountApiError);
+      expect(error).toMatchObject({ code: "token_invalid", status: 401 });
+      expect(window.location.href).toBe(before);
+    });
+
+    it("turns a network failure into network_error", async () => {
+      fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+      await expect(completePasswordSetup(NEW_PASSWORD)).rejects.toMatchObject({
+        code: "network_error",
+        status: 0,
+      });
     });
   });
 

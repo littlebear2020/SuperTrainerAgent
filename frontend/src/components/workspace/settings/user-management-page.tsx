@@ -1,6 +1,6 @@
 "use client";
 
-import { SearchIcon } from "lucide-react";
+import { PlusIcon, SearchIcon, XIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -12,7 +12,9 @@ import { useAuth } from "@/core/auth/AuthProvider";
 import { useI18n } from "@/core/i18n/hooks";
 import { cn } from "@/lib/utils";
 
+import { CreateUserDialog } from "./create-user-dialog";
 import { EditUserDialog } from "./edit-user-dialog";
+import { ResetPasswordDialog } from "./reset-password-dialog";
 import { SettingsSection } from "./settings-section";
 import { UserAvatar } from "./user-avatar";
 
@@ -38,13 +40,15 @@ function formatCreatedAt(iso: string, locale: string): string {
 
 /**
  * Settings → User management (admin only): every account, searchable and paged, with a dialog to
- * correct a user's username and avatar.
+ * correct a user's username and avatar, one to create a plain-user account and one to reset a
+ * plain user's password.
  *
- * The list holds **every user's email**, so it must never outlive the admin who loaded it. It lives
- * in plain component state (no query cache, no storage) inside `UserList`, which is keyed by the
- * signed-in user's id: when the acting account changes — even while this page stays mounted — React
- * unmounts the old list in the same commit (dropping its data, aborting its request and making its
- * late response a no-op) and mounts a fresh one for the new admin.
+ * The list holds **every user's email**, and the dialogs hold an initial or temporary password, so
+ * none of it may outlive the admin who loaded it. It all lives in plain component state (no query
+ * cache, no storage) inside `UserList`, which is keyed by the signed-in user's id: when the acting
+ * account changes — even while this page stays mounted — React unmounts the old list *and every
+ * dialog open on it* in the same commit (dropping their data and passwords, aborting requests and
+ * making late responses no-ops) and mounts a fresh list for the new admin.
  */
 export function UserManagementPage() {
   const { user } = useAuth();
@@ -59,6 +63,12 @@ function UserList() {
   const [reload, setReload] = useState(0);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  // The reset dialog gets a snapshot, not an id looked up in `items`: a list refresh that no longer
+  // contains the row must not tear down a dialog that is showing a one-time password.
+  const [resetTarget, setResetTarget] = useState<AdminUser | null>(null);
+  // The login email of the account just created, from the gateway's answer (never what was typed).
+  const [createdEmail, setCreatedEmail] = useState<string | null>(null);
 
   // What is shown is derived: data counts only if it answers the *current* request, otherwise the
   // list is "loading". That keeps every setState out of the effect body (only the async result
@@ -117,6 +127,12 @@ function UserList() {
     );
   }
 
+  function handleCreated(created: AdminUser) {
+    setCreating(false);
+    setCreatedEmail(created.email);
+    setReload((n) => n + 1); // the current search and page again, now with the new account (and total)
+  }
+
   const totalPages =
     settled?.status === "ready" ? settled.result.total_pages : 1;
   const total = settled?.status === "ready" ? settled.result.total : 0;
@@ -127,30 +143,62 @@ function UserList() {
       description={t.account.users.description}
     >
       <div className="space-y-4">
-        <form
-          onSubmit={handleSearch}
-          data-testid="users-search-form"
-          className="flex max-w-md gap-2"
-        >
-          <Input
-            value={searchInput}
-            onChange={(event) => setSearchInput(event.target.value)}
-            placeholder={t.account.users.searchPlaceholder}
-            aria-label={t.account.users.searchPlaceholder}
-            data-testid="users-search-input"
-            autoComplete="off"
-          />
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <form
+            onSubmit={handleSearch}
+            data-testid="users-search-form"
+            className="flex max-w-md flex-1 gap-2"
+          >
+            <Input
+              value={searchInput}
+              onChange={(event) => setSearchInput(event.target.value)}
+              placeholder={t.account.users.searchPlaceholder}
+              aria-label={t.account.users.searchPlaceholder}
+              data-testid="users-search-input"
+              autoComplete="off"
+            />
+            <Button
+              type="submit"
+              variant="outline"
+              size="sm"
+              className="gap-1"
+              data-testid="users-search-submit"
+            >
+              <SearchIcon className="size-4" />
+              {t.account.users.search}
+            </Button>
+          </form>
           <Button
-            type="submit"
-            variant="outline"
+            type="button"
             size="sm"
             className="gap-1"
-            data-testid="users-search-submit"
+            data-testid="users-create"
+            onClick={() => setCreating(true)}
           >
-            <SearchIcon className="size-4" />
-            {t.account.users.search}
+            <PlusIcon className="size-4" />
+            {t.account.users.create}
           </Button>
-        </form>
+        </div>
+
+        {createdEmail && (
+          <div
+            role="status"
+            data-testid="users-created-notice"
+            className="flex items-start justify-between gap-2 rounded-md border border-green-500/30 bg-green-500/10 px-3 py-2 text-sm"
+          >
+            <span>{t.account.users.createdNotice(createdEmail)}</span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t.common.close}
+              data-testid="users-created-notice-dismiss"
+              onClick={() => setCreatedEmail(null)}
+            >
+              <XIcon className="size-4" />
+            </Button>
+          </div>
+        )}
 
         {settled === null && (
           <p
@@ -252,15 +300,28 @@ function UserList() {
                           : item.status}
                       </td>
                       <td className="px-3 py-2">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          data-testid="user-row-edit"
-                          onClick={() => setEditingId(item.id)}
-                        >
-                          {t.account.users.edit}
-                        </Button>
+                        <div className="flex gap-1">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            data-testid="user-row-edit"
+                            onClick={() => setEditingId(item.id)}
+                          >
+                            {t.account.users.edit}
+                          </Button>
+                          {item.system_role === "user" && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              data-testid="user-row-reset"
+                              onClick={() => setResetTarget(item)}
+                            >
+                              {t.account.users.reset}
+                            </Button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -310,6 +371,19 @@ function UserList() {
           target={editing}
           onClose={() => setEditingId(null)}
           onUpdated={handleUpdated}
+        />
+      )}
+      {creating && (
+        <CreateUserDialog
+          onClose={() => setCreating(false)}
+          onCreated={handleCreated}
+        />
+      )}
+      {resetTarget && (
+        <ResetPasswordDialog
+          key={resetTarget.id}
+          target={resetTarget}
+          onClose={() => setResetTarget(null)}
         />
       )}
     </SettingsSection>

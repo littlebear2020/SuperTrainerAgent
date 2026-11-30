@@ -12,12 +12,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => {
   const push = vi.fn();
   // A stable object, like the real router: a new one per render would re-run every `[router]` effect.
-  return { push, router: { push, back: vi.fn(), refresh: vi.fn() } };
+  return {
+    push,
+    router: { push, back: vi.fn(), refresh: vi.fn() },
+    search: new URLSearchParams(),
+  };
 });
 
 vi.mock("next/navigation", () => ({
   useRouter: () => h.router,
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => h.search,
   usePathname: () => "/login",
 }));
 vi.mock("next-themes", () => ({
@@ -47,6 +51,7 @@ import {
   click,
   createFetchRouter,
   flush,
+  jsonResponse,
   typeInto,
 } from "../../../components/workspace/settings/dom-harness";
 
@@ -162,5 +167,207 @@ describe("LoginPage forgot-password hint", () => {
       enUS.auth.signIn,
     );
     expect(container.textContent).toContain(enUS.auth.toSignUp);
+  });
+});
+
+/**
+ * 登录后的去向（计划 Task 11 Step 3）：登录响应里任一强制标记 → /setup；已认证的强制用户访问 /login 也去
+ * /setup 而不是 workspace。强制只由两个标记决定，与 `next` 参数无关（`next` 之后由 /setup 完成改密后的
+ * workspace 重定向兜底，不能让一个还欠着改密的人绕过 /setup）。
+ */
+describe("LoginPage destination", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let router: ReturnType<typeof createFetchRouter>;
+
+  const LOGIN = "/api/v1/auth/login/local";
+  const REGISTER = "/api/v1/auth/register";
+  const USER = {
+    id: "u-1",
+    email: "someone@example.com",
+    system_role: "user",
+    needs_setup: false,
+  };
+
+  beforeEach(() => {
+    router = createFetchRouter();
+    router.install();
+    h.push.mockClear();
+    h.search = new URLSearchParams();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  async function renderLogin(
+    initialUser: Record<string, unknown> | null = null,
+  ) {
+    document.cookie = "locale=en-US; path=/";
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLocale="en-US">
+          <AuthProvider initialUser={initialUser as never}>
+            <LoginPage />
+          </AuthProvider>
+        </I18nProvider>,
+      );
+    });
+    await flush();
+  }
+
+  async function signIn() {
+    await typeInto(
+      container.querySelector<HTMLInputElement>("#email")!,
+      "someone@example.com",
+    );
+    await typeInto(
+      container.querySelector<HTMLInputElement>("#password")!,
+      "Str0ng!Pass99",
+    );
+    await click(container.querySelector("button[type='submit']")!);
+    await flush();
+  }
+
+  it.each([
+    [
+      "must_change_password",
+      { expires_in: 604800, needs_setup: false, must_change_password: true },
+    ],
+    [
+      "needs_setup",
+      { expires_in: 604800, needs_setup: true, must_change_password: false },
+    ],
+    [
+      "both flags",
+      { expires_in: 604800, needs_setup: true, must_change_password: true },
+    ],
+    [
+      "the pre-upgrade shape with only needs_setup",
+      { expires_in: 1, needs_setup: true },
+    ],
+  ])("goes to /setup when the login response says %s", async (_label, body) => {
+    router.on("POST", LOGIN, () => jsonResponse(200, body));
+    await renderLogin();
+
+    await signIn();
+
+    expect(h.push).toHaveBeenCalledTimes(1);
+    expect(h.push).toHaveBeenCalledWith("/setup");
+  });
+
+  it("does not let a ?next= target carry a forced user past /setup", async () => {
+    h.search = new URLSearchParams({ next: "/workspace/chats" });
+    router.on("POST", LOGIN, () =>
+      jsonResponse(200, { expires_in: 1, must_change_password: true }),
+    );
+    await renderLogin();
+
+    await signIn();
+
+    expect(h.push).toHaveBeenCalledWith("/setup");
+  });
+
+  it("goes to the workspace after an ordinary login", async () => {
+    router.on("POST", LOGIN, () =>
+      jsonResponse(200, {
+        expires_in: 1,
+        needs_setup: false,
+        must_change_password: false,
+      }),
+    );
+    await renderLogin();
+
+    await signIn();
+
+    expect(h.push).toHaveBeenCalledTimes(1);
+    expect(h.push).toHaveBeenCalledWith("/workspace");
+  });
+
+  it("honours a validated ?next= target after an ordinary login", async () => {
+    h.search = new URLSearchParams({ next: "/workspace/chats" });
+    router.on("POST", LOGIN, () =>
+      jsonResponse(200, {
+        expires_in: 1,
+        needs_setup: false,
+        must_change_password: false,
+      }),
+    );
+    await renderLogin();
+
+    await signIn();
+
+    expect(h.push).toHaveBeenCalledWith("/workspace/chats");
+  });
+
+  it("still goes to the workspace when the login response cannot be read", async () => {
+    // The workspace layout re-checks the flags on the server and redirects a forced user to /setup,
+    // so an unreadable body costs one extra hop, never a bypass.
+    router.on(
+      "POST",
+      LOGIN,
+      () => new Response("<html>oops</html>", { status: 200 }),
+    );
+    await renderLogin();
+
+    await signIn();
+
+    expect(h.push).toHaveBeenCalledWith("/workspace");
+  });
+
+  it("goes to the workspace after registering, which never leaves a password change pending", async () => {
+    router.on("POST", REGISTER, () =>
+      jsonResponse(201, { ...USER, must_change_password: false }),
+    );
+    await renderLogin();
+    const toggle = [...container.querySelectorAll("button")].find(
+      (b) => b.textContent === enUS.auth.toSignUp,
+    )!;
+    await click(toggle);
+
+    await signIn();
+
+    expect(h.push).toHaveBeenCalledWith("/workspace");
+  });
+
+  it("shows the gateway's own message and stays put when the credentials are wrong", async () => {
+    router.on("POST", LOGIN, () =>
+      jsonResponse(401, {
+        detail: {
+          code: "invalid_credentials",
+          message: "Incorrect email or password",
+        },
+      }),
+    );
+    await renderLogin();
+
+    await signIn();
+
+    expect(container.textContent).toContain("Incorrect email or password");
+    expect(h.push).not.toHaveBeenCalled();
+  });
+
+  it("sends an already signed-in user who owes a password change to /setup, not the workspace", async () => {
+    await renderLogin({ ...USER, must_change_password: true });
+
+    expect(h.push).toHaveBeenCalledWith("/setup");
+    expect(h.push).not.toHaveBeenCalledWith("/workspace");
+  });
+
+  it("sends an already signed-in legacy needs_setup user to /setup as well", async () => {
+    await renderLogin({ ...USER, needs_setup: true });
+
+    expect(h.push).toHaveBeenCalledWith("/setup");
+  });
+
+  it("sends an already signed-in ordinary user to the workspace", async () => {
+    await renderLogin(USER);
+    expect(h.push).toHaveBeenCalledWith("/workspace");
+    expect(h.push).not.toHaveBeenCalledWith("/setup");
   });
 });

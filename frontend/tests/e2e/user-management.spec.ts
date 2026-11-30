@@ -5,12 +5,13 @@ import { expect, test, type Page, type Route } from "@playwright/test";
 import { mockLangGraphAPI } from "./utils/mock-api";
 
 /**
- * 设置 → 用户管理（用户账号系统 Task 8）：搜索 / 分页 / 未设置回退 / 用户名纠错 / 代传代删头像 /
- * 管理员编辑自己时侧边栏立即更新。
+ * 设置 → 用户管理（用户账号系统 Task 8、11）：搜索 / 分页 / 未设置回退 / 用户名纠错 / 代传代删头像 /
+ * 管理员编辑自己时侧边栏立即更新；预建账号（先确认邮箱、成功提示用归一化邮箱、不回显不落地初始密码）与
+ * 重置密码（一次性展示、可复制、关闭即清零、再次重置得新值）。
  *
  * 按真实 HTTP 契约 mock 网关（page.route），与真网关一样**要求 CSRF 双提交**。普通用户看不到入口属于
  * 角色门控，由 Vitest（settings-dialog-roles）覆盖：e2e 的 SSR 是 DEER_FLOW_AUTH_DISABLED 的合成管理员，
- * 构造不出普通用户会话。
+ * 构造不出普通用户会话。强制改密页（/setup）的行为由 Vitest 与 Task 12 的真实隔离栈验收覆盖。
  */
 
 // Same id as the synthetic user the e2e SSR hands to AuthProvider (DEER_FLOW_AUTH_DISABLED):
@@ -83,6 +84,10 @@ const versionOf = (n: number) => n.toString(16).padStart(32, "0");
 interface AdminApi {
   users: MockUser[];
   listRequests: URL[];
+  /** Every `POST /admin/users` body the gateway received (the passwords in them are throw-away mock values). */
+  createRequests: Record<string, unknown>[];
+  /** The id of every user a reset was requested for. */
+  resetRequests: string[];
 }
 
 function seedUsers(): MockUser[] {
@@ -119,8 +124,14 @@ function seedUsers(): MockUser[] {
 }
 
 async function installAdminApi(page: Page, baseURL: string): Promise<AdminApi> {
-  const api: AdminApi = { users: seedUsers(), listRequests: [] };
+  const api: AdminApi = {
+    users: seedUsers(),
+    listRequests: [],
+    createRequests: [],
+    resetRequests: [],
+  };
   let avatarVersion = 0;
+  let createdCount = 0;
 
   await page
     .context()
@@ -185,7 +196,86 @@ async function installAdminApi(page: Page, baseURL: string): Promise<AdminApi> {
     });
   });
 
+  // The gateway's own order of refusals for `POST /admin/users`: email required → initial password
+  // → username format → conflicts. Its email normalization keeps the local part and lower-cases the domain.
+  const createUser = (route: Route) => {
+    const rejected = csrfRejected(route);
+    if (rejected) return rejected;
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    api.createRequests.push(body);
+
+    const { email, initial_password: password, username } = body;
+    if (typeof email !== "string" || !email.trim()) {
+      return structured(route, 422, "email_required", "Email is required");
+    }
+    if (
+      typeof password !== "string" ||
+      password.length < 8 ||
+      ["password123", "12345678", "iloveyou"].includes(password.toLowerCase())
+    ) {
+      return structured(
+        route,
+        422,
+        "initial_password_invalid",
+        "Initial password is too weak",
+      );
+    }
+    let name: string | null = null;
+    if (typeof username === "string") {
+      name = username.trim();
+      if (
+        !/^[\p{Script=Han}A-Za-z0-9_.-]{2,32}$/u.test(name) ||
+        /^[_.-]+$/.test(name)
+      ) {
+        return structured(
+          route,
+          422,
+          "username_invalid",
+          "Username is invalid",
+        );
+      }
+    }
+    const [local = "", domain = ""] = email.trim().split("@");
+    const normalized = `${local}@${domain.toLowerCase()}`;
+    if (api.users.some((u) => u.email === normalized)) {
+      return structured(
+        route,
+        409,
+        "email_already_exists",
+        "Email already registered",
+      );
+    }
+    if (
+      name !== null &&
+      api.users.some(
+        (u) => (u.username ?? "").toLowerCase() === name.toLowerCase(),
+      )
+    ) {
+      return structured(
+        route,
+        409,
+        "username_taken",
+        "Username is already taken",
+      );
+    }
+    createdCount += 1;
+    const created: MockUser = {
+      id: uid(1000 + createdCount),
+      email: normalized,
+      system_role: "user",
+      needs_setup: false,
+      must_change_password: true,
+      username: name,
+      avatar_url: null,
+      created_at: "2026-03-02T08:00:00+00:00",
+      status: "normal",
+    };
+    api.users.unshift(created); // newest first, like the gateway's created_at DESC
+    return json(route, 201, created);
+  };
+
   await page.route(/\/api\/v1\/auth\/admin\/users(\?.*)?$/, (route) => {
+    if (route.request().method() === "POST") return createUser(route);
     const url = new URL(route.request().url());
     api.listRequests.push(url);
     const q = (url.searchParams.get("q") ?? "").toLowerCase();
@@ -276,6 +366,35 @@ async function installAdminApi(page: Page, baseURL: string): Promise<AdminApi> {
           ...user,
           avatar_url: `/api/v1/auth/users/${user.id}/avatar?v=${versionOf(avatarVersion)}`,
         }),
+      );
+    },
+  );
+
+  // 一次性临时密码：每次重置都是新值；管理员目标一律 403（界面不给管理员行提供入口，这里按契约兜底）
+  await page.route(
+    /\/api\/v1\/auth\/admin\/users\/[^/?]+\/reset-password$/,
+    (route) => {
+      const rejected = csrfRejected(route);
+      if (rejected) return rejected;
+      const user = find(route);
+      if (!user)
+        return structured(route, 404, "user_not_found", "User not found");
+      if (user.system_role === "admin") {
+        return structured(
+          route,
+          403,
+          "admin_target_forbidden",
+          "Administrator passwords can only be reset from the server CLI",
+        );
+      }
+      api.resetRequests.push(user.id);
+      return json(
+        route,
+        200,
+        {
+          temporary_password: `E2eTempPw${String(api.resetRequests.length).padStart(3, "0")}`,
+        },
+        { "cache-control": "no-store" },
       );
     },
   );
@@ -538,5 +657,240 @@ test.describe("User management", () => {
     await expect(
       rowByEmail(page, "e2e@test.local").getByTestId("user-row-name"),
     ).toContainText("Site_Admin");
+  });
+
+  // ── 预建账号与重置密码（计划 Task 11）──────────────────────────────────────
+  // 下面所有「密码」都是只给 mock 网关用的一次性假值，不是任何真实凭据；断言只比较、不截图、不 attach。
+
+  const INITIAL_PASSWORD = "E2e-fake-initial-1";
+  const TYPED_EMAIL = "New.User@EXAMPLE.COM"; // 大写域名：网关会把域名归一化为小写
+  const LOGIN_EMAIL = "New.User@example.com";
+
+  async function openCreateDialog(page: Page) {
+    await openUserManagement(page);
+    await page.getByTestId("users-create").click();
+    await expect(page.getByTestId("create-user-email")).toBeVisible();
+  }
+
+  async function fillCreateForm(
+    page: Page,
+    values: { email?: string; password?: string; username?: string },
+  ) {
+    await page.getByTestId("create-user-email").fill(values.email ?? "");
+    await page.getByTestId("create-user-password").fill(values.password ?? "");
+    await page.getByTestId("create-user-username").fill(values.username ?? "");
+  }
+
+  /** Submit the form and confirm the address in the second step. */
+  async function submitAndConfirm(page: Page) {
+    await page.getByTestId("create-user-submit").click();
+    await page.getByTestId("create-user-confirm-submit").click();
+  }
+
+  /** Nothing the admin typed may be left on the page or in browser storage. */
+  async function expectNoTrace(page: Page, secret: string) {
+    await expect(page.locator("body")).not.toContainText(secret);
+    const stored = await page.evaluate(() =>
+      JSON.stringify({
+        local: { ...localStorage },
+        session: { ...sessionStorage },
+      }),
+    );
+    expect(stored.includes(secret)).toBe(false);
+  }
+
+  test("pre-creates an account: nothing is sent until the email is confirmed, and the notice shows the normalized login address", async ({
+    page,
+  }) => {
+    await openCreateDialog(page);
+    await fillCreateForm(page, {
+      email: TYPED_EMAIL,
+      password: INITIAL_PASSWORD,
+    });
+
+    await page.getByTestId("create-user-submit").click();
+    await expect(page.getByTestId("create-user-confirm-email")).toHaveText(
+      TYPED_EMAIL,
+    );
+    expect(api.createRequests).toHaveLength(0);
+
+    // 取消确认：回到表单，输入原样保留，仍然什么都没发
+    await page.getByTestId("create-user-confirm-back").click();
+    await expect(page.getByTestId("create-user-confirm-email")).toHaveCount(0);
+    await expect(page.getByTestId("create-user-email")).toHaveValue(
+      TYPED_EMAIL,
+    );
+    await expect(page.getByTestId("create-user-password")).toHaveValue(
+      INITIAL_PASSWORD,
+    );
+    expect(api.createRequests).toHaveLength(0);
+
+    await submitAndConfirm(page);
+
+    // 成功提示用网关返回的归一化邮箱，而不是表单里输入的
+    const notice = page.getByTestId("users-created-notice");
+    await expect(notice).toContainText(`已创建账号 ${LOGIN_EMAIL}`);
+    await expect(notice).not.toContainText(TYPED_EMAIL);
+    expect(api.createRequests).toHaveLength(1);
+    expect(api.createRequests[0]).toMatchObject({
+      email: TYPED_EMAIL,
+      username: null,
+    });
+
+    // 表单已卸载；列表刷新并带上新账号；管理员自己的会话不变
+    await expect(page.getByTestId("create-user-password")).toHaveCount(0);
+    await expect(rowByEmail(page, LOGIN_EMAIL)).toHaveCount(1);
+    await expect(page.getByTestId("users-page-info")).toContainText(
+      "共 46 位用户",
+    );
+    await expect(sidebarIdentity(page)).toContainText("e2e");
+    await expectNoTrace(page, INITIAL_PASSWORD);
+
+    await page.getByTestId("users-created-notice-dismiss").click();
+    await expect(notice).toHaveCount(0);
+  });
+
+  test("can set an optional username while pre-creating", async ({ page }) => {
+    await openCreateDialog(page);
+    await fillCreateForm(page, {
+      email: "with-name@example.com",
+      password: INITIAL_PASSWORD,
+      username: "  Newbie_01 ",
+    });
+
+    await submitAndConfirm(page);
+
+    await expect(page.getByTestId("users-created-notice")).toBeVisible();
+    expect(api.createRequests[0]).toMatchObject({ username: "Newbie_01" });
+    await expect(
+      rowByEmail(page, "with-name@example.com").getByTestId("user-row-name"),
+    ).toContainText("Newbie_01");
+    await expectNoTrace(page, INITIAL_PASSWORD);
+  });
+
+  test("refuses a short initial password locally and a common one at the gateway, keeping what was typed", async ({
+    page,
+  }) => {
+    await openCreateDialog(page);
+
+    await fillCreateForm(page, {
+      email: "weak@example.com",
+      password: "short7!",
+    });
+    await page.getByTestId("create-user-submit").click();
+    await expect(page.getByTestId("create-user-password-error")).toHaveText(
+      "密码至少 8 位",
+    );
+    await expect(page.getByTestId("create-user-confirm-email")).toHaveCount(0);
+    expect(api.createRequests).toHaveLength(0);
+
+    await fillCreateForm(page, {
+      email: "weak@example.com",
+      password: "password123",
+    });
+    await submitAndConfirm(page);
+
+    await expect(page.getByTestId("create-user-error")).toHaveText(
+      "初始密码至少 8 位，且不能是常见的弱密码",
+    );
+    expect(api.createRequests).toHaveLength(1);
+    await expect(page.getByTestId("create-user-email")).toHaveValue(
+      "weak@example.com",
+    );
+    await expect(page.getByTestId("users-created-notice")).toHaveCount(0);
+    expect(api.users).toHaveLength(TOTAL_USERS);
+  });
+
+  test("explains an email or username that is already taken, and creates nothing", async ({
+    page,
+  }) => {
+    await openCreateDialog(page);
+
+    await fillCreateForm(page, {
+      email: "user-05@example.com",
+      password: INITIAL_PASSWORD,
+    });
+    await submitAndConfirm(page);
+    await expect(page.getByTestId("create-user-error")).toHaveText(
+      "该邮箱已被注册",
+    );
+
+    await fillCreateForm(page, {
+      email: "someone-new@example.com",
+      password: INITIAL_PASSWORD,
+      username: "ALICE_01",
+    });
+    await submitAndConfirm(page);
+    await expect(page.getByTestId("create-user-error")).toHaveText(
+      "该用户名已被占用",
+    );
+
+    expect(api.createRequests).toHaveLength(2);
+    expect(api.users).toHaveLength(TOTAL_USERS);
+    await expect(page.getByTestId("users-created-notice")).toHaveCount(0);
+  });
+
+  test("offers a password reset on ordinary users only", async ({ page }) => {
+    await openUserManagement(page);
+
+    await expect(
+      rowByEmail(page, "user-05@example.com").getByTestId("user-row-reset"),
+    ).toHaveText("重置密码");
+    await expect(
+      rowByEmail(page, "e2e@test.local").getByTestId("user-row-reset"),
+    ).toHaveCount(0);
+  });
+
+  test("shows a temporary password once: copyable, gone after closing, and a second reset gives a new one", async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await openUserManagement(page);
+    const target = rowByEmail(page, "user-05@example.com");
+    const shown = page.getByTestId("reset-password-value");
+
+    // 先确认目标与影响，确认前什么都没发
+    await target.getByTestId("user-row-reset").click();
+    const dialog = page.locator("[data-slot='dialog-content']").last();
+    await expect(dialog).toContainText("user-05@example.com");
+    await expect(shown).toHaveCount(0);
+    expect(api.resetRequests).toHaveLength(0);
+
+    await page.getByTestId("reset-password-confirm").click();
+    await expect(shown).toHaveText(/^[A-Za-z0-9]{12}$/);
+    const first = (await shown.textContent())!;
+    const targetId = api.users.find(
+      (u) => u.email === "user-05@example.com",
+    )!.id;
+    expect(api.resetRequests).toEqual([targetId]);
+
+    // 可复制：剪贴板里是同一个值
+    await page.getByTestId("reset-password-copy").click();
+    await expect(page.getByTestId("reset-password-copy-status")).toBeVisible();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+      first,
+    );
+
+    // 关闭后不可回看
+    await page.getByTestId("reset-password-done").click();
+    await expect(shown).toHaveCount(0);
+    await expectNoTrace(page, first);
+
+    // 重开：回到确认步骤，不出现旧值；再次重置得到新值
+    await target.getByTestId("user-row-reset").click();
+    await expect(shown).toHaveCount(0);
+    await expectNoTrace(page, first);
+    await page.getByTestId("reset-password-confirm").click();
+    await expect(shown).toHaveText(/^[A-Za-z0-9]{12}$/);
+    const second = (await shown.textContent())!;
+    expect(second).not.toBe(first);
+    expect(api.resetRequests).toHaveLength(2);
+
+    // ESC 同样关闭并清零
+    await page.keyboard.press("Escape");
+    await expect(shown).toHaveCount(0);
+    await expectNoTrace(page, second);
+    await expect(page.getByRole("dialog")).toBeVisible(); // 设置对话框还在
   });
 });

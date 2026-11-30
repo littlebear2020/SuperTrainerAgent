@@ -8,20 +8,20 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FloatingBlobsBackground } from "@/components/workspace/floating-blobs-background";
+import { requiresPasswordSetup } from "@/core/account/profile";
 import { useAuth } from "@/core/auth/AuthProvider";
+import { looksLikeEmail } from "@/core/auth/email";
 import { resolveNextPath } from "@/core/auth/next-path";
-import { parseAuthError } from "@/core/auth/types";
+import { loginResponseSchema, parseAuthError } from "@/core/auth/types";
 import { useI18n } from "@/core/i18n/hooks";
 import { useGlassStyle } from "@/core/theme/glass";
 import { cn } from "@/lib/utils";
-
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export default function LoginPage() {
   const { t } = useI18n();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, user } = useAuth();
   const { theme, resolvedTheme } = useTheme();
 
   const [email, setEmail] = useState("");
@@ -44,12 +44,13 @@ export default function LoginPage() {
   const nextParam = searchParams.get("next");
   const redirectPath = resolveNextPath(nextParam);
 
-  // Redirect if already authenticated (client-side, post-login)
+  // Redirect if already authenticated (client-side, post-login). Someone who still owes a password
+  // change (admin-created / admin-reset account) may only go to /setup — the workspace would bounce them there.
   useEffect(() => {
     if (isAuthenticated) {
-      router.push(redirectPath);
+      router.push(requiresPasswordSetup(user) ? "/setup" : redirectPath);
     }
-  }, [isAuthenticated, redirectPath, router]);
+  }, [isAuthenticated, user, redirectPath, router]);
 
   // Redirect to setup if the system has no users yet
   useEffect(() => {
@@ -80,7 +81,7 @@ export default function LoginPage() {
     const errs: { email?: string; password?: string } = {};
     if (!email.trim()) {
       errs.email = t.auth.emailRequired;
-    } else if (!EMAIL_RE.test(email.trim())) {
+    } else if (!looksLikeEmail(email)) {
       errs.email = t.auth.emailInvalid;
     }
     if (!password) {
@@ -119,8 +120,17 @@ export default function LoginPage() {
         return;
       }
 
-      // Both login and register set a cookie — redirect to workspace
-      router.push(redirectPath);
+      // Both login and register set a cookie. An account that still owes a password change goes to
+      // /setup whatever `next` says; everyone else to where they were headed. An unreadable body
+      // counts as "nothing pending": the workspace layout re-checks on the server and redirects.
+      const answer = loginResponseSchema.safeParse(
+        await res.json().catch(() => null),
+      );
+      router.push(
+        answer.success && requiresPasswordSetup(answer.data)
+          ? "/setup"
+          : redirectPath,
+      );
     } catch {
       setError(t.auth.networkError);
     } finally {

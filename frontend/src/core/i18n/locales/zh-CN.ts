@@ -848,9 +848,9 @@ export const zhCN: Translations = {
     confirmPlaceholder: "再次输入密码",
     createAdminAccount: "创建管理员账号",
     creating: "创建中…",
-    completeSetupSubtitle: "完成管理员账号设置",
-    completeSetupHint: "设置你的真实邮箱与新密码。",
-    yourEmailPlaceholder: "你的邮箱",
+    completeSetupSubtitle: "设置新密码",
+    completeSetupHint:
+      "你现在使用的是管理员提供的初始密码或临时密码。请先设置一个新密码再继续，登录邮箱保持不变。",
     currentPasswordPlaceholder: "当前密码",
     newPasswordPlaceholder: "新密码",
     confirmNewPlaceholder: "再次输入新密码",
@@ -859,6 +859,12 @@ export const zhCN: Translations = {
     loading: "加载中…",
     forgotPassword: "忘记密码？",
     forgotPasswordHint: "请联系管理员重置密码",
+    passwordReuse: "新密码不能与当前使用的密码相同",
+    passwordTooCommon: "这个密码太常见了，请换一个更复杂的密码",
+    sessionEndedTitle: "登录状态已失效",
+    sessionEndedHint:
+      "你的密码可能已被管理员再次重置，或你已在其他位置退出登录。请使用最新的密码重新登录。",
+    signInAgain: "重新登录",
   },
 
   // Account settings (用户账号系统)
@@ -891,6 +897,10 @@ export const zhCN: Translations = {
       forbidden: "没有权限执行此操作",
       notFound: "用户不存在",
       generic: "操作失败，请稍后重试",
+      initialPasswordInvalid: "初始密码至少 8 位，且不能是常见的弱密码",
+      emailAlreadyExists: "该邮箱已被注册",
+      adminTargetForbidden:
+        "不能在这里重置管理员的密码，请在服务器上用命令行重置",
     },
     invite: {
       title: "邀请码",
@@ -919,7 +929,7 @@ export const zhCN: Translations = {
     users: {
       title: "用户管理",
       description:
-        "查看所有账号，并纠正用户名与头像。邮箱、角色与状态不能在这里修改。",
+        "查看所有账号，纠正用户名与头像，新建普通用户账号或重置其密码。邮箱、角色与状态不能在这里修改。",
       searchPlaceholder: "按邮箱或用户名搜索",
       search: "搜索",
       columns: {
@@ -941,6 +951,31 @@ export const zhCN: Translations = {
         `第 ${page} / ${totalPages} 页 · 共 ${total} 位用户`,
       editTitle: "编辑用户",
       editDescription: "纠正该用户的用户名和头像。",
+      create: "新建用户",
+      createDescription:
+        "为他人预建一个普通账号：由你设置初始密码，用户首次登录必须先改密。",
+      createInitialPassword: "初始密码",
+      createInitialPasswordHint:
+        "至少 8 位，不能是常见的弱密码。创建后不会再次显示，请自行记下并通过安全渠道交给用户。",
+      createUsername: "用户名（可选）",
+      createRoleNote: "账号角色固定为普通用户，不占用邀请码。",
+      createSubmit: "创建账号",
+      createdNotice: (email: string) =>
+        `已创建账号 ${email}。请把这个登录邮箱和初始密码交给用户；首次登录需要先修改密码。`,
+      confirmTitle: "确认创建账号",
+      confirmWarning:
+        "创建后无法修改该账号的邮箱，也无法删除这个账号。请逐字核对上面的邮箱。",
+      confirmFinalNote:
+        "最终以创建成功后显示的登录邮箱为准（邮箱的域名部分会统一转为小写）。",
+      confirmBack: "返回修改",
+      confirmCreate: "确认创建",
+      reset: "重置密码",
+      resetConfirm: (email: string) =>
+        `确定重置 ${email} 的密码吗？该用户所有已登录的设备会立即退出，下次登录必须使用临时密码，并先设置新密码。`,
+      resetConfirmAction: "确认重置",
+      resetResultTitle: "临时密码",
+      resetResultHint:
+        "这个密码只显示这一次，关闭后无法再次查看。请复制后通过安全渠道交给用户；如果丢失，只能再次重置。",
     },
   },
 
