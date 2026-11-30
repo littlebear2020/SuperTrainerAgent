@@ -61,6 +61,26 @@ class UsernameUpdateRequest(BaseModel):
     username: str
 
 
+class AdminUserResponse(UserResponse):
+    """A user as the admin console sees them: the public profile plus bookkeeping.
+
+    ``status`` is a reserved field (there is no disable/delete in this release): it is always
+    ``"normal"`` and the UI shows it without branching on it. Never carries a hash, an OAuth id,
+    an initial password or a temporary password.
+    """
+
+    created_at: datetime
+    status: Literal["normal"] = "normal"
+
+
+class AdminUserListResponse(BaseModel):
+    items: list[AdminUserResponse]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
 class InviteConfigResponse(BaseModel):
     """Response model for invite code configuration."""
 

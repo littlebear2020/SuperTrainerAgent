@@ -5,7 +5,7 @@ from __future__ import annotations
 from uuid import UUID
 
 from app.gateway.auth.avatar import avatar_version
-from app.gateway.auth.models import User, UserResponse
+from app.gateway.auth.models import AdminUserResponse, User, UserResponse
 
 
 def avatar_url_for(user_id: UUID | str, avatar_key: str | None) -> str | None:
@@ -29,3 +29,7 @@ def user_to_response(user: User) -> UserResponse:
         username=user.username,
         avatar_url=avatar_url_for(user.id, user.avatar_url),
     )
+
+
+def user_to_admin_response(user: User) -> AdminUserResponse:
+    return AdminUserResponse(**user_to_response(user).model_dump(), created_at=user.created_at)
