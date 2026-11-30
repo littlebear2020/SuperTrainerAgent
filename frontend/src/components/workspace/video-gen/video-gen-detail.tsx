@@ -462,12 +462,13 @@ export function VideoGenDetailPage() {
         regenTimedOutRef.current.delete(idx);
         releaseRegen(idx);
         // 画面是否本轮提交：audio_only 一定没有；其余看数据（PR1 与 done 同次写 visual_committed）
-        // 模式已知：audio_only 一定没更新画面，其余看 committed；模式未知：起始已为 true（跨轮次残留）的
-        // 不算本轮提交，其余到 true 才算
+        // 模式已知：audio_only 一定没更新画面，其余看 committed；模式未知：只认「起始明确为 false →
+        // 终态 true」的翻转——起始已为 true（跨轮次残留）或未知（轮次在两次轮询间走完、从未以 running
+        // 出现）都不算本轮提交了画面，宁可少报不误报
         const visualUpdated =
           mode !== undefined
             ? mode !== "audio_only" && f?.visual_committed === true
-            : committedStart !== true && f?.visual_committed === true;
+            : committedStart === false && f?.visual_committed === true;
         if (f?.regen_state === "error") {
           toast.error(
             `帧 ${idx + 1} 重新生成失败：${f.regen_error ?? "未知错误"}`,

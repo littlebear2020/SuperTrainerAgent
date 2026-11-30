@@ -178,6 +178,16 @@ describe("详情页重生释放：模式未知轮次的「画面已更新」判�
     expect(toast.success).toHaveBeenCalledWith("帧 1 画面已更新");
   });
 
+  it("轮次在两次轮询间走完（从未以 running 出现、起始未知）：保守按未更新画面，不冒「画面已更新」", async () => {
+    h.storyboard.data = storyboardWith({
+      regen_state: "done",
+      regen_state_at: "2026-11-30T09:01:00Z",
+      visual_committed: true,
+    });
+    await renderDetail();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
   it("迟到的上一轮终态（早于首见时间）不结案", async () => {
     h.storyboard.data = storyboardWith({
       regen_state: "running",

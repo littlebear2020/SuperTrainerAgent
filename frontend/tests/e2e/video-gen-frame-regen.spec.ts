@@ -488,7 +488,12 @@ test("already_running：他标签页已发起 → 按其 started_at 判代 → d
     TASK_ID,
     storyboardFor("ai_image", [
       frame(0),
-      frame(1, { regen_state: "running", regen_state_at: otherStartedAt }),
+      // 画面轮次：后端写 running 时同次写 visual_committed=false
+      frame(1, {
+        regen_state: "running",
+        regen_state_at: otherStartedAt,
+        visual_committed: false,
+      }),
     ]),
   );
   await page.getByTestId("frame-regen-visual").click();
