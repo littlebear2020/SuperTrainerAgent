@@ -1331,6 +1331,12 @@ async def test_upload_visual_lock_recheck_when_regen_starts_mid_flight(tmp_path)
         await real_update(task_dir_, updater)
 
     svc._update_storyboard = _racy_update
+    # 该帧现有画面就是同名上传文件（png 换 png 最常见）：409 回滚不得覆盖/删除分镜仍引用的旧画面
+    old_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16 + b"old-frame-1"
+    (task_dir / "visuals" / "frame_001.png").write_bytes(old_png)
+    sb = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
+    sb["frames"][1]["local_visual_path"] = "visuals/frame_001.png"
+    (task_dir / "storyboard.json").write_text(json.dumps(sb, ensure_ascii=False), encoding="utf-8")
     # 1x1 真 PNG（魔数嗅探要认）：与 test_e2e_recompose 同一夹具
     png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x00\x03\x00\x01\x5c\xcd\xff\x69\x00\x00\x00\x00IEND\xaeB`\x82"
     up = UploadFile(filename="f.png", file=io.BytesIO(png), headers={"content-type": "image/png"})
@@ -1338,5 +1344,7 @@ async def test_upload_visual_lock_recheck_when_regen_starts_mid_flight(tmp_path)
         await router.upload_frame_visual(_make_route_request(svc), "vg_toctou", 1, file=up)
     assert ei.value.status_code == 409
     f = _frame(task_dir, 1)
-    assert f["regen_state"] == "running" and f["local_visual_path"] == "visuals/img_0001.png"
-    assert not (task_dir / "visuals" / "frame_001.png").exists()
+    assert f["regen_state"] == "running" and f["local_visual_path"] == "visuals/frame_001.png"
+    # 旧画面原样（未被新上传覆盖、未被 unlink），也没有残留临时文件
+    assert (task_dir / "visuals" / "frame_001.png").read_bytes() == old_png
+    assert sorted(p.name for p in (task_dir / "visuals").iterdir() if p.name.startswith(".frame_")) == []

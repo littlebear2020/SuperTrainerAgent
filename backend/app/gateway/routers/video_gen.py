@@ -3193,7 +3193,11 @@ async def upload_frame_visual(
         logger.warning("SEC-M12: visual upload rejected (task=%s frame=%d): %s", task_id, frame_index, e)
         raise HTTPException(status_code=400, detail="Invalid visual upload (unsupported format or too large)") from e
     dest = visuals_dir / f"frame_{frame_index:03d}{ext}"
-    dest.write_bytes(content)
+    # 2026-11-30：先落临时文件、锁内 updater 确认应用后再 rename 到 dest——直接写 dest 会在 409
+    # 回滚时覆盖（png 换 png 同名）甚至删掉分镜仍引用的旧画面；临时名以 .frame_ 开头，
+    # 不命中 _cleanup_regen_orphans 的 frame_NNN_* / img_NNNN_* 通配。
+    tmp_dest = visuals_dir / f".frame_{frame_index:03d}{ext}.upload"
+    tmp_dest.write_bytes(content)
 
     # Update storyboard.json with the local visual path via the unified read-merge-write
     # writer so concurrent writes are not clobbered by a full overwrite.
@@ -3226,8 +3230,9 @@ async def upload_frame_visual(
 
     await svc._update_storyboard(task_dir, _visual_updater)
     if not applied[0]:
-        dest.unlink(missing_ok=True)
+        tmp_dest.unlink(missing_ok=True)
         raise HTTPException(status_code=409, detail="该镜正在重新生成，请等待完成后再操作")
+    tmp_dest.replace(dest)
 
     # B2: track this frame as dirty (pending recompose)
     await svc.repo.add_dirty_frame(task_id, frame_index)
