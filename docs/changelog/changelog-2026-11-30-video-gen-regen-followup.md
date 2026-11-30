@@ -19,9 +19,13 @@
 
 - 旧任务某帧既无 `speech_duration` 又无 `duration` 时字幕升级按设计失败（需先重生成配音）；锁定字幕 SRT 为 CRLF 时 `_parse_srt` 判「无法完整解析」拒绝升级。两条已登记 `docs/findings-backlog.md`（2026-11-30）。
 
+## 评审轮次
+
+- OCR 第 1 轮（run 46325408139，PR #74）：零内联、2 条 low，均采纳：模式未知的轮次只认「起始明确为 false → 终态 true」的翻转（轮次在两次轮询间走完、从未以 running 出现时起始未知 → 保守按未更新画面，宁少报不误报；+dom 用例）；素材区上传按钮在「点击 → 服务端写 running」窗口内同样禁用（与重生按钮同口径）。
+
 ## 验收记录
 
-- 新 dom 用例 `video-gen-detail-regen-release.dom.test.tsx`（真实 `usePreviewTracker`）：修前「起始 true → done 仍 true」用例 `AssertionError: expected "vi.fn()" to be called with arguments: ['帧 1 重新生成完成']`（实际弹的是「画面已更新」）→ 修复后 3/3 通过；`npx vitest run tests/unit/core/video-gen tests/unit/components/workspace/video-gen src/core/video-gen src/components/workspace/video-gen` → `Test Files 93 passed`、`Tests 667 passed`。
+- 新 dom 用例 `video-gen-detail-regen-release.dom.test.tsx`（真实 `usePreviewTracker`）：修前「起始 true → done 仍 true」用例 `AssertionError: expected "vi.fn()" to be called with arguments: ['帧 1 重新生成完成']`（实际弹的是「画面已更新」）→ 修复后 4/4 通过（含「轮次在两次轮询间走完」用例）；`npx vitest run tests/unit/core/video-gen tests/unit/components/workspace/video-gen src/core/video-gen src/components/workspace/video-gen` → `Test Files 93 passed`、`Tests 668 passed`。
 - 后端：`uv run pytest tests/test_frame_regenerate_target_outcome.py tests/test_e2e_recompose.py tests/test_frame_upload.py tests/test_preview_preserves_upload.py -q` → `87 passed`（`test_upload_visual_rejects_frame_in_regen_inflight` 修前 `DID NOT RAISE` → 修后通过）；全量 `cd backend && uv run pytest tests/ -q` → `10609 passed, 95 skipped, 458 warnings in 360.00s`。
 - Playwright（复用 `.next` 构建、单 worker）：`video-gen-frame-regen.spec.ts` `22 passed`（含新增「首见 running 且起始 committed=true → 重新生成完成、帧条不刷新」）；`video-gen-edit-safety.spec.ts` + `video-gen-storyboard-edit.spec.ts` → `9 passed`。
-- `cd frontend && pnpm check && pnpm test` → eslint `0 errors, 119 warnings`（均存量）、vitest `Test Files 308 passed`、`Tests 2228 passed`；`make check` → `All checks passed!`；`python3 scripts/check_docs_convention.py` → `OK 仓库治理约定全过`；`pre-commit run --files <改动文件>` → ruff / eslint / prettier / gitleaks / docs 全 Passed。
+- `cd frontend && pnpm check && pnpm test` → eslint `0 errors, 119 warnings`（均存量）、vitest `Test Files 308 passed`、`Tests 2229 passed`；`make check` → `All checks passed!`；`python3 scripts/check_docs_convention.py` → `OK 仓库治理约定全过`；`pre-commit run --files <改动文件>` → ruff / eslint / prettier / gitleaks / docs 全 Passed。
