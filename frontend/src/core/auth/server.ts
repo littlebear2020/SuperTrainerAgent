@@ -1,5 +1,7 @@
 import { cookies } from "next/headers";
 
+import { requiresPasswordSetup } from "@/core/account/profile";
+
 import { getGatewayConfig } from "./gateway-config";
 import { type AuthResult, userSchema } from "./types";
 
@@ -97,7 +99,9 @@ export async function getServerSideUser(): Promise<AuthResult> {
         console.warn("[SSR auth] Malformed /auth/me response:", parsed.error);
         return { tag: "gateway_unavailable" };
       }
-      if (parsed.data.needs_setup) {
+      if (requiresPasswordSetup(parsed.data)) {
+        // `needs_setup` tag = "must set a new password first": the legacy needs_setup flag
+        // (first boot / CLI reset) or the new must_change_password (admin-created / admin-reset).
         return { tag: "needs_setup", user: parsed.data };
       }
       return { tag: "authenticated", user: parsed.data };

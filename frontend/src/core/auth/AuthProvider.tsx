@@ -11,7 +11,7 @@ import React, {
 } from "react";
 
 import { bootstrapCsrfToken } from "./csrf";
-import { type User, buildLoginUrl } from "./types";
+import { type User, buildLoginUrl, userSchema } from "./types";
 
 // Re-export for consumers
 export type { User };
@@ -64,8 +64,18 @@ export function AuthProvider({ children, initialUser }: AuthProviderProps) {
       });
 
       if (res.ok) {
-        const data = await res.json();
-        setUser(data);
+        const data: unknown = await res.json();
+        // Validate instead of trusting the payload: a malformed /me response must not
+        // replace a good user with garbage (which would blank the sidebar identity).
+        const parsed = userSchema.safeParse(data);
+        if (parsed.success) {
+          setUser(parsed.data);
+        } else {
+          console.warn(
+            "[auth] /auth/me returned an unexpected payload:",
+            parsed.error,
+          );
+        }
       } else if (res.status === 401) {
         // Session expired or invalid
         setUser(null);

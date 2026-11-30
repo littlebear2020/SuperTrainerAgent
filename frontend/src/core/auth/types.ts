@@ -7,6 +7,14 @@ export const userSchema = z.object({
   email: z.string().email(),
   system_role: z.enum(["admin", "user"]),
   needs_setup: z.boolean().optional().default(false),
+  // Profile + forced-password-change fields (用户账号系统). Deliberately `.nullish()`
+  // with NO `.default()`: under zod 3.x `.default()` turns the field into a required
+  // key of `z.infer`, which breaks every `initialUser={{ id, email, system_role,
+  // needs_setup }}` test fixture and the e2e synthetic user in server.ts (TS2739).
+  // Read them through `core/account/profile` helpers, which normalize to null/false.
+  must_change_password: z.boolean().nullish(),
+  username: z.string().nullish(),
+  avatar_url: z.string().nullish(),
 });
 
 export type User = z.infer<typeof userSchema>;
@@ -44,6 +52,13 @@ const AUTH_ERROR_CODES = [
   "invite_code_invalid",
   "invite_code_exhausted",
   "invite_code_expired",
+  // Profile: display name and private avatar
+  "username_invalid",
+  "username_taken",
+  "avatar_too_large",
+  "avatar_unsupported_type",
+  "avatar_invalid",
+  "avatar_not_found",
 ] as const;
 
 export type AuthErrorCode = (typeof AUTH_ERROR_CODES)[number];
