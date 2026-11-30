@@ -15,6 +15,26 @@ class UserNotFoundError(LookupError):
     """
 
 
+class EmailAlreadyExistsError(ValueError):
+    """Raised by ``create_user`` when the email is already registered.
+
+    A ``ValueError`` on purpose: self-registration already wraps ``create_user`` in
+    ``except ValueError`` for the duplicate-email case and must keep working.
+    """
+
+
+class UsernameAlreadyExistsError(Exception):
+    """Another user already holds this username (compared case-insensitively).
+
+    Deliberately *not* a ``ValueError``: a broad ``except ValueError`` around
+    ``create_user`` must never turn a username clash into "email already registered".
+    """
+
+
+# Upper bound of ``list_users(page_size=...)``; the admin route validates the same limit.
+MAX_LIST_PAGE_SIZE = 100
+
+
 class UserRepository(ABC):
     """Abstract interface for user data storage.
 
@@ -33,7 +53,8 @@ class UserRepository(ABC):
             Created User with ID assigned
 
         Raises:
-            ValueError: If email already exists
+            EmailAlreadyExistsError: If the email already exists (a ``ValueError``)
+            UsernameAlreadyExistsError: If ``user.username`` clashes case-insensitively
         """
         raise NotImplementedError
 
@@ -65,6 +86,11 @@ class UserRepository(ABC):
     async def update_user(self, user: User) -> User:
         """Update an existing user.
 
+        Whole-row writer for the *auth lifecycle* columns only (email, password_hash,
+        system_role, oauth_*, needs_setup, token_version). It never writes ``username``,
+        ``avatar_url`` or ``must_change_password`` — those change only through the focused
+        methods below, so a stale ``User`` object can't roll them back.
+
         Args:
             user: User object with updated fields
 
@@ -75,6 +101,33 @@ class UserRepository(ABC):
             UserNotFoundError: If no row exists for ``user.id``. This is
                 a hard failure (not a no-op) so callers cannot mistake a
                 concurrent-delete race for a successful update.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def set_username(self, user_id: str, username: str) -> User:
+        """Set the display name on one user; *username* must already be validated/NFC-normalized.
+
+        Checks ``lower(username)`` uniqueness against every *other* user inside the
+        transaction (a user may change the case of their own name), and relies on the
+        ``uq_users_username_lower`` unique index to settle races.
+
+        Raises:
+            UsernameAlreadyExistsError: another user holds the name (including a lost race)
+            UserNotFoundError: the target row does not exist
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def list_users(self, *, q: str, page: int, page_size: int) -> tuple[list[User], int]:
+        """Page through users, newest first (``created_at DESC, id DESC``).
+
+        *q* is trimmed; a non-empty value filters by case-insensitive substring of the email
+        or username (``%``, ``_`` and ``\\`` are literal). Returns ``(items, total)`` where
+        *total* counts all matches; a page past the end yields an empty list, not an error.
+
+        Raises:
+            ValueError: ``page < 1`` or ``page_size`` outside ``1..MAX_LIST_PAGE_SIZE``
         """
         raise NotImplementedError
 

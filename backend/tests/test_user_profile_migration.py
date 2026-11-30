@@ -25,10 +25,13 @@ from alembic.script import ScriptDirectory
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine.url import make_url
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateIndex
 
 import deerflow.persistence.models  # noqa: F401 — populate Base.metadata
+from app.gateway.auth.models import User
+from app.gateway.auth.repositories.base import EmailAlreadyExistsError, UsernameAlreadyExistsError
+from app.gateway.auth.repositories.sqlite import SQLiteUserRepository
 from deerflow.persistence.bootstrap import _get_alembic_config, _get_head_revision, _stamp, _upgrade, bootstrap_schema
 from deerflow.persistence.migrations._helpers import _normalize_default, safe_create_index, safe_drop_index
 from deerflow.persistence.user.model import UserRow
@@ -282,6 +285,12 @@ def test_normalize_default_treats_boolean_false_as_equivalent_across_dialects() 
 @pytest.mark.integration
 @asyncio_test
 async def test_postgres_profile_revision_round_trip() -> None:
+    """真实 Postgres 往返：空库 create_all 的同形 → 退回上一 head → upgrade → downgrade → upgrade → 重跑。
+
+    不从 base 逐 revision 升级：既有 ``a0b1c2d3e4f5`` 的 ``HAVING c > 1``（SELECT 别名）在 Postgres
+    上本来就报 ``column "c" does not exist``，与本批无关——所以这里用 ``bootstrap_schema`` 的空库路径
+    建出当前 schema，再把 users 手工退回上一 head 的形状。
+    """
     pytest.importorskip("asyncpg")  # asyncpg 是可选 extra：默认 venv 未装时必须 skip，不能在建引擎处 ImportError
     base_url = os.environ.get("TEST_POSTGRES_URL")
     if not base_url:
@@ -294,42 +303,78 @@ async def test_postgres_profile_revision_round_trip() -> None:
     async with maint.connect() as conn:
         await conn.execute(sa.text(f'CREATE DATABASE "{db_name}"'))
     engine = create_async_engine(parsed.set(database=db_name))
+
+    async def index_count() -> int:
+        async with engine.connect() as conn:
+            return (await conn.execute(sa.text("SELECT count(*) FROM pg_indexes WHERE tablename = 'users' AND indexname = :n"), {"n": INDEX_NAME})).scalar()
+
+    async def profile_columns() -> set[str]:
+        return PROFILE_COLUMNS & await _inspect(engine, lambda i: {c["name"] for c in i.get_columns("users")})
+
     try:
-        cfg = _get_alembic_config(engine)
-        await asyncio.to_thread(_upgrade, cfg, PREVIOUS_HEAD)
+        # 1. 空库路径：create_all + stamp head，同样要有三列与表达式索引
+        await bootstrap_schema(engine, backend="postgres")
+        assert await profile_columns() == PROFILE_COLUMNS
+        assert await index_count() == 1
+
+        # 2. 手工退回上一 head 的 users 形状并 stamp（索引先于列），再放一个存量用户
         async with engine.begin() as conn:
+            await conn.execute(sa.text(f"DROP INDEX {INDEX_NAME}"))
+            for column in sorted(PROFILE_COLUMNS):
+                await conn.execute(sa.text(f"ALTER TABLE users DROP COLUMN {column}"))
             await conn.execute(sa.text("INSERT INTO users (id, email, system_role, created_at, needs_setup, token_version) VALUES ('legacy-1', 'old@example.com', 'user', now(), false, 0)"))
+        cfg = _get_alembic_config(engine)
+        await asyncio.to_thread(_stamp, cfg, PREVIOUS_HEAD)
+        assert await profile_columns() == set() and await index_count() == 0
 
+        # 3. upgrade：加列 + 建表达式索引
         await asyncio.to_thread(_upgrade, cfg, "head")
-
         cols = await _inspect(engine, lambda i: {c["name"]: c for c in i.get_columns("users")})
         assert PROFILE_COLUMNS <= set(cols)
+        assert cols["username"]["nullable"] is True and cols["avatar_url"]["nullable"] is True
         assert cols["must_change_password"]["nullable"] is False
         async with engine.connect() as conn:
             row = (await conn.execute(sa.text("SELECT username, avatar_url, must_change_password FROM users WHERE id = 'legacy-1'"))).one()
-            assert row[0] is None and row[1] is None and row[2] is False
             indexdef = (await conn.execute(sa.text("SELECT indexdef FROM pg_indexes WHERE tablename = 'users' AND indexname = :n"), {"n": INDEX_NAME})).scalar()
+        assert row[0] is None and row[1] is None and row[2] is False
         assert indexdef and "UNIQUE" in indexdef and "lower(" in indexdef
 
+        # 4. 大小写不敏感唯一、多个 NULL 合法
         async with engine.begin() as conn:
             await _insert_user_pg(conn, "u-null-1", "n1@example.com", None)
-            await _insert_user_pg(conn, "u-null-2", "n2@example.com", None)  # 多个 NULL 合法
+            await _insert_user_pg(conn, "u-null-2", "n2@example.com", None)
             await _insert_user_pg(conn, "u-alice", "alice@example.com", "Alice")
         with pytest.raises(IntegrityError):
             async with engine.begin() as conn:
                 await _insert_user_pg(conn, "u-alice-2", "alice2@example.com", "alice")
 
-        # downgrade → upgrade：三列与索引随之消失、重建
+        # 4b. 仓储层冲突映射：Postgres 走 asyncpg 的 constraint_name（ix_users_email / uq_users_username_lower）
+        repo = SQLiteUserRepository(async_sessionmaker(engine, expire_on_commit=False))
+        await repo.create_user(User(email="pg-first@example.com", password_hash="h", username="PgName"))
+        with pytest.raises(EmailAlreadyExistsError):
+            await repo.create_user(User(email="pg-first@example.com", password_hash="h"))
+        with pytest.raises(UsernameAlreadyExistsError):
+            await repo.create_user(User(email="pg-second@example.com", password_hash="h", username="pgNAME"))
+        assert await repo.get_user_by_email("pg-second@example.com") is None  # 失败的 INSERT 不留行
+        other = await repo.create_user(User(email="pg-third@example.com", password_hash="h"))
+        with pytest.raises(UsernameAlreadyExistsError):
+            await repo.set_username(str(other.id), "PGNAME")
+        assert (await repo.set_username(str(other.id), "PgOther")).username == "PgOther"
+        # list_users 的转义 LIKE 在 Postgres 渲染成 ILIKE ... ESCAPE：大小写不敏感，% 按字面
+        found, found_total = await repo.list_users(q="PG-FIRST", page=1, page_size=20)
+        assert [u.email for u in found] == ["pg-first@example.com"] and found_total == 1
+        assert await repo.list_users(q="%", page=1, page_size=20) == ([], 0)
+
+        # 5. downgrade：索引与三列都消失
         await asyncio.to_thread(alembic_command.downgrade, cfg, PREVIOUS_HEAD)
-        cols = await _inspect(engine, lambda i: {c["name"] for c in i.get_columns("users")})
-        assert not (PROFILE_COLUMNS & cols)
-        async with engine.connect() as conn:
-            gone = (await conn.execute(sa.text("SELECT count(*) FROM pg_indexes WHERE tablename = 'users' AND indexname = :n"), {"n": INDEX_NAME})).scalar()
-        assert gone == 0
+        assert await profile_columns() == set() and await index_count() == 0
+
+        # 6. 再 upgrade；然后模拟「应用回滚后前滚」——版本号改回旧 head 后重跑，须静默跳过已有的三列与索引
         await asyncio.to_thread(_upgrade, cfg, "head")
-        async with engine.connect() as conn:
-            back = (await conn.execute(sa.text("SELECT count(*) FROM pg_indexes WHERE tablename = 'users' AND indexname = :n"), {"n": INDEX_NAME})).scalar()
-        assert back == 1
+        assert await profile_columns() == PROFILE_COLUMNS and await index_count() == 1
+        await asyncio.to_thread(_stamp, cfg, PREVIOUS_HEAD)
+        await asyncio.to_thread(_upgrade, cfg, "head")
+        assert await profile_columns() == PROFILE_COLUMNS and await index_count() == 1
     finally:
         await engine.dispose()
         async with maint.connect() as conn:

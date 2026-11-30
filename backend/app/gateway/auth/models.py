@@ -31,6 +31,11 @@ class User(BaseModel):
     needs_setup: bool = Field(default=False, description="True for auto-created admin until setup completes")
     token_version: int = Field(default=0, description="Incremented on password change to invalidate old JWTs")
 
+    # Profile (display only; login stays email-based)
+    username: str | None = Field(None, description="Display name, NFC-normalised; unique case-insensitively; NULL = never set")
+    avatar_url: str | None = Field(None, description="Server-generated '<32hex>.png' key — never a path or external URL")
+    must_change_password: bool = Field(default=False, description="Forced password change pending (admin-created or admin-reset account)")
+
 
 class UserResponse(BaseModel):
     """Response model for user info endpoint."""

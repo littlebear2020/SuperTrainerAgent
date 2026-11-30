@@ -355,6 +355,65 @@ def test_sqlite_round_trip_new_fields():
     asyncio.run(_run())
 
 
+def test_user_model_profile_field_defaults():
+    """username / avatar_url / must_change_password default to the 'never set' state."""
+    user = User(email="plain@example.com", password_hash="hash")
+    assert user.username is None
+    assert user.avatar_url is None
+    assert user.must_change_password is False
+
+
+def test_sqlite_round_trip_profile_fields():
+    """username / avatar_url / must_change_password survive create → read via the shared engine.
+
+    ``update_user`` is a legacy whole-row writer for the auth lifecycle columns only: a stale
+    ``User`` handed to it must not roll the profile columns back (they only change through the
+    focused repository methods).
+    """
+    import asyncio
+    import tempfile
+
+    from app.gateway.auth.repositories.sqlite import SQLiteUserRepository
+
+    async def _run() -> None:
+        from deerflow.persistence.engine import (
+            close_engine,
+            get_session_factory,
+            init_engine,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            url = f"sqlite+aiosqlite:///{tmpdir}/scratch.db"
+            await init_engine("sqlite", url=url, sqlite_dir=tmpdir)
+            try:
+                repo = SQLiteUserRepository(get_session_factory())
+                created = await repo.create_user(
+                    User(
+                        email="profile@test.com",
+                        password_hash="fakehash",
+                        username="Alice",
+                        avatar_url="0123456789abcdef0123456789abcdef.png",
+                        must_change_password=True,
+                    )
+                )
+                assert (created.username, created.avatar_url, created.must_change_password) == ("Alice", "0123456789abcdef0123456789abcdef.png", True)
+
+                fetched = await repo.get_user_by_email("profile@test.com")
+                assert fetched is not None
+                assert (fetched.username, fetched.avatar_url, fetched.must_change_password) == ("Alice", "0123456789abcdef0123456789abcdef.png", True)
+
+                stale = fetched.model_copy(update={"username": None, "avatar_url": None, "must_change_password": False, "token_version": 5})
+                await repo.update_user(stale)
+                refetched = await repo.get_user_by_id(str(fetched.id))
+                assert refetched is not None
+                assert refetched.token_version == 5
+                assert (refetched.username, refetched.avatar_url, refetched.must_change_password) == ("Alice", "0123456789abcdef0123456789abcdef.png", True)
+            finally:
+                await close_engine()
+
+    asyncio.run(_run())
+
+
 def test_update_user_raises_when_row_concurrently_deleted(tmp_path):
     """Concurrent-delete during update_user must hard-fail, not silently no-op.
 
