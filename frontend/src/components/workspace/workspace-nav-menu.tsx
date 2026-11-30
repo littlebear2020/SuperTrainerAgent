@@ -9,32 +9,27 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from "@/components/ui/sidebar";
-import { useAuth } from "@/core/auth/AuthProvider";
+import { getDisplayName } from "@/core/account/profile";
+import { useAuth, type User } from "@/core/auth/AuthProvider";
 import { useI18n } from "@/core/i18n/hooks";
 
 import { SettingsDialog } from "./settings";
+import { UserAvatar } from "./settings/user-avatar";
 
 function NavUserContent({
-  email,
+  user,
   isAdmin,
   isSidebarOpen,
   t,
 }: {
-  email: string;
+  user: User | null;
   isAdmin: boolean;
   isSidebarOpen: boolean;
   t: ReturnType<typeof useI18n>["t"];
 }) {
-  const normalizedEmail = email.trim();
-  const displayName =
-    normalizedEmail.split("@").find((part) => part.length > 0) ?? "guest";
-  const initial =
-    displayName === "guest" ? "?" : displayName.charAt(0).toUpperCase();
-  const avatar = (
-    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#6366f1] to-[#ec4899] text-[11px] font-bold text-white">
-      {initial}
-    </div>
-  );
+  const displayName = getDisplayName(user);
+  const email = user?.email ?? "";
+  const avatar = <UserAvatar user={user} />;
 
   if (!isSidebarOpen) {
     return (
@@ -44,7 +39,8 @@ function NavUserContent({
 
   return (
     <div
-      title={displayName === "guest" ? "guest" : email}
+      // The tooltip is the real email (the name above may be a chosen username); guest has none.
+      title={email.trim() ? email : "guest"}
       className="flex min-w-0 flex-1 items-center gap-2.5 text-left text-sm"
     >
       {avatar}
@@ -65,7 +61,6 @@ export function WorkspaceNavMenu() {
   const { open: isSidebarOpen } = useSidebar();
   const { t } = useI18n();
   const { user, isAdmin } = useAuth();
-  const email = user?.email ?? "";
 
   return (
     <>
@@ -77,7 +72,7 @@ export function WorkspaceNavMenu() {
       <SidebarMenu className="w-full">
         <SidebarMenuItem className="flex items-center gap-1">
           <NavUserContent
-            email={email}
+            user={user}
             isAdmin={isAdmin}
             isSidebarOpen={isSidebarOpen}
             t={t}

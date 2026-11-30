@@ -1,6 +1,6 @@
 # 用户账号系统（用户名 / 头像 / 预建账号 / 密码重置）实施计划
 
-> **状态**：未执行（执行中：PR A，2026-11-30 开工，用户以 /goal 确认计划；定稿 2026-11-28，2026-11-29 按五轮评审修订并增补管理员预建账号，2026-11-30 第六轮代码与运行时实测核对修订——终版，修订点见「评审决策记录」Q1、Q15–Q25 与「六、风险与回滚方案」；调研基准 commit `5b8fd0fb`；开工漂移检查：仅 video_gen 文件有变化，Alembic 链头仍为 `q0d1e2f3a4b5`；三个串行 PR）。
+> **状态**：未执行（执行中：PR B，2026-11-30 开工；PR A 已推送分支 `user-account-identity-backend`、Batch A changelog 已写，`gh pr create` 被权限分类器拒绝、PR 尚未创建、待用户处理，详见 Batch B changelog「评审轮次」；用户以 /goal 确认计划；定稿 2026-11-28，2026-11-29 按五轮评审修订并增补管理员预建账号，2026-11-30 第六轮代码与运行时实测核对修订——终版，修订点见「评审决策记录」Q1、Q15–Q25 与「六、风险与回滚方案」；调研基准 commit `5b8fd0fb`；开工漂移检查：仅 video_gen 文件有变化，Alembic 链头仍为 `q0d1e2f3a4b5`；三个串行 PR）。
 > **TL;DR**：新增用户名、受登录保护的头像、管理端用户列表/资料纠错、普通用户预建与密码重置；强制改密使用独立 `must_change_password` 和独立提交接口，并在后端限制强制改密会话访问业务 API。三个串行 PR = 身份数据与管理接口 → 用户/管理界面 → 预建/重置与强制改密闭环；不改配置 schema、不引入邮件/对象存储、不部署。
 > 2026-11-29 评审修订：强制改密拒绝复用初始/临时密码（Q15）、“旧会话失效”如实限定为新请求（Q16）、不改邮箱显式声明（Q17）、认证列写回全部改为聚焦条件更新（Q18）、头像用 `<img>`（Q19）；回滚默认只回应用代码、不 downgrade schema；预建账号由管理员设置初始密码、可选预填用户名且首登强制改密（Q20）。三轮补订：预建错邮箱的不可纠正后果显式化、create 冲突映射按实测形态写死；四轮补订：关闭缺 email 时 422 回显初始密码（`email_required`）、登录邮箱以归一化后的响应为准、创建/重置弹窗纳入 actor 隔离、预建失败日志 `target_user_id=null`、错邮箱处置 Q21 用户拍板；五轮补订：`initial_password` 改 `Any` 并由路由做类型/强度校验，关闭字段级 422 回显路径。
 > 2026-11-30 六轮修订（逐条以代码/运行时实测核对）：非对象请求体（数组/字符串/表单编码）的 422 仍整体回显初始密码 → 管理端 router 统一去掉 `input`/`ctx`（Q23）；`UPDATE … RETURNING` 拿不到旧 key → `set_avatar` 改 CAS（Q22）；用户名先 NFC 再校验，杜绝兼容区同形重名（Q24）；应用回滚须先把 `alembic_version` 改回旧 head，否则旧代码启动即失败（Q25）；另订正前端 `User` 新字段类型（不加 zod `.default()`）、CLI 回归测试指错、PR B 状态更新时机与 OCR 合入判据。
@@ -340,11 +340,11 @@
 **Interfaces:**
 - Produces: `getDisplayName(user)`、`getAvatarInitial(user)`、`getSafeAvatarUrl(user)`、`requiresPasswordSetup(user) = needs_setup || must_change_password`、`AccountApiError`、profile/admin API 函数和共享 `UserAvatar`；`userSchema` 新字段一律 `.nullish()`/`.optional()`、**不加 `.default()`**（zod 3.25 下 `.default()` 会让 `z.infer` 把字段变成必填，8 个 `initialUser={{…}}` DOM 测试夹具与 `server.ts` 的 e2e 合成用户会在 tsc 处红——2026-11-30 实测 TS2739），读取一律经上述 helpers 按 null/false 归一；前端 AuthErrorCode 同步新增本批结构化错误码。
 
-- [ ] **Step 1：写纯逻辑失败测试。** username 优先、空 username 回退邮箱前缀、异常空 email 回退 guest；中文字符首字、ASCII 大写；avatar 按完整格式 `^/api/v1/auth/users/{UUID}/avatar?v={32hex}$` 校验（不是 startsWith），拒绝外部/javascript/data URL、路径穿越和额外 query；缺省新字段的旧形态 `/me` JSON 可解析，helpers 把缺省按 null/false 处理；SSR 对任一强制标记返回 needs_setup。
-- [ ] **Step 2：写 API 与组件失败测试。** PATCH JSON 自动带 CSRF；avatar FormData 不手工 Content-Type；413/409/网络错误保留 AccountApiError code；AuthProvider.refreshUser 后 nav 立即显示新 username/头像，无 username 不空白；图片加载失败回退字母。
-- [ ] **Step 3：确认 RED。** `pnpm exec vitest run --project node tests/unit/core/account tests/unit/core/auth/types.test.ts tests/unit/core/auth/server.test.ts` 与对应 dom 文件分别运行。
-- [ ] **Step 4：实现共享模块。** 不在组件内各写邮箱前缀/头像规则；API 统一使用 fetcher；AuthProvider 用 userSchema 验证刷新结果；UserAvatar 使用原生 `<img>`（Q19：仓库无 `next/image` 先例；src 保持同源 `/api/...`，浏览器直接携带 cookie，CSP `img-src 'self'` 已覆盖），React 文本渲染用户名。
-- [ ] **Step 5：确认 GREEN 并提交。** 运行新增测试、nav 测试、`tests/unit/core/auth/next-path.test.ts tests/unit/core/auth/csrf.test.ts`；提交 `feat(account): 建立前端用户身份与头像共享层`。
+- [x] **Step 1：写纯逻辑失败测试。** username 优先、空 username 回退邮箱前缀、异常空 email 回退 guest；中文字符首字、ASCII 大写；avatar 按完整格式 `^/api/v1/auth/users/{UUID}/avatar?v={32hex}$` 校验（不是 startsWith），拒绝外部/javascript/data URL、路径穿越和额外 query；缺省新字段的旧形态 `/me` JSON 可解析，helpers 把缺省按 null/false 处理；SSR 对任一强制标记返回 needs_setup。
+- [x] **Step 2：写 API 与组件失败测试。** PATCH JSON 自动带 CSRF；avatar FormData 不手工 Content-Type；413/409/网络错误保留 AccountApiError code；AuthProvider.refreshUser 后 nav 立即显示新 username/头像，无 username 不空白；图片加载失败回退字母。
+- [x] **Step 3：确认 RED。** `pnpm exec vitest run --project node tests/unit/core/account tests/unit/core/auth/types.test.ts tests/unit/core/auth/server.test.ts` 与对应 dom 文件分别运行。
+- [x] **Step 4：实现共享模块。** 不在组件内各写邮箱前缀/头像规则；API 统一使用 fetcher；AuthProvider 用 userSchema 验证刷新结果；UserAvatar 使用原生 `<img>`（Q19：仓库无 `next/image` 先例；src 保持同源 `/api/...`，浏览器直接携带 cookie，CSP `img-src 'self'` 已覆盖），React 文本渲染用户名。
+- [x] **Step 5：确认 GREEN 并提交。** 运行新增测试、nav 测试、`tests/unit/core/auth/next-path.test.ts tests/unit/core/auth/csrf.test.ts`；提交 `feat(account): 建立前端用户身份与头像共享层`。
 
 ## Task 7：用户个人资料、账号页 i18n 与忘记密码提示
 
