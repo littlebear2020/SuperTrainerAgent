@@ -857,6 +857,65 @@ export const zhCN: Translations = {
     completeSetup: "完成设置",
     settingUp: "设置中…",
     loading: "加载中…",
+    forgotPassword: "忘记密码？",
+    forgotPasswordHint: "请联系管理员重置密码",
+  },
+
+  // Account settings (用户账号系统)
+  account: {
+    profile: {
+      title: "个人资料",
+      avatar: "头像",
+      avatarHint: "支持 JPG、PNG、WEBP 图片，不超过 2MB。",
+      uploadAvatar: "上传头像",
+      changeAvatar: "更换头像",
+      removeAvatar: "删除头像",
+      avatarUpdated: "头像已更新",
+      avatarRemoved: "头像已删除",
+      username: "用户名",
+      usernameHint:
+        "2–32 个字符，可使用汉字、英文字母、数字以及 _ . -；不区分大小写，且不能与他人重复。",
+      usernamePlaceholder: "设置一个用户名",
+      usernameSaved: "用户名已保存",
+      emailHint: "邮箱用于登录，暂不支持修改。",
+      role: "角色",
+    },
+    errors: {
+      usernameRequired: "请输入用户名",
+      usernameInvalid:
+        "用户名需为 2–32 个字符，只能包含汉字、英文字母、数字以及 _ . -",
+      usernameTaken: "该用户名已被占用",
+      avatarTooLarge: "图片超过 2MB，请压缩后重试",
+      avatarUnsupportedType: "仅支持 JPG、PNG、WEBP 图片",
+      avatarInvalid: "无法读取这张图片，请换一张试试",
+      forbidden: "没有权限执行此操作",
+      notFound: "用户不存在",
+      generic: "操作失败，请稍后重试",
+    },
+    invite: {
+      title: "邀请码",
+      description: "配置注册邀请码。开启后，新用户注册时必须填写该邀请码。",
+      enable: "注册时需要邀请码",
+      codeLabel: "邀请码",
+      current: (masked: string) => `（当前：${masked}）`,
+      codePlaceholder: "输入新的邀请码（至少 6 位）",
+      maxUses: "最大使用次数（留空 = 不限）",
+      unlimited: "不限",
+      expiresAt: "过期时间（留空 = 永不过期）",
+      used: (used: number, max: string) =>
+        `已使用：${used}${max ? ` / ${max}` : ""}`,
+      save: "保存邀请码设置",
+      saving: "保存中…",
+      saved: "邀请码设置已保存",
+    },
+    password: {
+      title: "修改密码",
+      description: "更新你的账号密码。",
+      update: "更新密码",
+      updating: "更新中…",
+      updated: "密码已修改",
+    },
+    signOut: "退出登录",
   },
 
   // Chats

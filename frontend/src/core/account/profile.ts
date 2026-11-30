@@ -16,6 +16,15 @@ export interface IdentityUser {
 
 const GUEST_NAME = "guest";
 
+/** Username length bounds, in Unicode code points — the same count the gateway enforces. */
+export const USERNAME_MIN_LENGTH = 2;
+export const USERNAME_MAX_LENGTH = 32;
+
+/** Length in code points (`Array.from`), not UTF-16 units: an astral character counts once. */
+export function usernameLength(value: string): number {
+  return Array.from(value).length;
+}
+
 // The gateway builds `/api/v1/auth/users/<uuid>/avatar?v=<32hex>`; anything else — an
 // external address, a `javascript:`/`data:` URL, traversal, extra query — is never rendered.
 // Full-string match on purpose (not `startsWith`). `v` is lowercase hex only.
