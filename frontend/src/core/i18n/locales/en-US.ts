@@ -923,6 +923,68 @@ export const enUS: Translations = {
     completeSetup: "Complete Setup",
     settingUp: "Setting up...",
     loading: "Loading...",
+    forgotPassword: "Forgot password?",
+    forgotPasswordHint:
+      "Please contact your administrator to reset your password.",
+  },
+
+  // Account settings (用户账号系统)
+  account: {
+    profile: {
+      title: "Profile",
+      avatar: "Avatar",
+      avatarHint: "JPG, PNG or WEBP image, up to 2MB.",
+      uploadAvatar: "Upload avatar",
+      changeAvatar: "Change avatar",
+      removeAvatar: "Remove avatar",
+      avatarUpdated: "Avatar updated",
+      avatarRemoved: "Avatar removed",
+      username: "Username",
+      usernameHint:
+        "2–32 characters: Chinese characters, English letters, digits, _ . -. Case-insensitive and unique.",
+      usernamePlaceholder: "Choose a username",
+      usernameSaved: "Username saved",
+      emailHint: "Your email is used to sign in and can't be changed yet.",
+      role: "Role",
+    },
+    errors: {
+      usernameRequired: "Enter a username",
+      usernameInvalid:
+        "Username must be 2–32 characters: Chinese characters, English letters, digits, _ . -",
+      usernameTaken: "That username is already taken",
+      avatarTooLarge:
+        "The image is larger than 2MB. Please compress it and try again",
+      avatarUnsupportedType: "Only JPG, PNG and WEBP images are supported",
+      avatarInvalid: "This image can't be read. Please choose another one",
+      forbidden: "You don't have permission to do this",
+      notFound: "User not found",
+      generic: "Something went wrong. Please try again",
+    },
+    invite: {
+      title: "Invite Code",
+      description:
+        "Configure registration invite code. When enabled, new users must provide the code to register.",
+      enable: "Require invite code for registration",
+      codeLabel: "Invite Code",
+      current: (masked: string) => `(current: ${masked})`,
+      codePlaceholder: "Enter new invite code (min 6 chars)",
+      maxUses: "Max Uses (empty = unlimited)",
+      unlimited: "Unlimited",
+      expiresAt: "Expires At (empty = never)",
+      used: (used: number, max: string) =>
+        `Used: ${used}${max ? ` / ${max}` : ""}`,
+      save: "Save Invite Settings",
+      saving: "Saving...",
+      saved: "Invite code settings saved",
+    },
+    password: {
+      title: "Change Password",
+      description: "Update your account password.",
+      update: "Update Password",
+      updating: "Updating...",
+      updated: "Password changed successfully",
+    },
+    signOut: "Sign Out",
   },
 
   // Chats

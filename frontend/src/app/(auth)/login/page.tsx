@@ -29,6 +29,9 @@ export default function LoginPage() {
   const [inviteCode, setInviteCode] = useState("");
   const [isLogin, setIsLogin] = useState(true);
   const [error, setError] = useState("");
+  // 「忘记密码？」只是本地提示（本期无自助找回、不新增后端端点）：不调用任何接口，
+  // 也不读取已输入的邮箱——不能变成「邮箱是否存在」的探测口。
+  const [showForgotHint, setShowForgotHint] = useState(false);
   // DSN-003a（2026-09-14）：受控校验——移除 required 原生气泡，空值/格式错出
   // 站内样式红字 + 描边（submit 前手动校验）。
   const [fieldErrors, setFieldErrors] = useState<{
@@ -216,6 +219,31 @@ export default function LoginPage() {
             {fieldErrors.password && (
               <p className="text-xs text-red-500">{fieldErrors.password}</p>
             )}
+            {isLogin && (
+              <div className="flex flex-col items-end gap-1">
+                <button
+                  type="button"
+                  data-testid="login-forgot-password"
+                  aria-expanded={showForgotHint}
+                  onClick={() => setShowForgotHint((shown) => !shown)}
+                  className="text-xs text-indigo-500 hover:underline"
+                >
+                  {t.auth.forgotPassword}
+                </button>
+                {showForgotHint && (
+                  <p
+                    role="status"
+                    data-testid="login-forgot-hint"
+                    className={cn(
+                      "text-xs",
+                      isDark ? "text-slate-400" : "text-slate-500",
+                    )}
+                  >
+                    {t.auth.forgotPasswordHint}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
 
           {!isLogin && (
@@ -261,6 +289,7 @@ export default function LoginPage() {
               setIsLogin(!isLogin);
               setError("");
               setFieldErrors({});
+              setShowForgotHint(false);
             }}
             className="text-indigo-500 hover:underline"
           >

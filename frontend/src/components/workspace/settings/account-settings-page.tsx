@@ -8,7 +8,9 @@ import { Input } from "@/components/ui/input";
 import { fetch, getCsrfHeaders } from "@/core/api/fetcher";
 import { useAuth } from "@/core/auth/AuthProvider";
 import { parseAuthError } from "@/core/auth/types";
+import { useI18n } from "@/core/i18n/hooks";
 
+import { ProfileSettingsSection } from "./profile-settings-section";
 import { SettingsSection } from "./settings-section";
 
 interface InviteConfig {
@@ -20,6 +22,7 @@ interface InviteConfig {
 }
 
 export function AccountSettingsPage() {
+  const { t } = useI18n();
   const { user, logout } = useAuth();
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -92,9 +95,9 @@ export function AccountSettingsPage() {
       setInviteMasked(data.code_masked);
       setInviteCurrentUses(data.current_uses);
       setInviteCode("");
-      setInviteMessage("Invite code settings saved");
+      setInviteMessage(t.account.invite.saved);
     } catch {
-      setInviteError("Network error. Please try again.");
+      setInviteError(t.auth.networkError);
     } finally {
       setInviteLoading(false);
     }
@@ -106,11 +109,11 @@ export function AccountSettingsPage() {
     setMessage("");
 
     if (newPassword !== confirmPassword) {
-      setError("New passwords do not match");
+      setError(t.auth.passwordMismatch);
       return;
     }
     if (newPassword.length < 8) {
-      setError("Password must be at least 8 characters");
+      setError(t.auth.passwordMin(8));
       return;
     }
 
@@ -135,12 +138,12 @@ export function AccountSettingsPage() {
         return;
       }
 
-      setMessage("Password changed successfully");
+      setMessage(t.account.password.updated);
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
     } catch {
-      setError("Network error. Please try again.");
+      setError(t.auth.networkError);
     } finally {
       setLoading(false);
     }
@@ -148,25 +151,18 @@ export function AccountSettingsPage() {
 
   return (
     <div className="space-y-8">
-      <SettingsSection title="Profile">
-        <div className="space-y-2">
-          <div className="grid grid-cols-[max-content_max-content] items-center gap-4">
-            <span className="text-muted-foreground text-sm">Email</span>
-            <span className="text-sm font-medium">{user?.email ?? "—"}</span>
-            <span className="text-muted-foreground text-sm">Role</span>
-            <span className="text-sm font-medium capitalize">
-              {user?.system_role ?? "—"}
-            </span>
-          </div>
-        </div>
-      </SettingsSection>
+      <ProfileSettingsSection />
 
       {isAdmin && (
         <SettingsSection
-          title="Invite Code"
-          description="Configure registration invite code. When enabled, new users must provide the code to register."
+          title={t.account.invite.title}
+          description={t.account.invite.description}
         >
-          <form onSubmit={handleSaveInvite} className="max-w-sm space-y-3">
+          <form
+            onSubmit={handleSaveInvite}
+            className="max-w-sm space-y-3"
+            data-testid="account-invite-form"
+          >
             <div className="flex items-center gap-2">
               <input
                 id="invite-enabled"
@@ -176,16 +172,16 @@ export function AccountSettingsPage() {
                 className="size-4"
               />
               <label htmlFor="invite-enabled" className="text-sm font-medium">
-                Require invite code for registration
+                {t.account.invite.enable}
               </label>
             </div>
 
             <div className="space-y-1">
               <label className="text-sm font-medium">
-                Invite Code{" "}
+                {t.account.invite.codeLabel}{" "}
                 {inviteMasked && (
                   <span className="text-muted-foreground">
-                    (current: {inviteMasked})
+                    {t.account.invite.current(inviteMasked)}
                   </span>
                 )}
               </label>
@@ -193,90 +189,118 @@ export function AccountSettingsPage() {
                 type="text"
                 value={inviteCode}
                 onChange={(e) => setInviteCode(e.target.value)}
-                placeholder="Enter new invite code (min 6 chars)"
+                placeholder={t.account.invite.codePlaceholder}
                 minLength={6}
+                data-testid="invite-code-input"
               />
             </div>
 
             <div className="space-y-1">
               <label className="text-sm font-medium">
-                Max Uses (empty = unlimited)
+                {t.account.invite.maxUses}
               </label>
               <Input
                 type="number"
                 value={inviteMaxUses}
                 onChange={(e) => setInviteMaxUses(e.target.value)}
-                placeholder="Unlimited"
+                placeholder={t.account.invite.unlimited}
                 min={1}
+                data-testid="invite-max-uses-input"
               />
             </div>
 
             <div className="space-y-1">
               <label className="text-sm font-medium">
-                Expires At (empty = never)
+                {t.account.invite.expiresAt}
               </label>
               <Input
                 type="datetime-local"
                 value={inviteExpiresAt}
                 onChange={(e) => setInviteExpiresAt(e.target.value)}
+                data-testid="invite-expires-input"
               />
             </div>
 
             <p className="text-muted-foreground text-xs">
-              Used: {inviteCurrentUses}
-              {inviteMaxUses ? ` / ${inviteMaxUses}` : ""}
+              {t.account.invite.used(inviteCurrentUses, inviteMaxUses)}
             </p>
 
             {inviteError && (
-              <p className="text-sm text-red-500">{inviteError}</p>
+              <p role="alert" className="text-sm text-red-500">
+                {inviteError}
+              </p>
             )}
             {inviteMessage && (
-              <p className="text-sm text-green-500">{inviteMessage}</p>
+              <p role="status" className="text-sm text-green-500">
+                {inviteMessage}
+              </p>
             )}
             <Button
               type="submit"
               variant="outline"
               size="sm"
               disabled={inviteLoading}
+              data-testid="invite-save"
             >
-              {inviteLoading ? "Saving..." : "Save Invite Settings"}
+              {inviteLoading ? t.account.invite.saving : t.account.invite.save}
             </Button>
           </form>
         </SettingsSection>
       )}
 
       <SettingsSection
-        title="Change Password"
-        description="Update your account password."
+        title={t.account.password.title}
+        description={t.account.password.description}
       >
-        <form onSubmit={handleChangePassword} className="max-w-sm space-y-3">
+        <form
+          onSubmit={handleChangePassword}
+          className="max-w-sm space-y-3"
+          data-testid="account-password-form"
+        >
           <Input
             type="password"
-            placeholder="Current password"
+            placeholder={t.auth.currentPasswordPlaceholder}
             value={currentPassword}
             onChange={(e) => setCurrentPassword(e.target.value)}
             required
+            data-testid="password-current-input"
           />
           <Input
             type="password"
-            placeholder="New password"
+            placeholder={t.auth.newPasswordPlaceholder}
             value={newPassword}
             onChange={(e) => setNewPassword(e.target.value)}
             required
             minLength={8}
+            data-testid="password-new-input"
           />
           <Input
             type="password"
-            placeholder="Confirm new password"
+            placeholder={t.auth.confirmNewPlaceholder}
             value={confirmPassword}
             onChange={(e) => setConfirmPassword(e.target.value)}
             required
             minLength={8}
+            data-testid="password-confirm-input"
           />
-          {error && <p className="text-sm text-red-500">{error}</p>}
-          {message && <p className="text-sm text-green-500">{message}</p>}
-          <Button type="submit" variant="outline" size="sm" disabled={loading}>
-            {loading ? "Updating..." : "Update Password"}
+          {error && (
+            <p role="alert" className="text-sm text-red-500">
+              {error}
+            </p>
+          )}
+          {message && (
+            <p role="status" className="text-sm text-green-500">
+              {message}
+            </p>
+          )}
+          <Button
+            type="submit"
+            variant="outline"
+            size="sm"
+            disabled={loading}
+            data-testid="password-submit"
+          >
+            {loading ? t.account.password.updating : t.account.password.update}
           </Button>
         </form>
       </SettingsSection>
@@ -287,9 +311,10 @@ export function AccountSettingsPage() {
           size="sm"
           onClick={logout}
           className="gap-2"
+          data-testid="account-sign-out"
         >
           <LogOutIcon className="size-4" />
-          Sign Out
+          {t.account.signOut}
         </Button>
       </SettingsSection>
     </div>

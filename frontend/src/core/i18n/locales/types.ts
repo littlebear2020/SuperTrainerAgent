@@ -583,6 +583,63 @@ export interface Translations {
     completeSetup: string;
     settingUp: string;
     loading: string;
+    forgotPassword: string;
+    forgotPasswordHint: string;
+  };
+
+  // Account settings (用户账号系统): profile, invite code, password
+  account: {
+    profile: {
+      title: string;
+      avatar: string;
+      avatarHint: string;
+      uploadAvatar: string;
+      changeAvatar: string;
+      removeAvatar: string;
+      avatarUpdated: string;
+      avatarRemoved: string;
+      username: string;
+      usernameHint: string;
+      usernamePlaceholder: string;
+      usernameSaved: string;
+      emailHint: string;
+      role: string;
+    };
+    /** Messages for the structured profile/avatar error codes (see `core/account/messages`). */
+    errors: {
+      usernameRequired: string;
+      usernameInvalid: string;
+      usernameTaken: string;
+      avatarTooLarge: string;
+      avatarUnsupportedType: string;
+      avatarInvalid: string;
+      forbidden: string;
+      notFound: string;
+      generic: string;
+    };
+    invite: {
+      title: string;
+      description: string;
+      enable: string;
+      codeLabel: string;
+      current: (masked: string) => string;
+      codePlaceholder: string;
+      maxUses: string;
+      unlimited: string;
+      expiresAt: string;
+      used: (used: number, max: string) => string;
+      save: string;
+      saving: string;
+      saved: string;
+    };
+    password: {
+      title: string;
+      description: string;
+      update: string;
+      updating: string;
+      updated: string;
+    };
+    signOut: string;
   };
 
   // Chats

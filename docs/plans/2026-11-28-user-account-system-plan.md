@@ -363,11 +363,11 @@
 **Interfaces:**
 - Consumes: Task 4 self API、Task 6 API/identity/UserAvatar。
 
-- [ ] **Step 1：写 Profile 行为失败测试。** 展示头像/username/只读 email/本地化 role；保存成功更新表单并调用 refreshUser；空白/非法/409/413（应用层契约化 413；nginx 超限时返回的 HTML 413 也须回退到通用文案而非 JSON 解析报错）/415/422/网络错误显示对应语言；上传和删除立即刷新；无 username 不发送空串清空请求。
-- [ ] **Step 2：写登录提示与账号页回归。** 登录模式显示“忘记密码？”，点击只显示“请联系管理员重置密码”且不调用任何账号探测 API；注册模式不显示。账号页邀请码、改密、登出既有行为不变且使用中英文 key。
-- [ ] **Step 3：确认 RED 后实现。** Profile 独立成组件并替换原只有 Email/Role 的 section；登录提示为本地 UI 状态，不新增后端端点；完成本批涉及的 account-settings-page 文案 i18n，不顺手重构邀请码业务。
-- [ ] **Step 4：写并运行 Playwright 行为测试。** mock 真实 HTTP 契约，覆盖修改成功/大小写重复、上传刷新持久、删除回字母、非法格式和超 2MiB 提示、无用户名回退；常规 mock 套件不用于强制改密流程。
-- [ ] **Step 5：运行检查并提交。** 相关 Vitest + `pnpm exec playwright test tests/e2e/account-profile.spec.ts` + `pnpm check`；提交 `feat(account): 增加个人资料设置与忘记密码提示`。
+- [x] **Step 1：写 Profile 行为失败测试。** 展示头像/username/只读 email/本地化 role；保存成功更新表单并调用 refreshUser；空白/非法/409/413（应用层契约化 413；nginx 超限时返回的 HTML 413 也须回退到通用文案而非 JSON 解析报错）/415/422/网络错误显示对应语言；上传和删除立即刷新；无 username 不发送空串清空请求。
+- [x] **Step 2：写登录提示与账号页回归。** 登录模式显示“忘记密码？”，点击只显示“请联系管理员重置密码”且不调用任何账号探测 API；注册模式不显示。账号页邀请码、改密、登出既有行为不变且使用中英文 key。
+- [x] **Step 3：确认 RED 后实现。** Profile 独立成组件并替换原只有 Email/Role 的 section；登录提示为本地 UI 状态，不新增后端端点；完成本批涉及的 account-settings-page 文案 i18n，不顺手重构邀请码业务。
+- [x] **Step 4：写并运行 Playwright 行为测试。** mock 真实 HTTP 契约，覆盖修改成功/大小写重复、上传刷新持久、删除回字母、非法格式和超 2MiB 提示、无用户名回退；常规 mock 套件不用于强制改密流程。
+- [x] **Step 5：运行检查并提交。** 相关 Vitest + `pnpm exec playwright test tests/e2e/account-profile.spec.ts` + `pnpm check`；提交 `feat(account): 增加个人资料设置与忘记密码提示`。
 
 ## Task 8：设置内用户管理与资料纠错界面
 
