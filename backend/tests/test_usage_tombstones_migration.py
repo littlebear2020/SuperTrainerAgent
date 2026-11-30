@@ -8,9 +8,10 @@ from pathlib import Path
 import pytest
 import sqlalchemy as sa
 from alembic import command as alembic_command
+from alembic.script import ScriptDirectory
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from deerflow.persistence.bootstrap import _get_alembic_config, _get_head_revision, _upgrade
+from deerflow.persistence.bootstrap import _get_alembic_config, _upgrade
 
 PREVIOUS_HEAD = "p9c0d1e2f3a4"
 TOMBSTONES_REVISION = "q0d1e2f3a4b5"
@@ -51,7 +52,8 @@ async def test_usage_tombstones_revision_upgrades_previous_head(tmp_path: Path) 
             "subject_created_at": False,
             "deleted_at": False,
         }
-        assert _get_head_revision() == TOMBSTONES_REVISION
+        # 链头会随后续 revision 前移，不能把「本 revision == head」写死：只断言它仍在链上。
+        assert TOMBSTONES_REVISION in {r.revision for r in ScriptDirectory.from_config(cfg).walk_revisions()}
     finally:
         await engine.dispose()
 

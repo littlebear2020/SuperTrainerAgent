@@ -229,11 +229,11 @@
 **Interfaces:**
 - Produces: `UserRow.username/avatar_url/must_change_password`、`uq_users_username_lower`、SQLite/Postgres 均可执行的 upgrade/downgrade。
 
-- [ ] **Step 1：写失败迁移测试。** `test_user_profile_revision_upgrades_previous_head` 验证三列、索引、旧行 username/avatar 为 NULL 且 must=false（升到 **head** 后经 `sqlite_master` 断言索引仍在，兼作日后 users 表 batch 重建丢索引的回归哨兵）；`test_username_lower_unique_and_multiple_null` 验证 Alice/alice 冲突和两个 NULL；`test_user_profile_revision_is_idempotent_for_expression_index` 连续执行创建/升级不重复建索引；`test_user_profile_revision_downgrades_cleanly` 验证索引与列消失；`test_empty_bootstrap_has_profile_schema` 验证 create_all 与 revision 同形；Postgres 方言编译断言包含 `lower(username)`。另写 `test_postgres_profile_revision_round_trip`（`@pytest.mark.integration`，开头 `pytest.importorskip("asyncpg")`——asyncpg 是可选 extra，默认 venv 未装，不 skip 会在 `init_engine` 处 ImportError；仅 `TEST_POSTGRES_URL` 存在时运行，否则明确 skip），供 Task 12 真实 Postgres 验收复用。
-- [ ] **Step 2：运行并确认 RED。** `cd backend && PYTHONPATH=. uv run pytest tests/test_user_profile_migration.py -q`，预期因 revision/字段不存在而失败。
-- [ ] **Step 3：实现模型、迁移与索引反射加固。** ORM 和 revision 都声明 `lower(username)` 唯一索引；helpers 的 columns 类型允许 SQL 文本表达式，在 SQLite 下从 `sqlite_master` 获取索引名，create/drop 共用，其他 dialect 保持 inspector 路径，并同步更新 docstring。禁止用 `IF NOT EXISTS` 掩盖不同定义同名索引。顺序不可调换并在 revision 内写注释钉住原因：SQLite batch 模式重建表时无法反射表达式索引——必须先加列后建索引（upgrade）、先删索引后删列（downgrade）；ORM 模型旁同时注明：日后任何对 `users` 做 SQLite batch 重建的 revision 都会静默丢掉该索引，须在同一 revision 内重建。
-- [ ] **Step 4：运行并确认 GREEN。** 重跑 Step 2，再跑 `tests/test_persistence_bootstrap.py tests/test_persistence_bootstrap_legacy_columns.py tests/test_usage_tombstones_migration.py -q`。
-- [ ] **Step 5：提交。** `feat(auth): 增加用户资料字段与大小写不敏感唯一索引`。
+- [x] **Step 1：写失败迁移测试。** `test_user_profile_revision_upgrades_previous_head` 验证三列、索引、旧行 username/avatar 为 NULL 且 must=false（升到 **head** 后经 `sqlite_master` 断言索引仍在，兼作日后 users 表 batch 重建丢索引的回归哨兵）；`test_username_lower_unique_and_multiple_null` 验证 Alice/alice 冲突和两个 NULL；`test_user_profile_revision_is_idempotent_for_expression_index` 连续执行创建/升级不重复建索引；`test_user_profile_revision_downgrades_cleanly` 验证索引与列消失；`test_empty_bootstrap_has_profile_schema` 验证 create_all 与 revision 同形；Postgres 方言编译断言包含 `lower(username)`。另写 `test_postgres_profile_revision_round_trip`（`@pytest.mark.integration`，开头 `pytest.importorskip("asyncpg")`——asyncpg 是可选 extra，默认 venv 未装，不 skip 会在 `init_engine` 处 ImportError；仅 `TEST_POSTGRES_URL` 存在时运行，否则明确 skip），供 Task 12 真实 Postgres 验收复用。
+- [x] **Step 2：运行并确认 RED。** `cd backend && PYTHONPATH=. uv run pytest tests/test_user_profile_migration.py -q`，预期因 revision/字段不存在而失败。
+- [x] **Step 3：实现模型、迁移与索引反射加固。** ORM 和 revision 都声明 `lower(username)` 唯一索引；helpers 的 columns 类型允许 SQL 文本表达式，在 SQLite 下从 `sqlite_master` 获取索引名，create/drop 共用，其他 dialect 保持 inspector 路径，并同步更新 docstring。禁止用 `IF NOT EXISTS` 掩盖不同定义同名索引。顺序不可调换并在 revision 内写注释钉住原因：SQLite batch 模式重建表时无法反射表达式索引——必须先加列后建索引（upgrade）、先删索引后删列（downgrade）；ORM 模型旁同时注明：日后任何对 `users` 做 SQLite batch 重建的 revision 都会静默丢掉该索引，须在同一 revision 内重建。
+- [x] **Step 4：运行并确认 GREEN。** 重跑 Step 2，再跑 `tests/test_persistence_bootstrap.py tests/test_persistence_bootstrap_legacy_columns.py tests/test_usage_tombstones_migration.py -q`。
+- [x] **Step 5：提交。** `feat(auth): 增加用户资料字段与大小写不敏感唯一索引`。
 
 ## Task 2：用户名校验与聚焦仓储更新
 
