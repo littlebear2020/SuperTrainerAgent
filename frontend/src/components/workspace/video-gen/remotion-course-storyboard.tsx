@@ -92,7 +92,11 @@ import {
   isImageSlotLayout,
   type LayoutContentFieldDef,
 } from "@/core/video-gen/layout-content-schema";
-import { hasRunningRegen, isRegenResolved } from "@/core/video-gen/regenTrack";
+import {
+  hasRunningRegen,
+  isRegenResolved,
+  isRegenRoundFresh,
+} from "@/core/video-gen/regenTrack";
 import { deriveDisplayGroups } from "@/core/video-gen/scene-groups";
 import type {
   StoryboardData,
@@ -821,9 +825,15 @@ export function RemotionCourseStoryboard({ taskId }: { taskId: string }) {
       const tracked = regenTrackedRef.current.get(f.index);
       // 帧回到无状态（取消 AI 生成 / 放弃重生把状态清空）：条目作废，避免下一轮别的模式终态被误判。
       // 例外：本页 202 刚受理、尚未从服务端看到 running 的条目——此时缓存里帧仍空闲是正常的，
-      // 不能据此作废（否则丢失 202 带来的 mode / started_at 判代）
+      // 不能据此作废（否则丢失 202 带来的 mode / started_at 判代）；但只在服务端折算窗口（10min）
+      // 内保留，超时仍无状态视为本轮已被清空，作废以免下一轮终态误判
       if (!f.regen_state) {
-        if (tracked && !tracked.seenRunning && tracked.startedAt) continue;
+        if (
+          tracked &&
+          !tracked.seenRunning &&
+          isRegenRoundFresh(tracked.startedAt, Date.now())
+        )
+          continue;
         regenTrackedRef.current.delete(f.index);
         continue;
       }

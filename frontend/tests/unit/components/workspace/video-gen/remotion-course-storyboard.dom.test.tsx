@@ -555,11 +555,13 @@ describe("RemotionCourseStoryboard", () => {
     const onAccepted = h.regenOpts?.onAccepted as
       | ((i: number, accepted: unknown) => void)
       | undefined;
+    const acceptedAt = new Date().toISOString(); // 刚受理（折算窗口内）
+    const doneAt = new Date(Date.now() + 60_000).toISOString();
     act(() => {
       onAccepted?.(0, {
         status: "started",
         mode: "visual_only",
-        started_at: "2026-11-30T00:00:00Z",
+        started_at: acceptedAt,
       });
     });
     // 失效回读落地前，任何让 storyboard 引用变化的更新都以「帧仍空闲」重跑本 effect
@@ -572,7 +574,7 @@ describe("RemotionCourseStoryboard", () => {
         mkFrame(0, {
           ...base,
           regen_state: "running",
-          regen_state_at: "2026-11-30T00:00:00Z",
+          regen_state_at: acceptedAt,
           visual_committed: true,
         }),
       ],
@@ -584,7 +586,7 @@ describe("RemotionCourseStoryboard", () => {
         mkFrame(0, {
           ...base,
           regen_state: "done",
-          regen_state_at: "2026-11-30T00:01:00Z",
+          regen_state_at: doneAt,
           visual_committed: true,
         }),
       ],
@@ -592,6 +594,58 @@ describe("RemotionCourseStoryboard", () => {
     );
     await renderStoryboard();
     expect(toast.success).toHaveBeenCalledWith("帧 1 画面已更新");
+  });
+
+  it("202 受理后该轮被服务端清空（超过 10min 折算窗口仍无状态）：条目作废，他处纯配音轮次终态不误弹「画面已更新」", async () => {
+    setStatus("ready");
+    const base = {
+      layout: "ImageTextLeft",
+      local_visual_path: "visuals/img_0003.png",
+      visual_source: "ai_image",
+      visual_committed: true,
+    };
+    setFrames([mkFrame(0, base)]);
+    await renderStoryboard();
+    await click(findButton(cardOf(container, 1), "重新生成配图"));
+    const onAccepted = h.regenOpts?.onAccepted as
+      | ((i: number, accepted: unknown) => void)
+      | undefined;
+    // 受理时间早于「现在」10 分钟以上：之后帧仍无状态 → 本轮已被清空（放弃 / 取消 / worker 异常）
+    act(() => {
+      onAccepted?.(0, {
+        status: "started",
+        mode: "visual_only",
+        started_at: new Date(Date.now() - 11 * 60_000).toISOString(),
+      });
+    });
+    setFrames([mkFrame(0, base)], { status: "ready" });
+    await renderStoryboard();
+    // 之后他处对该帧发起纯配音重生并完成：committed 跨轮残留为 true
+    setFrames(
+      [
+        mkFrame(0, {
+          ...base,
+          regen_state: "running",
+          regen_state_at: new Date().toISOString(),
+          visual_committed: true,
+        }),
+      ],
+      { status: "ready" },
+    );
+    await renderStoryboard();
+    setFrames(
+      [
+        mkFrame(0, {
+          ...base,
+          regen_state: "done",
+          regen_state_at: new Date().toISOString(),
+          visual_committed: true,
+        }),
+      ],
+      { status: "ready" },
+    );
+    await renderStoryboard();
+    expect(toast.success).not.toHaveBeenCalledWith("帧 1 画面已更新");
   });
 
   it("首见 running：本轮 error 到达时提示失败原因", async () => {
