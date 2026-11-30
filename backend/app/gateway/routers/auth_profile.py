@@ -53,12 +53,17 @@ def _avatar_not_found() -> HTTPException:
 # ── Shared operations (also used by the admin router) ────────────────────
 
 
-async def apply_username(provider: LocalAuthProvider, user_id: str, raw_username: str) -> User:
-    """Validate (NFC, trim, format) and store a display name; raise ``HTTPException`` with the contract codes."""
+def validated_username(raw_username: str) -> str:
+    """NFC + trim + format check; the form that gets stored, or the contract ``username_invalid`` error."""
     try:
-        username = validate_username(raw_username)
+        return validate_username(raw_username)
     except UsernameValidationError as exc:
         raise _error(422, AuthErrorCode.USERNAME_INVALID, "Username must be 2-32 characters: Chinese characters, English letters, digits, '_', '.' or '-'") from exc
+
+
+async def apply_username(provider: LocalAuthProvider, user_id: str, raw_username: str) -> User:
+    """Validate (NFC, trim, format) and store a display name; raise ``HTTPException`` with the contract codes."""
+    username = validated_username(raw_username)
     try:
         return await provider.set_username(user_id, username)
     except UsernameAlreadyExistsError as exc:
