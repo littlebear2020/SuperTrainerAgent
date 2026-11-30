@@ -63,6 +63,12 @@ vi.mock("@/components/workspace/settings/about-settings-page", () => ({
     return <div data-testid="about-page" />;
   },
 }));
+vi.mock("@/components/workspace/settings/user-management-page", () => ({
+  UserManagementPage: () => {
+    h.mounts.push("users");
+    return <div data-testid="users-page" />;
+  },
+}));
 
 import { SettingsDialog } from "@/components/workspace/settings/settings-dialog";
 import { I18nProvider } from "@/core/i18n/context";
@@ -93,7 +99,8 @@ describe("SettingsDialog role gating", () => {
       | "account"
       | "appearance"
       | "memory"
-      | "about" = "appearance",
+      | "about"
+      | "users" = "appearance",
   ) {
     await act(async () => {
       root.render(
@@ -126,13 +133,55 @@ describe("SettingsDialog role gating", () => {
     expect(h.mounts).not.toContain("about");
   });
 
-  it("keeps all eight sections available for an administrator", async () => {
+  it("keeps all nine sections available for an administrator, user management included", async () => {
     h.isAdmin = true;
     await renderDialog("about");
 
-    expect(sectionButtons()).toHaveLength(8);
+    expect(sectionButtons()).toHaveLength(9);
+    expect(sectionButtons()).toContain(enUS.settings.sections.users);
     expect(
       document.body.querySelector("[data-testid='about-page']"),
+    ).not.toBeNull();
+  });
+
+  it("hides user management from a regular user, even when asked to open it", async () => {
+    await renderDialog("users");
+
+    expect(sectionButtons()).not.toContain(enUS.settings.sections.users);
+    expect(
+      document.body.querySelector("[data-testid='users-page']"),
+    ).toBeNull();
+    expect(h.mounts).not.toContain("users");
+    expect(
+      document.body.querySelector("[data-testid='account-page']"),
+    ).not.toBeNull();
+  });
+
+  it("opens user management for an administrator", async () => {
+    h.isAdmin = true;
+    await renderDialog("users");
+
+    expect(
+      document.body.querySelector("[data-testid='users-page']"),
+    ).not.toBeNull();
+  });
+
+  it("drops the user list in the same frame when an administrator loses the role", async () => {
+    h.isAdmin = true;
+    await renderDialog("users");
+    expect(
+      document.body.querySelector("[data-testid='users-page']"),
+    ).not.toBeNull();
+
+    h.isAdmin = false;
+    await renderDialog("users");
+
+    expect(sectionButtons()).not.toContain(enUS.settings.sections.users);
+    expect(
+      document.body.querySelector("[data-testid='users-page']"),
+    ).toBeNull();
+    expect(
+      document.body.querySelector("[data-testid='account-page']"),
     ).not.toBeNull();
   });
 

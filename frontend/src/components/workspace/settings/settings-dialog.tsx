@@ -8,6 +8,7 @@ import {
   PaletteIcon,
   SparklesIcon,
   UserIcon,
+  UsersIcon,
   WrenchIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -27,6 +28,7 @@ import { MemorySettingsPage } from "@/components/workspace/settings/memory-setti
 import { NotificationSettingsPage } from "@/components/workspace/settings/notification-settings-page";
 import { SkillSettingsPage } from "@/components/workspace/settings/skill-settings-page";
 import { ToolSettingsPage } from "@/components/workspace/settings/tool-settings-page";
+import { UserManagementPage } from "@/components/workspace/settings/user-management-page";
 import { useAuth } from "@/core/auth/AuthProvider";
 import { useI18n } from "@/core/i18n/hooks";
 import { useGlassStyle } from "@/core/theme/glass";
@@ -34,6 +36,7 @@ import { cn } from "@/lib/utils";
 
 type SettingsSection =
   | "account"
+  | "users"
   | "appearance"
   | "memory"
   | "tools"
@@ -69,6 +72,11 @@ export function SettingsDialog(props: SettingsDialogProps) {
         icon: UserIcon,
       },
       {
+        id: "users",
+        label: t.settings.sections.users,
+        icon: UsersIcon,
+      },
+      {
         id: "appearance",
         label: t.settings.sections.appearance,
         icon: PaletteIcon,
@@ -100,6 +108,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
   }, [
     isAdmin,
     t.settings.sections.account,
+    t.settings.sections.users,
     t.settings.sections.appearance,
     t.settings.sections.memory,
     t.settings.sections.tools,
@@ -207,6 +216,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
                 {effectiveActiveSection === "account" && (
                   <AccountSettingsPage />
                 )}
+                {effectiveActiveSection === "users" && <UserManagementPage />}
                 {effectiveActiveSection === "appearance" && (
                   <AppearanceSettingsPage />
                 )}

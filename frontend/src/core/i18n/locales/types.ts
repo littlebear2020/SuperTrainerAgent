@@ -640,6 +640,31 @@ export interface Translations {
       updated: string;
     };
     signOut: string;
+    /** Settings → User management (admin only): the user list and the edit-user dialog. */
+    users: {
+      title: string;
+      description: string;
+      searchPlaceholder: string;
+      search: string;
+      columns: {
+        user: string;
+        email: string;
+        role: string;
+        createdAt: string;
+        status: string;
+        actions: string;
+      };
+      usernameNotSet: string;
+      statusNormal: string;
+      edit: string;
+      empty: string;
+      retry: string;
+      pagePrev: string;
+      pageNext: string;
+      pageInfo: (page: number, totalPages: number, total: number) => string;
+      editTitle: string;
+      editDescription: string;
+    };
   };
 
   // Chats
@@ -761,6 +786,7 @@ export interface Translations {
     description: string;
     sections: {
       account: string;
+      users: string;
       appearance: string;
       memory: string;
       tools: string;

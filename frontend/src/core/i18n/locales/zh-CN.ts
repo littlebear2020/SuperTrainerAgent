@@ -916,6 +916,32 @@ export const zhCN: Translations = {
       updated: "密码已修改",
     },
     signOut: "退出登录",
+    users: {
+      title: "用户管理",
+      description:
+        "查看所有账号，并纠正用户名与头像。邮箱、角色与状态不能在这里修改。",
+      searchPlaceholder: "按邮箱或用户名搜索",
+      search: "搜索",
+      columns: {
+        user: "用户",
+        email: "邮箱",
+        role: "角色",
+        createdAt: "创建时间",
+        status: "状态",
+        actions: "操作",
+      },
+      usernameNotSet: "未设置",
+      statusNormal: "正常",
+      edit: "编辑",
+      empty: "没有匹配的用户",
+      retry: "重试",
+      pagePrev: "上一页",
+      pageNext: "下一页",
+      pageInfo: (page: number, totalPages: number, total: number) =>
+        `第 ${page} / ${totalPages} 页 · 共 ${total} 位用户`,
+      editTitle: "编辑用户",
+      editDescription: "纠正该用户的用户名和头像。",
+    },
   },
 
   // Chats
@@ -1035,6 +1061,7 @@ export const zhCN: Translations = {
     description: "根据你的偏好调整 Trainer AI 的界面和行为。",
     sections: {
       account: "账号",
+      users: "用户管理",
       appearance: "外观",
       memory: "记忆",
       tools: "工具",
