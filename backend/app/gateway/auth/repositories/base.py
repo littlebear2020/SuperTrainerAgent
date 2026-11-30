@@ -35,6 +35,10 @@ class UsernameAlreadyExistsError(Exception):
 MAX_LIST_PAGE_SIZE = 100
 
 
+class AvatarWriteConflictError(RuntimeError):
+    """``set_avatar`` lost its compare-and-swap on every attempt (the avatar kept changing underneath it)."""
+
+
 class UserRepository(ABC):
     """Abstract interface for user data storage.
 
@@ -115,6 +119,21 @@ class UserRepository(ABC):
         Raises:
             UsernameAlreadyExistsError: another user holds the name (including a lost race)
             UserNotFoundError: the target row does not exist
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def set_avatar(self, user_id: str, avatar_key: str | None) -> tuple[User, str | None]:
+        """Point the user at *avatar_key* (``None`` clears it); return ``(user, overwritten_key)``.
+
+        ``overwritten_key`` is the value this very write replaced — taken with a compare-and-swap
+        (``UPDATE ... WHERE avatar_url IS NOT DISTINCT FROM :seen``, re-read and retried up to 3
+        times on a lost race), so the caller deletes exactly the file that became unreferenced.
+        ``UPDATE ... RETURNING`` cannot give this: it returns the *new* value.
+
+        Raises:
+            UserNotFoundError: the target row does not exist
+            AvatarWriteConflictError: every CAS attempt lost to a concurrent change
         """
         raise NotImplementedError
 

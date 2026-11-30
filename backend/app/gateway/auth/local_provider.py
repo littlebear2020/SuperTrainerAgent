@@ -103,6 +103,10 @@ class LocalAuthProvider(AuthProvider):
         """Set a validated display name on one user (see ``UserRepository.set_username``)."""
         return await self._repo.set_username(user_id, username)
 
+    async def set_avatar(self, user_id: str, avatar_key: str | None) -> tuple[User, str | None]:
+        """Point a user at a stored avatar key (``None`` clears); returns ``(user, overwritten_key)``."""
+        return await self._repo.set_avatar(user_id, avatar_key)
+
     async def list_users(self, *, q: str, page: int, page_size: int) -> tuple[list[User], int]:
         """Page through users, newest first, optionally filtered by email/username substring."""
         return await self._repo.list_users(q=q, page=page, page_size=page_size)

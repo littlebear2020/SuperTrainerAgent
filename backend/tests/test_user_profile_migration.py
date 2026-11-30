@@ -360,6 +360,14 @@ async def test_postgres_profile_revision_round_trip() -> None:
         with pytest.raises(UsernameAlreadyExistsError):
             await repo.set_username(str(other.id), "PGNAME")
         assert (await repo.set_username(str(other.id), "PgOther")).username == "PgOther"
+        # set_avatar 的 CAS 在 Postgres 上渲染成 IS NOT DISTINCT FROM（含 NULL = NULL），rowcount 经 asyncpg 回传
+        first_key, second_key = uuid.uuid4().hex + ".png", uuid.uuid4().hex + ".png"
+        updated, replaced = await repo.set_avatar(str(other.id), first_key)
+        assert (updated.avatar_url, replaced) == (first_key, None)
+        updated, replaced = await repo.set_avatar(str(other.id), second_key)
+        assert (updated.avatar_url, replaced) == (second_key, first_key)
+        updated, replaced = await repo.set_avatar(str(other.id), None)
+        assert (updated.avatar_url, replaced) == (None, second_key)
         # list_users 的转义 LIKE 在 Postgres 渲染成 ILIKE ... ESCAPE：大小写不敏感，% 按字面
         found, found_total = await repo.list_users(q="PG-FIRST", page=1, page_size=20)
         assert [u.email for u in found] == ["pg-first@example.com"] and found_total == 1
