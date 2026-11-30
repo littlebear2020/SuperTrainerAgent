@@ -33,6 +33,7 @@ from app.gateway.video_gen.schemas import (
 from app.gateway.video_gen.service import (
     STALE_PREVIEW_RESET_MESSAGE,
     STALE_REGEN_RESET_MESSAGE,
+    _frame_state_is_stale,
     assert_frame_previewable_not_upload,
     fold_stale_running_states,
     frame_has_user_visual,
@@ -3196,7 +3197,8 @@ async def upload_frame_visual(
     # 2026-11-30：先落临时文件、锁内 updater 确认应用后再 rename 到 dest——直接写 dest 会在 409
     # 回滚时覆盖（png 换 png 同名）甚至删掉分镜仍引用的旧画面；临时名以 .frame_ 开头，
     # 不命中 _cleanup_regen_orphans 的 frame_NNN_* / img_NNNN_* 通配。
-    tmp_dest = visuals_dir / f".frame_{frame_index:03d}{ext}.upload"
+    # 临时名带唯一后缀：同帧两次并发上传不共用同一个临时文件；异常路径 finally 清理
+    tmp_dest = visuals_dir / f".frame_{frame_index:03d}.{uuid.uuid4().hex}{ext}.upload"
     tmp_dest.write_bytes(content)
 
     # Update storyboard.json with the local visual path via the unified read-merge-write
@@ -3205,7 +3207,8 @@ async def upload_frame_visual(
     _visual_type = "image" if file.content_type.startswith("image/") else "video"
     _frame_index = frame_index
 
-    applied = [False]
+    # None=未执行 updater（分镜/帧已不存在）；"running"=在途；"applied"=已写入
+    applied: list[str | None] = [None]
 
     def _visual_updater(data: dict) -> None:
         frames = data.get("frames", [])
@@ -3214,7 +3217,11 @@ async def upload_frame_visual(
             # await（读文件、写盘）——期间同帧可能被 /regenerate 启动并写 running。此时不得改
             # （否则覆盖其路径、pop 掉刚写入的 running，重生跟踪失真且 bg 回滚会覆盖上传引用），
             # 调用方据此 409 并删掉刚落盘的上传文件。盘上状态也覆盖多进程部署下他进程发起的重生。
-            if frames[_frame_index].get("regen_state") == "running":
+            _f = frames[_frame_index]
+            # 失效的 running（进程重启后 bg 丢失、>10min，GET 侧已折算 error 展示）视同非在途：
+            # 上传替换是这类帧的免费出口，不能把它也堵成「请等待完成」
+            if _f.get("regen_state") == "running" and not _frame_state_is_stale(_f, "regen_state", "regen_state_at"):
+                applied[0] = "running"
                 return
             frames[_frame_index]["local_visual_path"] = _local_path
             frames[_frame_index]["visual_type"] = _visual_type
@@ -3226,13 +3233,18 @@ async def upload_frame_visual(
             frames[_frame_index].pop("regen_state", None)
             frames[_frame_index].pop("regen_error", None)
             frames[_frame_index].pop("preview_error", None)
-            applied[0] = True
+            applied[0] = "applied"
 
-    await svc._update_storyboard(task_dir, _visual_updater)
-    if not applied[0]:
+    try:
+        await svc._update_storyboard(task_dir, _visual_updater)
+        if applied[0] == "running":
+            raise HTTPException(status_code=409, detail="该镜正在重新生成，请等待完成后再操作")
+        if applied[0] != "applied":
+            # 分镜已不存在 / 帧被删除：与 dismiss 同口径，不冒「正在重新生成」误导前端禁用等待
+            raise HTTPException(status_code=409, detail="该镜状态已变化，请刷新后重试")
+        tmp_dest.replace(dest)
+    finally:
         tmp_dest.unlink(missing_ok=True)
-        raise HTTPException(status_code=409, detail="该镜正在重新生成，请等待完成后再操作")
-    tmp_dest.replace(dest)
 
     # B2: track this frame as dirty (pending recompose)
     await svc.repo.add_dirty_frame(task_id, frame_index)

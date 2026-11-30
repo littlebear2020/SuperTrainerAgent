@@ -1322,11 +1322,13 @@ async def test_upload_visual_lock_recheck_when_regen_starts_mid_flight(tmp_path)
     _route_svc(svc, "ai_image")
     real_update = svc._update_storyboard
 
+    from datetime import UTC, datetime
+
     async def _racy_update(task_dir_: Path, updater) -> None:
         # 模拟：上传校验通过后、写 storyboard 前，另一请求对该帧发起重生并写入 running
         sb = json.loads((task_dir_ / "storyboard.json").read_text(encoding="utf-8"))
         sb["frames"][1]["regen_state"] = "running"
-        sb["frames"][1]["regen_state_at"] = "2026-11-30T00:00:00+00:00"
+        sb["frames"][1]["regen_state_at"] = datetime.now(UTC).isoformat()  # 真在途（未失效）
         (task_dir_ / "storyboard.json").write_text(json.dumps(sb, ensure_ascii=False), encoding="utf-8")
         await real_update(task_dir_, updater)
 
@@ -1347,4 +1349,33 @@ async def test_upload_visual_lock_recheck_when_regen_starts_mid_flight(tmp_path)
     assert f["regen_state"] == "running" and f["local_visual_path"] == "visuals/frame_001.png"
     # 旧画面原样（未被新上传覆盖、未被 unlink），也没有残留临时文件
     assert (task_dir / "visuals" / "frame_001.png").read_bytes() == old_png
+    assert sorted(p.name for p in (task_dir / "visuals").iterdir() if p.name.startswith(".frame_")) == []
+
+
+@pytest.mark.asyncio
+async def test_upload_visual_allows_stale_running_after_backend_restart(tmp_path):
+    """进程重启后 bg 任务丢失、帧永久停在 running（>10min）：GET 侧已折算 error 展示，上传替换是该帧的
+    免费出口——锁内复核须按 _frame_state_is_stale 折算，失效的 running 视同非在途放行（OCR 46335009678）。"""
+    import io
+    from datetime import UTC, datetime, timedelta
+
+    from starlette.datastructures import UploadFile
+
+    from app.gateway.routers import video_gen as router
+
+    svc = _make_service(tmp_path)
+    task_dir = _task_dir(tmp_path, "vg_stale", "ai_image")
+    _route_svc(svc, "ai_image")
+    svc.repo.add_dirty_frame = AsyncMock()
+    svc.repo.update = AsyncMock()  # touch_task → repo.update
+    sb = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
+    sb["frames"][1].update({"regen_state": "running", "regen_state_at": (datetime.now(UTC) - timedelta(minutes=11)).isoformat(), "visual_committed": False})
+    (task_dir / "storyboard.json").write_text(json.dumps(sb, ensure_ascii=False), encoding="utf-8")
+    png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x00\x03\x00\x01\x5c\xcd\xff\x69\x00\x00\x00\x00IEND\xaeB`\x82"
+    up = UploadFile(filename="f.png", file=io.BytesIO(png), headers={"content-type": "image/png"})
+    r = await router.upload_frame_visual(_make_route_request(svc), "vg_stale", 1, file=up)
+    assert r["ok"] is True and r["path"] == "visuals/frame_001.png"
+    f = _frame(task_dir, 1)
+    assert "regen_state" not in f and f["local_visual_path"] == "visuals/frame_001.png"
+    assert (task_dir / "visuals" / "frame_001.png").read_bytes() == png
     assert sorted(p.name for p in (task_dir / "visuals").iterdir() if p.name.startswith(".frame_")) == []
