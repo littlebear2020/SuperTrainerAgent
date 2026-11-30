@@ -23,9 +23,11 @@
 
 - OCR 第 1 轮（run 46325408139，PR #74）：零内联、2 条 low，均采纳：模式未知的轮次只认「起始明确为 false → 终态 true」的翻转（轮次在两次轮询间走完、从未以 running 出现时起始未知 → 保守按未更新画面，宁少报不误报；+dom 用例）；素材区上传按钮在「点击 → 服务端写 running」窗口内同样禁用（与重生按钮同口径）。
 
+- OCR 第 2 轮（run 46326693093）：1 条 medium——`upload_frame_visual` 的在途校验与写入之间有 await（读文件、写盘），期间同帧可被 `/regenerate` 启动并写 running，updater 随后覆盖路径、`pop` 掉刚写入的 running → 与 dismiss 同口径在 updater 内复核：该帧 `regen_state == "running"` 则不改，调用方 409 并删掉刚落盘的上传文件（盘上状态也能覆盖多进程下他进程发起的重生）；新增 `test_upload_visual_lock_recheck_when_regen_starts_mid_flight`（修前路由上 RED → GREEN）。1 条 low 婉拒：面板上传按钮未加 clickWindow——详情页在 onMutate（点击瞬间）即 `trackRegen` 登记 pending，`regenPending` 已覆盖该窗口。
+
 ## 验收记录
 
 - 新 dom 用例 `video-gen-detail-regen-release.dom.test.tsx`（真实 `usePreviewTracker`）：修前「起始 true → done 仍 true」用例 `AssertionError: expected "vi.fn()" to be called with arguments: ['帧 1 重新生成完成']`（实际弹的是「画面已更新」）→ 修复后 4/4 通过（含「轮次在两次轮询间走完」用例）；`npx vitest run tests/unit/core/video-gen tests/unit/components/workspace/video-gen src/core/video-gen src/components/workspace/video-gen` → `Test Files 93 passed`、`Tests 668 passed`。
-- 后端：`uv run pytest tests/test_frame_regenerate_target_outcome.py tests/test_e2e_recompose.py tests/test_frame_upload.py tests/test_preview_preserves_upload.py -q` → `87 passed`（`test_upload_visual_rejects_frame_in_regen_inflight` 修前 `DID NOT RAISE` → 修后通过）；全量 `cd backend && uv run pytest tests/ -q` → `10609 passed, 95 skipped, 458 warnings in 360.00s`。
+- 后端：`uv run pytest tests/test_frame_regenerate_target_outcome.py tests/test_e2e_recompose.py tests/test_frame_upload.py tests/test_preview_preserves_upload.py -q` → `87 passed`（`test_upload_visual_rejects_frame_in_regen_inflight` 修前 `DID NOT RAISE` → 修后通过）；全量 `cd backend && uv run pytest tests/ -q` → `10609 passed, 95 skipped, 458 warnings in 360.00s`；TOCTOU 修复后 → `10610 passed, 95 skipped, 457 warnings in 308.16s`。
 - Playwright（复用 `.next` 构建、单 worker）：`video-gen-frame-regen.spec.ts` `22 passed`（含新增「首见 running 且起始 committed=true → 重新生成完成、帧条不刷新」）；`video-gen-edit-safety.spec.ts` + `video-gen-storyboard-edit.spec.ts` → `9 passed`。
 - `cd frontend && pnpm check && pnpm test` → eslint `0 errors, 119 warnings`（均存量）、vitest `Test Files 308 passed`、`Tests 2229 passed`；`make check` → `All checks passed!`；`python3 scripts/check_docs_convention.py` → `OK 仓库治理约定全过`；`pre-commit run --files <改动文件>` → ruff / eslint / prettier / gitleaks / docs 全 Passed。
