@@ -3025,7 +3025,7 @@ async def dismiss_frame_regen(request: Request, task_id: str, frame_index: int):
         raise HTTPException(status_code=400, detail=f"frame_index {frame_index} out of range (0-{len(_frames) - 1})")
     _frame = _frames[frame_index]
     if (task_id, frame_index) in _regen_inflight:
-        raise HTTPException(status_code=409, detail="该镜正在重新生成，请等待完成后再操作")
+        raise HTTPException(status_code=409, detail=_regen_inflight_detail(task, task_id, frame_index))
     existing = svc._active_tasks.get(task_id)
     if existing is not None and not existing.done():
         raise HTTPException(status_code=409, detail="任务正在合成中，请等待完成后再操作")

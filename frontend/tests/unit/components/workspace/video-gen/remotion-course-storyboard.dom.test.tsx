@@ -541,6 +541,59 @@ describe("RemotionCourseStoryboard", () => {
     expect(toast.success).toHaveBeenCalledWith("帧 1 画面已更新");
   });
 
+  it("202 受理后、服务端 running 到达前帧仍显示空闲：已登记的本轮条目不被作废（保留 mode 判代）", async () => {
+    setStatus("ready");
+    const base = {
+      layout: "ImageTextLeft",
+      local_visual_path: "visuals/img_0003.png",
+      visual_source: "ai_image",
+      visual_committed: true,
+    };
+    setFrames([mkFrame(0, base)]);
+    await renderStoryboard();
+    await click(findButton(cardOf(container, 1), "重新生成配图"));
+    const onAccepted = h.regenOpts?.onAccepted as
+      | ((i: number, accepted: unknown) => void)
+      | undefined;
+    act(() => {
+      onAccepted?.(0, {
+        status: "started",
+        mode: "visual_only",
+        started_at: "2026-11-30T00:00:00Z",
+      });
+    });
+    // 失效回读落地前，任何让 storyboard 引用变化的更新都以「帧仍空闲」重跑本 effect
+    setFrames([mkFrame(0, base)], { status: "ready" });
+    await renderStoryboard();
+    // 画面轮次：committed 起始 false → done true；若条目被作废再以首见重建（模式未知）也能提示，
+    // 这里用「起始 true 的残留 + 模式已知」区分：条目保留 → 按模式提示；被作废 → 误判为残留不提示
+    setFrames(
+      [
+        mkFrame(0, {
+          ...base,
+          regen_state: "running",
+          regen_state_at: "2026-11-30T00:00:00Z",
+          visual_committed: true,
+        }),
+      ],
+      { status: "ready" },
+    );
+    await renderStoryboard();
+    setFrames(
+      [
+        mkFrame(0, {
+          ...base,
+          regen_state: "done",
+          regen_state_at: "2026-11-30T00:01:00Z",
+          visual_committed: true,
+        }),
+      ],
+      { status: "ready" },
+    );
+    await renderStoryboard();
+    expect(toast.success).toHaveBeenCalledWith("帧 1 画面已更新");
+  });
+
   it("首见 running：本轮 error 到达时提示失败原因", async () => {
     setStatus("ready");
     setFrames(

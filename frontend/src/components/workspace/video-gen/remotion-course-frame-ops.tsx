@@ -36,6 +36,8 @@ export interface RemotionCourseFrameOpsProps {
   taskStatus: string;
   onClose: () => void;
   regenPending?: boolean;
+  /** 批量重生配音在途：全部帧都在后端在途表里，上传会被 409（素材区上传按钮同步禁用）。 */
+  batchAudioRunning?: boolean;
   onRegenStart?: (frameIndex: number) => void;
   onRegenSyncError?: (frameIndex: number) => void;
   onRegenAccepted?: (frameIndex: number, accepted: RegenAccepted) => void;
@@ -48,6 +50,7 @@ export function RemotionCourseFrameOps({
   taskStatus,
   onClose,
   regenPending,
+  batchAudioRunning = false,
   onRegenStart,
   onRegenSyncError,
   onRegenAccepted,
@@ -164,6 +167,7 @@ export function RemotionCourseFrameOps({
               aiEnablePrompt={prompt}
               enableAiCancel={false}
               regenPending={regenPending}
+              batchAudioRunning={batchAudioRunning}
               onRegenStart={onRegenStart}
               onRegenSyncError={onRegenSyncError}
               onRegenAccepted={onRegenAccepted}
