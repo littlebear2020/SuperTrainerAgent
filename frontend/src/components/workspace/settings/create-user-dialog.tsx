@@ -24,6 +24,7 @@ import { Input } from "@/components/ui/input";
 import { AccountApiError, createUserByAdmin } from "@/core/account/api";
 import { describeAccountError } from "@/core/account/messages";
 import {
+  codePointLength,
   USERNAME_MAX_LENGTH,
   USERNAME_MIN_LENGTH,
   usernameLength,
@@ -36,12 +37,11 @@ import { cn } from "@/lib/utils";
 
 /**
  * Mirrors the gateway's minimum for a password (it also rejects common ones; it is the authority).
- * Keep in step with `MIN_PASSWORD_LENGTH` in `backend/app/gateway/auth/password.py`.
+ * Keep in step with `MIN_PASSWORD_LENGTH` in `backend/app/gateway/auth/password.py` — each side has a
+ * test on the number (backend: `test_password_blocklist_keeps_short_passwords_for_length_check`;
+ * here: the minimum-length boundary test in `create-user-dialog.dom.test.tsx`).
  */
 const PASSWORD_MIN_LENGTH = 8;
-
-/** Length in code points, the way the gateway counts (an emoji is one character, not two). */
-const lengthOf = usernameLength;
 
 type FieldErrors = { email?: string; password?: string; username?: string };
 
@@ -87,13 +87,13 @@ export function CreateUserDialog({
     else if (!looksLikeEmail(email)) errors.email = t.auth.emailInvalid;
 
     if (!password) errors.password = t.auth.passwordRequired;
-    else if (lengthOf(password) < PASSWORD_MIN_LENGTH) {
+    else if (codePointLength(password) < PASSWORD_MIN_LENGTH) {
       errors.password = t.auth.passwordMin(PASSWORD_MIN_LENGTH);
     }
 
     const name = username.trim();
     if (name) {
-      const length = lengthOf(name);
+      const length = usernameLength(name);
       if (length < USERNAME_MIN_LENGTH || length > USERNAME_MAX_LENGTH) {
         errors.username = t.account.errors.usernameInvalid;
       }

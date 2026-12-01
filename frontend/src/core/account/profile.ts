@@ -21,9 +21,18 @@ export const GUEST_NAME = "guest";
 export const USERNAME_MIN_LENGTH = 2;
 export const USERNAME_MAX_LENGTH = 32;
 
-/** Length in code points (`Array.from`), not UTF-16 units: an astral character counts once. */
-export function usernameLength(value: string): number {
+/**
+ * Length in Unicode code points (`Array.from`), not UTF-16 units: an astral character counts once.
+ * This is how the gateway counts (Python `len`, Pydantic `min_length` / `max_length`), so every
+ * client-side length rule — a username, a password — has to count the same way: 4 emoji are 4 long.
+ */
+export function codePointLength(value: string): number {
   return Array.from(value).length;
+}
+
+/** Username length, in the gateway's unit (see `codePointLength`). */
+export function usernameLength(value: string): number {
+  return codePointLength(value);
 }
 
 // The gateway builds `/api/v1/auth/users/<uuid>/avatar?v=<32hex>`; anything else — an

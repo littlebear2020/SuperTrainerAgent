@@ -9,15 +9,38 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  codePointLength,
   getAvatarInitial,
   getDisplayName,
   getSafeAvatarUrl,
   requiresPasswordSetup,
+  usernameLength,
 } from "@/core/account/profile";
 
 const UID = "123e4567-e89b-42d3-a456-426614174000";
 const VERSION = "0123456789abcdef0123456789abcdef";
 const GOOD_URL = `/api/v1/auth/users/${UID}/avatar?v=${VERSION}`;
+
+describe("codePointLength", () => {
+  // The gateway counts Unicode code points (Python `len`, Pydantic `min_length` / `max_length`), so the
+  // client has to count the same way or it blocks / lets through what the gateway decides differently.
+  it.each([
+    ["", 0],
+    ["abcdefgh", 8],
+    ["张三", 2],
+    ["a😀", 2], // one astral character is one, not two UTF-16 units
+    ["😀😀😀😀", 4], // 8 UTF-16 units, 4 characters
+    ["😀".repeat(8), 8], // 16 UTF-16 units, 8 characters
+  ])("counts %j as %i", (value, expected) => {
+    expect(codePointLength(value)).toBe(expected);
+  });
+
+  it("is the count the username rules use as well", () => {
+    for (const value of ["", "ab", "a😀", "😀😀😀😀"]) {
+      expect(usernameLength(value)).toBe(codePointLength(value));
+    }
+  });
+});
 
 describe("getDisplayName", () => {
   it("prefers the username over the email prefix", () => {
