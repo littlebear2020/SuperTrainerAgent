@@ -201,6 +201,30 @@ describe("CreateUserDialog", () => {
     },
   );
 
+  it("draws the minimum password length at 8 characters, counted like the gateway: 7 are refused, 8 pass, 4 emoji are refused, 8 emoji pass", async () => {
+    // Pins the mirror of the gateway's `MIN_PASSWORD_LENGTH` (backend/app/gateway/auth/password.py; its side is
+    // pinned by `test_password_blocklist_keeps_short_passwords_for_length_check`): change one, and a test breaks.
+    await renderDialog();
+
+    for (const tooShort of ["Ab3!xyz", "😀😀😀😀"]) {
+      await fill({ password: tooShort });
+      await submitForm();
+      expect(text("create-user-password-error")).toBe(enUS.auth.passwordMin(8));
+      expect(confirmBox()).toBeNull();
+    }
+    expect(posts()).toHaveLength(0);
+
+    for (const longEnough of ["Ab3!xyz9", "😀".repeat(8)]) {
+      await fill({ password: longEnough });
+      await submitForm();
+      expect(q("create-user-password-error")).toBeNull();
+      expect(confirmBox()).not.toBeNull(); // on to the email confirmation
+      await click(q("create-user-confirm-back")!); // back to the form
+      await flush();
+    }
+    expect(posts()).toHaveLength(0); // nothing is sent before the confirmation is accepted
+  });
+
   it("refuses an empty or too-short initial password", async () => {
     await renderDialog();
 

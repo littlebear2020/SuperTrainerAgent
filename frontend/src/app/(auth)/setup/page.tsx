@@ -9,10 +9,7 @@ import { FlickeringGrid } from "@/components/ui/flickering-grid";
 import { Input } from "@/components/ui/input";
 import { AccountApiError, completePasswordSetup } from "@/core/account/api";
 import { describeAccountError } from "@/core/account/messages";
-import {
-  requiresPasswordSetup,
-  usernameLength as codePointLength,
-} from "@/core/account/profile";
+import { codePointLength, requiresPasswordSetup } from "@/core/account/profile";
 import { useAuth } from "@/core/auth/AuthProvider";
 import { looksLikeEmail } from "@/core/auth/email";
 import { navigateToFreshPage } from "@/core/auth/navigation";
