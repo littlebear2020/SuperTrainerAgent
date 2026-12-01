@@ -9,7 +9,7 @@
 
 import { z } from "zod";
 
-import { fetch, readCsrfCookie } from "@/core/api/fetcher";
+import { fetch } from "@/core/api/fetcher";
 import { type User, userSchema } from "@/core/auth/types";
 
 import {
@@ -240,33 +240,20 @@ export async function resetUserPassword(
 // ── Forced password change ────────────────────────────────────────────────
 
 /**
- * POST with credentials and the CSRF header like the fetcher does — but a 401 stays an error here
- * instead of sending the whole page to /login (see `completePasswordSetup`).
- */
-function sendKeepingUnauthorized(
-  url: string,
-  init: RequestInit,
-): Promise<Response> {
-  const headers = new Headers(init.headers);
-  const token = readCsrfCookie();
-  if (token && !headers.has("X-CSRF-Token")) headers.set("X-CSRF-Token", token);
-  return globalThis.fetch(url, { ...init, headers, credentials: "include" });
-}
-
-/**
  * Finish the forced password change: set the new password for the signed-in account. Only
  * `new_password` is sent (the session is the proof of identity) and the gateway rejects it when it
  * equals the current one (`password_reuse`).
  *
  * A 401 is an *expected* answer here — an administrator reset the account again, or it signed out
  * elsewhere, while the form was open — and the page has to say so, so unlike every other call in
- * this module it is reported instead of redirecting to /login.
+ * this module it is reported instead of redirecting to /login (`redirectOn401: false`; credentials
+ * and the CSRF header still come from the fetcher).
  */
 export function completePasswordSetup(newPassword: string): Promise<User> {
   return request(
     COMPLETE_PASSWORD_SETUP_URL,
     jsonBody("POST", { new_password: newPassword }),
     userSchema,
-    sendKeepingUnauthorized,
+    (url, init) => fetch(url, init, { redirectOn401: false }),
   );
 }
