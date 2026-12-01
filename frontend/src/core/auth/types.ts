@@ -22,13 +22,13 @@ export type User = z.infer<typeof userSchema>;
 /**
  * What a successful login (or registration) answers with — only the parts the login page acts on.
  *
- * The two flags say whether the account must set a new password before anything else; a login
- * response carries `expires_in` and a registration response is a whole user, so everything is
- * optional and unknown keys are ignored. An unreadable body is treated as "nothing pending": the
- * workspace layout re-checks the flags on the server, so that costs one extra redirect, never a bypass.
+ * The two flags say whether the account must set a new password before anything else. A login
+ * response also carries `expires_in` and a registration response is a whole user; neither is acted
+ * on here, so unknown keys are simply ignored (zod strips them) and the two flags are optional.
+ * An unreadable body is treated as "nothing pending": the workspace layout re-checks the flags on the
+ * server, so that costs one extra redirect, never a bypass.
  */
 export const loginResponseSchema = z.object({
-  expires_in: z.number().optional(),
   needs_setup: z.boolean().nullish(),
   must_change_password: z.boolean().nullish(),
 });
