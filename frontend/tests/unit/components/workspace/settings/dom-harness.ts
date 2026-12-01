@@ -29,9 +29,9 @@ export async function flush() {
   });
 }
 
-export async function click(element: Element) {
+export async function click(element: HTMLElement) {
   await act(async () => {
-    (element as HTMLElement).click();
+    element.click();
   });
 }
 
@@ -60,9 +60,16 @@ export interface RecordedCall {
 
 type Handler = (call: RecordedCall) => Response | Promise<Response>;
 
+function requestUrl(input: RequestInfo | URL): string {
+  if (typeof input === "string") return input;
+  if (input instanceof URL) return input.href;
+  return input.url;
+}
+
 /**
  * A `fetch` stub that routes by `METHOD path` (query ignored for matching, kept on the call).
- * Unmatched requests get `200 {}` — enough for the AuthProvider's csrf-token bootstrap.
+ * Unmatched requests get `404 {}`, so a mistyped route fails the test instead of passing on a
+ * silent 200. The AuthProvider's csrf-token bootstrap never looks at the status, so it needs no stub.
  */
 export function createFetchRouter() {
   const handlers = new Map<string, Handler>();
@@ -70,13 +77,7 @@ export function createFetchRouter() {
 
   const fetchMock = vi.fn(
     (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const raw =
-        typeof input === "string"
-          ? input
-          : input instanceof URL
-            ? input.href
-            : input.url;
-      const parsed = new URL(raw, "http://localhost");
+      const parsed = new URL(requestUrl(input), "http://localhost");
       const call: RecordedCall = {
         method: (init?.method ?? "GET").toUpperCase(),
         path: parsed.pathname,
@@ -85,7 +86,7 @@ export function createFetchRouter() {
       };
       calls.push(call);
       const handler = handlers.get(`${call.method} ${call.path}`);
-      return Promise.resolve(handler ? handler(call) : jsonResponse(200, {}));
+      return Promise.resolve(handler ? handler(call) : jsonResponse(404, {}));
     },
   );
 

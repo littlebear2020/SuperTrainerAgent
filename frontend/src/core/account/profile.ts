@@ -14,7 +14,8 @@ export interface IdentityUser {
   avatar_url?: string | null;
 }
 
-const GUEST_NAME = "guest";
+/** What an identity with neither a username nor an email is called (also the sidebar tooltip). */
+export const GUEST_NAME = "guest";
 
 /** Username length bounds, in Unicode code points — the same count the gateway enforces. */
 export const USERNAME_MIN_LENGTH = 2;

@@ -9,7 +9,7 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from "@/components/ui/sidebar";
-import { getDisplayName } from "@/core/account/profile";
+import { GUEST_NAME, getDisplayName } from "@/core/account/profile";
 import { useAuth, type User } from "@/core/auth/AuthProvider";
 import { useI18n } from "@/core/i18n/hooks";
 
@@ -40,7 +40,7 @@ function NavUserContent({
   return (
     <div
       // The tooltip is the real email (the name above may be a chosen username); guest has none.
-      title={email.trim() ? email : "guest"}
+      title={email.trim() ? email : GUEST_NAME}
       className="flex min-w-0 flex-1 items-center gap-2.5 text-left text-sm"
     >
       {avatar}

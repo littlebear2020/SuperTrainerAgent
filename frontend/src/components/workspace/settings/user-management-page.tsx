@@ -194,15 +194,15 @@ function UserList() {
                 <tr>
                   {(
                     [
-                      t.account.users.columns.user,
-                      t.account.users.columns.email,
-                      t.account.users.columns.role,
-                      t.account.users.columns.createdAt,
-                      t.account.users.columns.status,
-                      t.account.users.columns.actions,
+                      ["user", t.account.users.columns.user],
+                      ["email", t.account.users.columns.email],
+                      ["role", t.account.users.columns.role],
+                      ["createdAt", t.account.users.columns.createdAt],
+                      ["status", t.account.users.columns.status],
+                      ["actions", t.account.users.columns.actions],
                     ] as const
-                  ).map((label) => (
-                    <th key={label} className="px-3 py-2 font-medium">
+                  ).map(([key, label]) => (
+                    <th key={key} className="px-3 py-2 font-medium">
                       {label}
                     </th>
                   ))}
