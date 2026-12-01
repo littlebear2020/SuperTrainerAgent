@@ -126,6 +126,10 @@ describe("login ↔ /setup hand-off under the shared (auth) layout", () => {
     root = createRoot(container);
 
     h.nav.go = (path, fullLoad) => {
+      // The workspace is a different layout with its own AuthProvider, and a soft navigation to it only
+      // commits once the server has answered: until then the current page stays mounted and its effects
+      // keep running. Leave the tree alone so that window is part of what the tests see.
+      if (path === "/workspace") return;
       page = path === "/setup" ? "setup" : "login";
       if (fullLoad) {
         generation += 1;
@@ -199,6 +203,37 @@ describe("login ↔ /setup hand-off under the shared (auth) layout", () => {
 
     expect(h.push).toHaveBeenCalledWith("/workspace");
     expect(h.fullLoad).not.toHaveBeenCalled();
+  });
+
+  it("a finished password change goes to the workspace and never back to /login, even when /me cannot be reached", async () => {
+    router.on("POST", "/api/v1/auth/complete-password-setup", () => {
+      serverUser = { ...FORCED_USER, must_change_password: false };
+      return jsonResponse(200, serverUser);
+    });
+    // A transient failure right after the change succeeded. A refresh of the user would turn it into
+    // `user = null`, and the setup page would read that as "nobody is signed in" and head for /login.
+    router.on("GET", "/api/v1/auth/me", () =>
+      Promise.reject(new TypeError("Failed to fetch")),
+    );
+    await load("setup", FORCED_USER);
+
+    await typeInto(
+      byId<HTMLInputElement>("setup-new-password")!,
+      "Brand#New-Pass-77",
+    );
+    await typeInto(
+      byId<HTMLInputElement>("setup-confirm-password")!,
+      "Brand#New-Pass-77",
+    );
+    await click(byId("setup-submit")!);
+    await flush();
+    await flush();
+
+    expect(h.push).toHaveBeenCalledWith("/workspace");
+    expect(h.push).not.toHaveBeenCalledWith("/login");
+    // The workspace layout renders its own AuthProvider from the server's view of the new session,
+    // so this page has no use for refreshing the one it is about to leave.
+    expect(router.callsTo("GET", "/api/v1/auth/me")).toHaveLength(0);
   });
 
   it("a session that dies under the forced form returns to a usable login page — not back to /setup", async () => {
