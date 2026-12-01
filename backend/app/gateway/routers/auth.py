@@ -10,6 +10,7 @@ from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from app.gateway._shared.proxy_trust import is_trusted_proxy, is_valid_ip
+from app.gateway._shared.redacted_validation import RedactedValidationRoute
 from app.gateway.auth import (
     InviteConfigResponse,
     InviteConfigUpdateRequest,
@@ -30,7 +31,10 @@ from app.gateway.deps import get_current_user_from_request, get_local_provider, 
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
+# Register / change-password / complete-password-setup / initialize carry passwords: a failed validation
+# must not echo the rejected value (or, for a body that is not a JSON object, the whole body) back —
+# same reasoning as the admin router (plan Q23). The 422 keeps its list shape with type/loc/msg only.
+router = APIRouter(prefix="/api/v1/auth", tags=["auth"], route_class=RedactedValidationRoute)
 
 
 # ── Request/Response Models ──────────────────────────────────────────────

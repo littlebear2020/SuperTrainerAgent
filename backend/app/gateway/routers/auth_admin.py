@@ -13,24 +13,23 @@ Admin operations are logged as one line each — ``actor_id``, ``target_user_id`
 upload bytes, original filenames or user-supplied values.
 
 The router's ``route_class`` strips ``input``/``ctx`` from every 422 entry: the create form carries a
-password, and FastAPI's default validation error would echo it back (see ``RedactedValidationRoute``).
+password, and FastAPI's default validation error would echo it back (see ``RedactedValidationRoute`` in
+``app.gateway._shared.redacted_validation``, which ``routers/auth.py`` uses for the same reason).
 """
 
 from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
-from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, EmailStr
 
+from app.gateway._shared.redacted_validation import RedactedValidationRoute
 from app.gateway.admin_auth import require_admin
 from app.gateway.auth.avatar import AvatarService, get_avatar_service
 from app.gateway.auth.errors import AuthErrorCode, AuthErrorResponse
@@ -42,30 +41,6 @@ from app.gateway.deps import get_local_provider
 from app.gateway.routers.auth_profile import apply_avatar_removal, apply_avatar_upload, apply_username, user_not_found, validated_username
 
 logger = logging.getLogger(__name__)
-
-
-class RedactedValidationRoute(APIRoute):
-    """Routes whose failed validation answers with ``type``/``loc``/``msg`` only (plan Q23).
-
-    FastAPI's default 422 echoes the offending value as ``input`` (and parser details as ``ctx``).
-    When the request body is not a JSON object — an array, a bare string, form-encoded text —
-    Pydantic reports the *whole body* as the input, so a password typed into the create form would
-    come straight back in the error; declaring the field as ``Any`` cannot prevent that. Dropping
-    ``input``/``ctx`` from every entry, for every route of the router, can.
-    """
-
-    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
-        handler = super().get_route_handler()
-
-        async def redacted_handler(request: Request) -> Response:
-            try:
-                return await handler(request)
-            except RequestValidationError as exc:
-                detail = [{"type": error["type"], "loc": list(error["loc"]), "msg": error["msg"]} for error in exc.errors()]
-                return JSONResponse(status_code=422, content={"detail": detail})
-
-        return redacted_handler
-
 
 router = APIRouter(prefix="/api/v1/auth/admin/users", tags=["auth-admin"], dependencies=[Depends(require_admin)], route_class=RedactedValidationRoute)
 
