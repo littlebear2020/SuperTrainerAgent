@@ -330,3 +330,29 @@ def test_each_refusal_logs_one_warning_with_a_null_target_and_its_reason(app, ad
     assert (line["actor"], line["target"], line["action"], line["reason"]) == (str(admin.id), "None", "user_create", reason)
     for secret in (GOOD_PASSWORD, SENTINEL):
         assert secret not in caplog.text
+
+
+def test_an_unexpected_failure_while_creating_is_a_500_that_still_leaves_a_failed_admin_action_line(app, admin, caplog, monkeypatch) -> None:
+    """数据库不可用等非 ``HTTPException``：响应仍是 500，但管理操作日志不能漏掉这次创建尝试（与 ``_audited`` 一致，PR #78 OCR）。
+
+    行带 ``reason`` = 异常类名、``target_user_id`` 为空（账号没有建出来），且**不回显异常消息**——
+    驱动层的错误消息可能带连接串或绑定参数。
+    """
+    from app.gateway.auth.local_provider import LocalAuthProvider
+
+    async def database_down(self, *args, **kwargs):
+        raise RuntimeError("connection refused: postgresql://svc:hunter2@db/prod")
+
+    monkeypatch.setattr(LocalAuthProvider, "create_user", database_down)
+    capture_logs(caplog)
+
+    response = client_for(app, admin, raise_server_exceptions=False).post(ADMIN_USERS, json={"email": "new@example.com", "initial_password": GOOD_PASSWORD})
+
+    assert response.status_code == 500
+    (record,) = admin_records(caplog)
+    assert record.levelno == logging.WARNING
+    line = parse_admin_record(record)
+    assert (line["actor"], line["target"], line["action"], line["reason"]) == (str(admin.id), "None", "user_create", "RuntimeError")
+    assert "hunter2" not in record.getMessage() and "connection refused" not in record.getMessage(), "管理操作日志不含异常消息里的内容"
+    assert GOOD_PASSWORD not in response.text and GOOD_PASSWORD not in record.getMessage()
+    assert not _exists("new@example.com")
