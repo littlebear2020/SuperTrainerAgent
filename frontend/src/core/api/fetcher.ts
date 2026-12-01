@@ -49,13 +49,16 @@ export function readCsrfCookie(): string | null {
  *    403 if the header is missing — silently breaking every call site
  *    that uses raw ``fetch()`` instead of this wrapper.
  *
- * Auto-redirects to ``/login`` on 401. Caller-supplied headers are
- * preserved; the helper only ADDS the CSRF header when it isn't already
- * present, so explicit overrides win.
+ * Auto-redirects to ``/login`` on 401 (and throws ``Error("Unauthorized")``) unless the caller
+ * passes ``{ redirectOn401: false }``, which hands the 401 response back — for the rare page that
+ * has to *explain* a dead session itself (the forced password-change form). Caller-supplied headers
+ * are preserved; the helper only ADDS the CSRF header when it isn't already present, so explicit
+ * overrides win.
  */
 export async function fetch(
   input: RequestInfo | string,
   init?: RequestInit,
+  options: { redirectOn401?: boolean } = {},
 ): Promise<Response> {
   const url = typeof input === "string" ? input : input.url;
 
@@ -80,7 +83,7 @@ export async function fetch(
     credentials: "include",
   });
 
-  if (res.status === 401) {
+  if (res.status === 401 && options.redirectOn401 !== false) {
     window.location.href = buildLoginUrl(window.location.pathname);
     throw new Error("Unauthorized");
   }
