@@ -297,6 +297,89 @@ describe("ResetPasswordDialog", () => {
     expect(JSON.stringify(onClose.mock.calls)).not.toContain(TEMP_1);
   });
 
+  // ── 请求在途时不可关闭 ───────────────────────────────────────────────
+  // 请求一旦发出，网关可能已经重置了该账号；临时密码只在这次响应里出现一次。此时关闭 = 把唯一一份新密码丢掉，
+  // 而管理员以为是「取消」。所以在途期间不给任何关闭路径：取消按钮禁用、右上角 × 不渲染、Esc 与点击遮罩无效。
+
+  async function pressEscape() {
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    });
+  }
+
+  async function pressOverlay() {
+    const overlay = document.body.querySelector(
+      "[data-slot='dialog-overlay']",
+    )!;
+    await act(async () => {
+      overlay.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          pointerType: "mouse",
+        }),
+      );
+    });
+  }
+
+  it("treats Escape and a press on the overlay as closing at the confirmation step (control for the in-flight test)", async () => {
+    await renderDialog();
+
+    await pressEscape();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await pressOverlay();
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("cannot be dismissed while the reset is in flight, and the answer still arrives", async () => {
+    const pending = deferred();
+    router.on("POST", RESET, () => pending.promise);
+    await renderDialog();
+    await click(q("reset-password-confirm")!);
+    await flush();
+
+    expect(q<HTMLButtonElement>("reset-password-cancel")!.disabled).toBe(true);
+    expect(dialog()!.querySelector("[data-slot='dialog-close']")).toBeNull();
+    await click(q("reset-password-cancel")!);
+    await pressEscape();
+    await pressOverlay();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(resets()[0]!.init.signal!.aborted).toBe(false); // nothing cancelled the request
+
+    await act(async () =>
+      pending.resolve(jsonResponse(200, { temporary_password: TEMP_1 })),
+    );
+    await flush();
+    expect(q("reset-password-value")!.textContent).toBe(TEMP_1);
+    await click(q("reset-password-done")!);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("can be left again once the reset has failed — the failure is the answer", async () => {
+    const pending = deferred();
+    router.on("POST", RESET, () => pending.promise);
+    await renderDialog();
+    await click(q("reset-password-confirm")!);
+    await flush();
+    expect(q<HTMLButtonElement>("reset-password-cancel")!.disabled).toBe(true);
+
+    await act(async () =>
+      pending.resolve(jsonResponse(403, { detail: "Admin access required" })),
+    );
+    await flush();
+
+    expect(q("reset-password-error")).not.toBeNull();
+    expect(q<HTMLButtonElement>("reset-password-cancel")!.disabled).toBe(false);
+    expect(
+      dialog()!.querySelector("[data-slot='dialog-close']"),
+    ).not.toBeNull();
+    await click(q("reset-password-cancel")!);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   // ── 失败：没有伪密码 ─────────────────────────────────────────────────
 
   it.each([

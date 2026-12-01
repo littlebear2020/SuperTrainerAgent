@@ -34,6 +34,15 @@ type CopyState = "idle" | "copied" | "failed";
  * storage, and closing — button, Escape or overlay — unmounts the dialog, which drops it. A request
  * still in flight is aborted on unmount and a late answer is ignored, so a closed dialog can never
  * come back to life holding a password. A reopened dialog always starts at the confirmation.
+ *
+ * While the request is in flight the dialog **cannot be dismissed** by the user: once it is sent the
+ * gateway may already have reset the account (and signed the user out), and the answer is the only
+ * place the new password ever appears — closing then would look like a cancel but throw it away,
+ * leaving a locked-out user nobody can sign in for. Cancel is disabled, the × is not rendered and
+ * Escape / a press outside do nothing until the answer or a failure arrives (a failure returns to the
+ * confirmation, where leaving is possible again; the request itself is bounded by the proxy's read
+ * timeout). The only unmount that still happens mid-flight is the parent's (the signed-in admin
+ * changed), which must drop everything — that one aborts.
  */
 export function ResetPasswordDialog({
   target,
@@ -47,7 +56,8 @@ export function ResetPasswordDialog({
   const [copy, setCopy] = useState<CopyState>("idle");
   const controllerRef = useRef<AbortController | null>(null);
 
-  // Unmount (closed by the user, or by the parent when the signed-in admin changed) cancels the call.
+  // Unmount cancels the call. While a request is in flight only the parent can unmount us (the
+  // signed-in admin changed): the user cannot dismiss the dialog then — see `running` below.
   useEffect(() => () => controllerRef.current?.abort(), []);
 
   async function handleReset() {
@@ -75,15 +85,17 @@ export function ResetPasswordDialog({
   }
 
   const done = phase.step === "done";
+  const running = phase.step === "running";
 
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        // Escape, a press outside and the × all arrive here; none may discard an answer still on its way.
+        if (!open && !running) onClose();
       }}
     >
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="sm:max-w-lg" showCloseButton={!running}>
         <DialogHeader>
           <DialogTitle>
             {done ? t.account.users.resetResultTitle : t.account.users.reset}
@@ -161,6 +173,7 @@ export function ResetPasswordDialog({
                 type="button"
                 variant="outline"
                 data-testid="reset-password-cancel"
+                disabled={running}
                 onClick={onClose}
               >
                 {t.common.cancel}
@@ -169,10 +182,10 @@ export function ResetPasswordDialog({
                 type="button"
                 variant="destructive"
                 data-testid="reset-password-confirm"
-                disabled={phase.step === "running"}
+                disabled={running}
                 onClick={() => void handleReset()}
               >
-                {phase.step === "running"
+                {running
                   ? t.auth.pleaseWait
                   : t.account.users.resetConfirmAction}
               </Button>
