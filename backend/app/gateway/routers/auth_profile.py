@@ -133,7 +133,11 @@ async def get_user_avatar(user_id: UUID, request: Request, v: str | None = Query
     current_key = target.avatar_url if target is not None else None
     if not current_key or v != avatar_version(current_key):
         raise _avatar_not_found()
-    path = AvatarStore().resolve(str(user_id), current_key)
+    try:
+        path = AvatarStore().resolve(str(user_id), current_key)
+    except ValueError as exc:  # a key the DB holds but this service would never have written (legacy data, a hand edit)
+        logger.warning("avatar key of user %s is malformed; serving 404", user_id)  # the raw value stays out of the log
+        raise _avatar_not_found() from exc
     try:
         data = await asyncio.to_thread(path.read_bytes)
     except FileNotFoundError as exc:

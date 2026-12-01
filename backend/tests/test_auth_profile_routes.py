@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import logging
 import re
 
 import pytest
@@ -325,6 +326,26 @@ def test_avatar_get_for_user_without_avatar_is_404(app) -> None:
     viewer = _make_user("viewer@example.com")
     resp = _client(app, viewer).get(f"/api/v1/auth/users/{owner.id}/avatar?v={'a' * 32}")
     assert resp.status_code == 404 and _code(resp) == "avatar_not_found"
+
+
+@pytest.mark.parametrize("stored_key", ["not a key.png", "../../etc/passwd.png", "0123456789abcdef0123456789abcdef".upper() + ".png", "short.png", "0" * 32])
+def test_avatar_get_with_a_malformed_stored_key_is_404_not_500(app, caplog, stored_key) -> None:
+    """库里若残留不合格式的 key（历史数据或人工改库），``avatar_version`` 照样能算出一个与之相等的 ``v``，
+    ``resolve`` 随后抛 ``ValueError``——这里必须当作“没有头像”，返回 404 并记一条 warning，而不是 500，更不能碰文件系统。"""
+    from app.gateway.auth.avatar import avatar_version
+
+    owner = _make_user("owner@example.com")
+    viewer = _make_user("viewer@example.com")
+    asyncio.run(_provider().set_avatar(str(owner.id), stored_key))  # 直接写库，绕过服务层的格式保证
+    quiet = TestClient(app, raise_server_exceptions=False)
+    quiet.cookies.set("access_token", create_access_token(str(viewer.id), token_version=viewer.token_version))
+
+    with caplog.at_level(logging.WARNING, logger="app.gateway.routers.auth_profile"):
+        resp = quiet.get(f"/api/v1/auth/users/{owner.id}/avatar", params={"v": avatar_version(stored_key)})
+
+    assert resp.status_code == 404 and _code(resp) == "avatar_not_found"
+    assert any("malformed" in r.getMessage() for r in caplog.records), "运维要能从日志里看到库里有坏 key"
+    assert stored_key not in caplog.text, "日志里只说用户 id，不回显库里的原始值"
 
 
 def test_one_user_cannot_overwrite_anothers_avatar_through_self_routes(app) -> None:

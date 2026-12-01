@@ -173,6 +173,60 @@ async def test_write_rejects_truncated_images_as_invalid(store, paths, fmt) -> N
 
 
 @pytest.mark.asyncio
+async def test_write_accepts_a_real_multi_picture_mpo_jpeg_as_jpeg(store, paths, caplog) -> None:
+    """手机导出的 MPO（多图容器 JPEG）：Pillow 在只允许 JPEG/PNG/WEBP 的受限打开下仍报 ``MPO``，
+    ``_FORMAT_ALIASES`` 把它按 JPEG 放行——只取第一帧、重编码为无元数据 PNG。（OCR 曾断言这条别名分支走不到；此用例钉住事实。）"""
+    first, second = Image.new("RGB", (96, 64), (200, 40, 40)), Image.new("RGB", (96, 64), (40, 40, 200))
+    buf = io.BytesIO()
+    first.save(buf, format="MPO", save_all=True, append_images=[second])
+    data = buf.getvalue()
+    with Image.open(io.BytesIO(data)) as probe:
+        assert (probe.format, getattr(probe, "n_frames", 1)) == ("MPO", 2), "前提：这确实是一个两帧的 MPO，而不是普通 JPEG"
+
+    user_id = str(uuid4())
+    with caplog.at_level(logging.WARNING):
+        stored = await store.write(user_id, _upload(data, "phone.jpg", "image/jpeg"))
+
+    out = _open_stored(store.resolve(user_id, stored.key))
+    assert (out.format, out.size) == ("PNG", (96, 64))
+    red, _green, blue = out.convert("RGB").getpixel((0, 0))
+    assert red > 150 and blue < 100, "取的是第一帧（红），不是第二帧（蓝）"
+    assert _files(paths, user_id) == [stored.key]
+    assert not [r for r in caplog.records if "differs" in r.getMessage()], "声明 image/jpeg 与真实格式（按 JPEG 计）一致，不应报“声明与真实格式不符”"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_disk_write_is_a_server_error_not_a_corrupt_image(store, paths, monkeypatch) -> None:
+    """磁盘满/目录只读发生在 ``save``，与图片本身无关：必须作为 ``OSError`` 冒出去（路由层按 500 处理），
+    不能被误报成 ``AvatarInvalidError``（422 “image is corrupt”）而让用户反复重传同一张好图。"""
+    full_disk = OSError(28, "No space left on device")
+    upload = _upload(_image_bytes("PNG"), "ok.png", "image/png")  # 先把输入造好：补丁只能打在被测代码的 save 上，不能打在造数据的 save 上
+
+    def failing_save(self, fp, format=None, **params):  # noqa: A002 — mirrors Pillow's signature
+        raise full_disk
+
+    monkeypatch.setattr(Image.Image, "save", failing_save)
+    user_id = str(uuid4())
+
+    with pytest.raises(OSError) as raised:
+        await store.write(user_id, upload)
+
+    assert raised.value is full_disk
+    assert not isinstance(raised.value, AvatarInvalidError)
+    assert _files(paths, user_id) == [], "失败后临时文件仍被清理"
+
+
+@pytest.mark.asyncio
+async def test_a_genuinely_corrupt_image_is_still_invalid_after_the_decode_save_split(store, paths) -> None:
+    """拆分解码与落盘两段捕获后，真正损坏的图片仍是 422：回归防护。"""
+    user_id = str(uuid4())
+    data = _image_bytes("PNG", size=(120, 120))
+    with pytest.raises(AvatarInvalidError):
+        await store.write(user_id, _upload(data[: len(data) // 2], "cut.png", "image/png"))
+    assert _files(paths, user_id) == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("size", "accepted"), [((4096, 10), True), ((10, 4096), True), ((4097, 10), False), ((10, 4097), False), ((4000, 4001), False)])
 async def test_write_enforces_pixel_limits(store, size, accepted) -> None:
     """单边 ≤ 4096 且总像素 ≤ 16MP；先看头部尺寸，超限不解码。"""

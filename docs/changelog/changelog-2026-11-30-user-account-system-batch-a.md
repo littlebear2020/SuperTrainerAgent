@@ -37,6 +37,14 @@
   - 注意：第一次误在 `backend/` 目录里敲了 `make check`，得到 `No rule to make target 'check'`（该次不算数），改用 `make -C` 指定根目录后重跑才是上面的结果。
 - （PR / CI / OCR 记录见「评审轮次」，合入前补全）
 
+### OCR 修复轮（PR #76 第 1 次修复推送）的验收
+
+- 修复面：`avatar.py`（解码与落盘分开捕获）、`routers/auth_admin.py`（列表 `q` 限长、`_audited` 对非 HTTP 异常也留一行失败日志）、`routers/auth_profile.py`（库里坏 key → 404）、`_helpers.py`（布尔默认值折叠只在 Boolean 列上）。
+- 先红后绿：本轮新增/改写 14 项（13 个新增 + 1 个改写）里，12 项在对应生产改动落地前真红（`test_avatar_store` 的落盘失败用例用 HEAD 版 `avatar.py` 实测红：`AvatarInvalidError … from OSError: No space left on device`；admin 3 项、profile 5 个参数、migration 3 项，后三组为落地前的实测 `11 failed`），另 2 项是对既有行为的回归钉、改前改后都绿（MPO 样本被接受为 JPEG；解码/落盘拆分后真损坏图仍判无效——同样用 HEAD 版实测 `1 failed, 2 passed`）。落地后 `uv run pytest tests/test_avatar_store.py tests/test_auth_admin_users.py tests/test_auth_profile_routes.py tests/test_user_profile_migration.py -q -p no:cacheprovider` → `167 passed, 1 skipped, 92 warnings in 34.02s`（skip = 无 asyncpg 的真实 Postgres 用例）。
+- **变异验证**（四处各改坏一次，目标用例真红，随后恢复，`/tmp/ua-c-mut` 清空）：删掉 `_audited` 的通用异常分支 → `test_an_unexpected_failure_*` 两项红；坏 key 处理改捕 `KeyError` → 5 个参数全红；去掉 `max_length=254` → `test_list_search_term_is_bounded_by_the_longest_possible_email` 红；布尔折叠对所有列生效 → `test_drift_check_only_folds_boolean_defaults_on_boolean_columns` 红。
+- 全量：`cd backend && CI=true uv run pytest tests/ -q -x -n 4` → `10895 passed, 99 skipped, 553 warnings in 121.66s (0:02:01)`。skipped 比首轮的 96 多 3，已用 `-rs` 逐条核对：多出的 3 项是 `test_sandbox_orphan_reconciliation_e2e` 的 `Docker not available`（本次执行时 Docker 守护进程未启动，首轮时在跑），与本轮改动无关；99 项跳过全部是环境原因（无本地 `config.yaml`、无 Docker、`RUN_LIVE`/`VIMAX_E2E_RUN` 未开、无 asyncpg），无一属于本批用例。
+- 门禁：`pre-commit run --files <改动文件>`（**先 `git add` 再跑**，gitleaks 钩子只扫暂存区）→ ruff lint / ruff format / gitleaks / docs convention 全部 `Passed`；`gitleaks detect --redact -v --no-banner --log-opts "08393158..HEAD"` → `8 commits scanned … no leaks found`。过程中 gitleaks 对本轮新增测试里一个手写的 32 位 hex 夹具误报一次（`generic-api-key`），改为由已登记的白名单值派生后消除，未新增白名单项。
+
 ## 未验证项
 
 - 前端界面与 Playwright（Batch B / C 范围）。
@@ -51,4 +59,9 @@
 
 ## 评审轮次
 
-- （待填）
+PR #76（base `main`）。每次 push 都会重跑一轮 OCR，发现数不单调；处置均写成 PR 评论，不在此重复全文。
+
+- **CI（首轮，head `20104fdf`）**：`quick-checks` 红——gitleaks 范围扫描对 `test_user_repository_profile.py` 的假头像 key 夹具报 `generic-api-key`。按仓库 C5 约定「按值白名单」修复（`13cb1556`，`.gitleaks.toml` 登记 `0123456789abcdef0123456789abcdef` 并注明为构造值）。本地 pre-commit 此前未报是因为 gitleaks 钩子只扫暂存区、我在 `git add` 之前跑的（空转通过）——此后一律先 add 再跑，并另跑范围扫描。
+- **OCR 第 1 轮（`20104fdf`）**：6 条 low。**OCR 第 2 轮（`13cb1556`）**：3 条 medium 内联 + 4 条 low 汇总，与第 1 轮几乎不重合。
+- **处置**：采纳——写盘失败不再被当成「图片损坏」(422)、库里坏 key 返回 404 而非 500、管理端非 HTTP 异常也留一行失败日志（`reason` = 异常类名，不记消息）、列表 `q` 限长 254、布尔默认值折叠只作用于 Boolean 列；驳回（附证据）——「MPO 会被受限打开拒绝」（用 Pillow 自造真实两帧 MPO 实测：受限打开照样认得 `MPO`，`_FORMAT_ALIASES` 不是死代码，并加用例钉住）、`AvatarWriteConflictError` 映射 409 新错误码（计划 Q22 明定按 500、不新增错误码，改用审计日志补洞）、并发上传响应可能指向已删 key（前端在 PR B 里上传期间禁用按钮并在写入后重读 `/me`）、头像上传限流（跨端点的独立功能，不在本批）、`avatar_url` 改名（字段名由计划 3.1 固定）、日志 f-string 预格式化（OCR 自评「非阻塞」）。
+- **第 3 轮（本修复推送之后）与最终 CI / 合入提交**：合入后在收尾 docs 提交中补记。

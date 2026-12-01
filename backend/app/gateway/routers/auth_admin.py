@@ -56,7 +56,12 @@ def _log_admin_action(*, actor_id: str, target_user_id: str | None, action: str,
 
 
 async def _audited(request: Request, target_user_id: UUID, action: str, operation: Callable[[], Awaitable[Any]]) -> Any:
-    """Run *operation*, logging success, or the contract error code of an ``HTTPException`` it raises."""
+    """Run *operation*, logging success, the contract error code of an ``HTTPException``, or the exception class name.
+
+    An unexpected exception still surfaces as a 500 (e.g. ``AvatarWriteConflictError`` giving up its CAS,
+    plan Q22); the operation log keeps the attempt visible with ``reason=<exception class>`` — never the
+    message, which can carry internals. ``CancelledError`` is a ``BaseException`` and passes through.
+    """
     actor_id = _actor_id(request)
     target = str(target_user_id)
     try:
@@ -65,6 +70,9 @@ async def _audited(request: Request, target_user_id: UUID, action: str, operatio
         detail = exc.detail
         reason = detail.get("code") if isinstance(detail, dict) else None
         _log_admin_action(actor_id=actor_id, target_user_id=target, action=action, reason=str(reason or f"http_{exc.status_code}"))
+        raise
+    except Exception as exc:  # noqa: BLE001 -- audit the attempt, then re-raise unchanged
+        _log_admin_action(actor_id=actor_id, target_user_id=target, action=action, reason=type(exc).__name__)
         raise
     _log_admin_action(actor_id=actor_id, target_user_id=target, action=action)
     return result
@@ -76,7 +84,7 @@ async def _audited(request: Request, target_user_id: UUID, action: str, operatio
 @router.get("", response_model=AdminUserListResponse)
 async def list_users(
     response: Response,
-    q: str = Query("", description="Case-insensitive substring of email or username"),
+    q: str = Query("", max_length=254, description="Case-insensitive substring of email or username (at most one email long)"),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=MAX_LIST_PAGE_SIZE),
 ) -> AdminUserListResponse:
