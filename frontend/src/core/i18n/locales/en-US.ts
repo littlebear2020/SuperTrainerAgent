@@ -928,7 +928,7 @@ export const enUS: Translations = {
       "Please contact your administrator to reset your password.",
     passwordReuse: "The new password must be different from the current one",
     passwordTooCommon:
-      "That password is too common. Please choose a stronger one",
+      "That password is too common. Please choose a stronger one.",
     sessionEndedTitle: "Your session has ended",
     sessionEndedHint:
       "An administrator may have reset your password again, or you signed out somewhere else. Sign in again with your latest password.",
