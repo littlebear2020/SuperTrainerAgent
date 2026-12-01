@@ -55,9 +55,14 @@ ACTION_AVATAR_DELETE = "avatar_delete"
 class AdminUserCreateRequest(BaseModel):
     """Body of ``POST /admin/users``: a plain-user account an admin sets up for someone else.
 
-    ``email`` and ``initial_password`` are declared loosely on purpose (optional / ``Any``): a missing
-    or malformed value must reach the route, which answers with a localizable code
-    (``email_required`` / ``initial_password_invalid``) instead of a Pydantic error list.
+    Both fields are declared loosely on purpose, so that a bad value reaches the route and is answered
+    with a localizable code instead of a Pydantic error list:
+
+    - ``email`` is optional: a *missing* one is ``email_required``. A *malformed* address is still
+      refused by ``EmailStr`` itself, as the (redacted, list-shaped) 422 that the frontend reads as
+      "invalid email" — it never reaches the route.
+    - ``initial_password`` is ``Any``: missing, not a string, empty, too short or too common are all
+      ``initial_password_invalid``, judged by the route (so a bad value can never be echoed back).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -172,12 +177,20 @@ async def create_user(body: AdminUserCreateRequest, request: Request) -> AdminUs
     No session is issued (the admin stays signed in as themselves), no invite code is consumed, and
     the initial password appears in neither the response nor the log. The delivered login email is
     the one in the response — it is normalized (domain lower-cased) and login matches it exactly.
+
+    Every attempt leaves one operation-log line, like the other admin routes (``_audited``): a refusal
+    carries its contract code, an unexpected failure (a database error, say) still answers 500 but is
+    logged with the exception's class name — never its message, which can carry connection strings or
+    bound parameters. ``target_user_id`` is empty on failure: no account was created.
     """
     actor_id = _actor_id(request)
     try:
         user = await _create_plain_user(body)
     except HTTPException as exc:
         _log_admin_action(actor_id=actor_id, target_user_id=None, action=ACTION_USER_CREATE, reason=_failure_reason(exc))
+        raise
+    except Exception as exc:  # noqa: BLE001 -- audit the attempt, then re-raise unchanged
+        _log_admin_action(actor_id=actor_id, target_user_id=None, action=ACTION_USER_CREATE, reason=type(exc).__name__)
         raise
     _log_admin_action(actor_id=actor_id, target_user_id=str(user.id), action=ACTION_USER_CREATE)
     return user_to_admin_response(user)
