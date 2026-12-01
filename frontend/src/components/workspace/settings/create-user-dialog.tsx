@@ -34,7 +34,10 @@ import { useI18n } from "@/core/i18n/hooks";
 import { type Translations } from "@/core/i18n/locales/types";
 import { cn } from "@/lib/utils";
 
-/** Mirrors the gateway's minimum for a password (it also rejects common ones; it is the authority). */
+/**
+ * Mirrors the gateway's minimum for a password (it also rejects common ones; it is the authority).
+ * Keep in step with `MIN_PASSWORD_LENGTH` in `backend/app/gateway/auth/password.py`.
+ */
 const PASSWORD_MIN_LENGTH = 8;
 
 /** Length in code points, the way the gateway counts (an emoji is one character, not two). */
@@ -54,6 +57,13 @@ type FieldErrors = { email?: string; password?: string; username?: string };
  * confirmation shows the email only), never put in a toast or storage, and never passed to the
  * parent: on success `onCreated` receives the account the gateway returned, which has no password.
  * The parent closes the dialog by unmounting it, which drops every input.
+ *
+ * The request is deliberately **not** cancelled when the dialog is closed mid-flight: once it is
+ * sent the account may already exist, and the parent still has to hear about it — it shows the
+ * normalized login email (the only way the admin learns the exact address) and refreshes the list.
+ * A late success after the close therefore still reaches `onCreated`, with the password-free
+ * account only (pinned by the "never re-mounts after it was closed" test). If the parent itself
+ * went away (the signed-in admin changed), that call lands on an unmounted component and is dropped.
  */
 export function CreateUserDialog({
   onClose,
