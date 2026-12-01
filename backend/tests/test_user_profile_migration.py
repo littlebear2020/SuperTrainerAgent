@@ -271,10 +271,38 @@ def test_safe_index_helpers_handle_sqlite_expression_index(tmp_path: Path) -> No
 
 def test_normalize_default_treats_boolean_false_as_equivalent_across_dialects() -> None:
     """SQLite 反射 BOOLEAN DEFAULT 0 得到 ``'0'``，Postgres 得到 ``'false'``；声明侧 ``sa.false()`` 与二者都不能报漂移。"""
-    desired = _normalize_default(sa.schema.DefaultClause(sa.false()))
-    assert desired == _normalize_default("0") == _normalize_default("false") == _normalize_default("(0)")
-    assert _normalize_default(sa.schema.DefaultClause(sa.true())) == _normalize_default("1") == _normalize_default("true")
-    assert desired != _normalize_default(sa.schema.DefaultClause(sa.true()))
+    desired = _normalize_default(sa.schema.DefaultClause(sa.false()), is_bool=True)
+    assert desired == _normalize_default("0", is_bool=True) == _normalize_default("false", is_bool=True) == _normalize_default("(0)", is_bool=True)
+    assert _normalize_default(sa.schema.DefaultClause(sa.true()), is_bool=True) == _normalize_default("1", is_bool=True) == _normalize_default("true", is_bool=True)
+    assert desired != _normalize_default(sa.schema.DefaultClause(sa.true()), is_bool=True)
+
+
+def test_normalize_default_does_not_fold_boolean_spellings_for_non_boolean_columns() -> None:
+    """字符串列的 ``DEFAULT '1'`` 与 ``DEFAULT 'true'`` 是两个不同的默认值——折叠只许发生在 Boolean 列上，否则会掩盖真实漂移。"""
+    assert _normalize_default("'1'") == "1"
+    assert _normalize_default("'true'") == "true"
+    assert _normalize_default("'1'") != _normalize_default("'true'")
+    assert _normalize_default("'0'") != _normalize_default("'false'")
+    assert _normalize_default("TRUE") == "TRUE", "非 Boolean 列保持原样（含大小写），不做布尔归一"
+
+
+def test_drift_check_only_folds_boolean_defaults_on_boolean_columns(caplog: pytest.LogCaptureFixture) -> None:
+    """端到端：同一对默认值，在 Boolean 列上不报漂移，在字符串列上必须报。"""
+    from deerflow.persistence.migrations._helpers import _check_column_drift
+
+    def default_drift_warnings(column_type, desired_default: str, reflected_default: str) -> list[str]:
+        desired = sa.Column("flag", column_type, server_default=sa.text(desired_default), nullable=False)
+        reflected = {"name": "flag", "type": column_type, "nullable": False, "default": reflected_default}
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="deerflow.persistence.migrations._helpers"):
+            _check_column_drift("t", desired, reflected)
+        return [r.getMessage() for r in caplog.records if "server_default" in r.getMessage()]
+
+    assert default_drift_warnings(sa.Boolean(), "0", "false") == [], "Boolean 列：0 与 false 是同一个默认值"
+    assert default_drift_warnings(sa.Boolean(), "false", "0") == []
+    assert default_drift_warnings(sa.String(8), "'1'", "'true'"), "字符串列：'1' 与 'true' 不同，必须报默认值漂移"
+    assert default_drift_warnings(sa.String(8), "'0'", "'false'"), "字符串列：'0' 与 'false' 不同，必须报默认值漂移"
+    assert default_drift_warnings(sa.String(8), "'1'", "'1'") == [], "同一个字符串默认值不报"
 
 
 # ---------------------------------------------------------------------------

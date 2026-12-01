@@ -82,7 +82,7 @@ def _existing_index_names(table: str) -> set[str]:
     return {ix["name"] for ix in _inspector().get_indexes(table)}
 
 
-def _normalize_default(value: object) -> str | None:
+def _normalize_default(value: object, *, is_bool: bool = False) -> str | None:
     """Normalize a server-default value for cross-source comparison.
 
     The desired value comes from ``sa.Column.server_default`` (a
@@ -90,6 +90,10 @@ def _normalize_default(value: object) -> str | None:
     the reflected value comes from ``Inspector.get_columns()['default']`` as a
     dialect-rendered string. Strip outer parens / whitespace / Postgres-style
     type casts so textually-equivalent forms compare equal across dialects.
+
+    ``is_bool`` marks a Boolean column: only there are ``0``/``1`` and
+    ``false``/``true`` the same default. On a string column ``DEFAULT '1'`` and
+    ``DEFAULT 'true'`` are different values, and folding them would hide real drift.
     """
     if value is None:
         return None
@@ -116,8 +120,9 @@ def _normalize_default(value: object) -> str | None:
     # ``false/true`` and the model side says ``sa.false()``/``sa.true()``. Fold
     # the pairs together so a Boolean ``server_default`` never drift-warns on a
     # DB the revision (or ``create_all``) created itself.
-    lowered = text.lower()
-    text = _BOOLEAN_DEFAULT_ALIASES.get(lowered, lowered if lowered in ("true", "false") else text)
+    if is_bool:
+        lowered = text.lower()
+        text = _BOOLEAN_DEFAULT_ALIASES.get(lowered, lowered if lowered in ("true", "false") else text)
     return text or None
 
 
@@ -186,8 +191,9 @@ def _check_column_drift(table: str, desired: sa.Column, actual: dict) -> None:
     if desired_nullable != actual_nullable:
         diffs.append(f"nullable actual={actual_nullable} desired={desired_nullable}")
 
-    desired_default = _normalize_default(desired.server_default)
-    actual_default = _normalize_default(actual.get("default"))
+    is_bool = isinstance(desired.type, sa.Boolean)
+    desired_default = _normalize_default(desired.server_default, is_bool=is_bool)
+    actual_default = _normalize_default(actual.get("default"), is_bool=is_bool)
     if desired_default != actual_default:
         diffs.append(f"server_default actual={actual_default!r} desired={desired_default!r}")
 

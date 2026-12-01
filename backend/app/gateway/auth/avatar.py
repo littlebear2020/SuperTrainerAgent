@@ -90,6 +90,11 @@ def _reencode_to_png(src: Path, dest: Path) -> str:
 
     Runs in a worker thread (decode/resize are CPU-bound). Header checks come first so an oversized
     image is rejected before any pixel is decoded.
+
+    Only *reading* the upload can say "this image is bad". Writing the result is a separate step on
+    purpose: a full disk or a read-only directory is the server's problem, so it surfaces as the
+    ``OSError`` it is (a 500) instead of being reported as a corrupt upload (a 422) that would make the
+    user retry the same perfectly good picture.
     """
     try:
         with Image.open(src, formats=list(_OPEN_FORMATS)) as opened:
@@ -105,14 +110,14 @@ def _reencode_to_png(src: Path, dest: Path) -> str:
             image = image.convert("RGBA" if has_alpha else "RGB")
             image.thumbnail((AVATAR_MAX_EDGE, AVATAR_MAX_EDGE), Image.Resampling.LANCZOS)  # shrinks only
             image.info = {}  # drop EXIF / ICC / dpi etc. — nothing from the original survives
-            image.save(dest, format="PNG", optimize=True)
-            return detected
     except AvatarError:
         raise
     except UnidentifiedImageError as exc:  # before OSError: it is a subclass
         raise AvatarUnsupportedTypeError("not a JPEG, PNG or WEBP image") from exc
     except (OSError, SyntaxError, ValueError, EOFError, Image.DecompressionBombError) as exc:
         raise AvatarInvalidError("image is corrupt or cannot be decoded") from exc
+    image.save(dest, format="PNG", optimize=True)
+    return detected
 
 
 class AvatarStore:

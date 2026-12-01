@@ -204,6 +204,71 @@ def test_list_search_matches_email_and_username_case_insensitively(app) -> None:
     assert client.get(LIST, params={"q": "%"}).json()["total"] == 0, "% 按字面搜索，不是通配"
 
 
+def test_list_search_term_is_bounded_by_the_longest_possible_email(app) -> None:
+    """邮箱最长 254 个字符：刚好这么长的搜索词可用，再长一个字符就是 422（不让超长子串原样进 LIKE）。"""
+    admin = _make_user("admin@example.com", role="admin")
+    client = _client(app, admin)
+    assert client.get(LIST, params={"q": "a" * 254}).status_code == 200
+    assert client.get(LIST, params={"q": "a" * 255}).status_code == 422
+
+
+# ── 非 HTTP 异常：仍是 500，但管理操作日志必须留一行失败记录 ──────────────
+
+
+def _quiet_client(app, user) -> TestClient:
+    """Like ``_client`` but answers a server error with its 500 response instead of re-raising it into the test."""
+    client = TestClient(app, raise_server_exceptions=False)
+    client.cookies.set("access_token", create_access_token(str(user.id), token_version=user.token_version))
+    client.cookies.set("csrf_token", CSRF)
+    client.headers["X-CSRF-Token"] = CSRF
+    return client
+
+
+def test_an_unexpected_failure_is_a_500_that_still_leaves_a_failed_admin_action_line(app, caplog, monkeypatch) -> None:
+    """头像 CAS 连续三次落空（``AvatarWriteConflictError``，计划 Q22 定为 500、不新增错误码）不是 HTTPException：
+    响应保持 500，但此前它会绕过 ``_audited``、管理操作日志里没有这次尝试。现在必须记一条 warning（带 ``reason`` = 异常类名）。"""
+    from app.gateway.auth.avatar import AvatarService
+    from app.gateway.auth.repositories.base import AvatarWriteConflictError
+
+    admin = _make_user("admin@example.com", role="admin")
+    target = _make_user("target@example.com")
+
+    async def lost_every_race(self, user_id, file):
+        raise AvatarWriteConflictError(f"avatar of user {user_id} kept changing; gave up after 3 attempts")
+
+    monkeypatch.setattr(AvatarService, "upload", lost_every_race)
+    with caplog.at_level(logging.INFO, logger=ADMIN_LOGGER):
+        response = _quiet_client(app, admin).post(_user_url(target, "/avatar"), files={"file": ("a.png", _png(), "image/png")})
+
+    assert response.status_code == 500
+    (record,) = _admin_records(caplog)
+    assert record.levelno == logging.WARNING
+    line = record.getMessage()
+    assert f"actor_id={admin.id}" in line and f"target_user_id={target.id}" in line and "action=avatar_update" in line
+    assert line.endswith("reason=AvatarWriteConflictError")
+    assert "kept changing" not in line, "只记异常类名，不记异常消息（消息里可能带任意内部细节）"
+
+
+def test_an_unexpected_failure_log_never_echoes_the_exception_message(app, caplog, monkeypatch) -> None:
+    from app.gateway.auth.local_provider import LocalAuthProvider
+
+    admin = _make_user("admin@example.com", role="admin")
+    target = _make_user("target@example.com")
+
+    async def database_down(self, user_id, username):
+        raise RuntimeError("connection refused: postgresql://svc:hunter2@db/prod")
+
+    monkeypatch.setattr(LocalAuthProvider, "set_username", database_down)
+    with caplog.at_level(logging.INFO, logger=ADMIN_LOGGER):
+        response = _quiet_client(app, admin).patch(_user_url(target), json={"username": "Fresh_Name"})
+
+    assert response.status_code == 500
+    (record,) = _admin_records(caplog)
+    assert record.levelno == logging.WARNING
+    assert re.fullmatch(r"admin_user_action actor_id=\S+ target_user_id=\S+ action=username_update occurred_at=\S+ reason=RuntimeError", record.getMessage())
+    assert "hunter2" not in record.getMessage() and "connection refused" not in record.getMessage(), "管理操作日志不含异常消息里的内容"
+
+
 def test_list_items_shape_and_secrets(app) -> None:
     admin = _make_user("admin@example.com", role="admin")
     named = _make_user("named@example.com", username="Named")
