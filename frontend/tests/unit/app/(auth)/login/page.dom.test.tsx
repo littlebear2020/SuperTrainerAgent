@@ -16,6 +16,8 @@ const h = vi.hoisted(() => {
     push,
     router: { push, back: vi.fn(), refresh: vi.fn() },
     search: new URLSearchParams(),
+    // `window.location.assign` behind a seam: jsdom-family DOMs cannot really navigate.
+    fullLoad: vi.fn<(path: string) => void>(),
   };
 });
 
@@ -23,6 +25,9 @@ vi.mock("next/navigation", () => ({
   useRouter: () => h.router,
   useSearchParams: () => h.search,
   usePathname: () => "/login",
+}));
+vi.mock("@/core/auth/navigation", () => ({
+  navigateToFreshPage: h.fullLoad,
 }));
 vi.mock("next-themes", () => ({
   useTheme: () => ({ theme: "light", resolvedTheme: "light" }),
@@ -193,6 +198,7 @@ describe("LoginPage destination", () => {
     router = createFetchRouter();
     router.install();
     h.push.mockClear();
+    h.fullLoad.mockClear();
     h.search = new URLSearchParams();
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -257,8 +263,12 @@ describe("LoginPage destination", () => {
 
     await signIn();
 
-    expect(h.push).toHaveBeenCalledTimes(1);
-    expect(h.push).toHaveBeenCalledWith("/setup");
+    // A full page load, never the client router: this layout's AuthProvider still holds the anonymous
+    // user it was rendered with, so a soft navigation lands on /setup "signed out" and bounces back to
+    // /login (seen on the real stack, invisible to a test that mocks the router).
+    expect(h.fullLoad).toHaveBeenCalledTimes(1);
+    expect(h.fullLoad).toHaveBeenCalledWith("/setup");
+    expect(h.push).not.toHaveBeenCalled();
   });
 
   it("does not let a ?next= target carry a forced user past /setup", async () => {
@@ -270,7 +280,8 @@ describe("LoginPage destination", () => {
 
     await signIn();
 
-    expect(h.push).toHaveBeenCalledWith("/setup");
+    expect(h.fullLoad).toHaveBeenCalledWith("/setup");
+    expect(h.push).not.toHaveBeenCalled();
   });
 
   it("goes to the workspace after an ordinary login", async () => {
@@ -287,6 +298,7 @@ describe("LoginPage destination", () => {
 
     expect(h.push).toHaveBeenCalledTimes(1);
     expect(h.push).toHaveBeenCalledWith("/workspace");
+    expect(h.fullLoad).not.toHaveBeenCalled(); // the ordinary path keeps its soft navigation
   });
 
   it("honours a validated ?next= target after an ordinary login", async () => {

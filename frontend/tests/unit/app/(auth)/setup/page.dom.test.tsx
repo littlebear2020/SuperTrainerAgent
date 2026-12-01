@@ -14,6 +14,8 @@ const h = vi.hoisted(() => {
   const push = vi.fn();
   return {
     push,
+    // `window.location.assign` behind a seam: jsdom-family DOMs cannot really navigate.
+    fullLoad: vi.fn<(path: string) => void>(),
     // A stable object, like the real router: a new one per render would re-run every `[router]` effect.
     router: { push, back: vi.fn(), refresh: vi.fn() },
     auth: {
@@ -31,6 +33,9 @@ vi.mock("next/navigation", () => ({
   useRouter: () => h.router,
   usePathname: () => "/setup",
   useSearchParams: () => new URLSearchParams(),
+}));
+vi.mock("@/core/auth/navigation", () => ({
+  navigateToFreshPage: h.fullLoad,
 }));
 vi.mock("next-themes", () => ({
   useTheme: () => ({ theme: "light", resolvedTheme: "light" }),
@@ -86,6 +91,7 @@ describe("SetupPage", () => {
     router = createFetchRouter();
     router.install();
     h.push.mockClear();
+    h.fullLoad.mockClear();
     h.auth.refreshUser.mockClear();
     h.auth.user = null;
     h.auth.isAuthenticated = false;
@@ -269,10 +275,14 @@ describe("SetupPage", () => {
       );
       expect(text("setup-session-ended")).toContain(enUS.auth.sessionEndedHint);
       expect(h.push).not.toHaveBeenCalled(); // the notice has to be readable first
+      expect(h.fullLoad).not.toHaveBeenCalled();
       expect(h.auth.refreshUser).not.toHaveBeenCalled();
 
       await click(q("setup-sign-in-again")!);
-      expect(h.push).toHaveBeenCalledWith("/login");
+      // A full page load: the (auth) layout's AuthProvider still holds the forced user whose session
+      // just died, and a soft push to /login would send that "signed-in" user straight back to /setup.
+      expect(h.fullLoad).toHaveBeenCalledWith("/login");
+      expect(h.push).not.toHaveBeenCalled();
     },
   );
 

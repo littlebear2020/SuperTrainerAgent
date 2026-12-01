@@ -11,6 +11,7 @@ import { FloatingBlobsBackground } from "@/components/workspace/floating-blobs-b
 import { requiresPasswordSetup } from "@/core/account/profile";
 import { useAuth } from "@/core/auth/AuthProvider";
 import { looksLikeEmail } from "@/core/auth/email";
+import { navigateToFreshPage } from "@/core/auth/navigation";
 import { resolveNextPath } from "@/core/auth/next-path";
 import { loginResponseSchema, parseAuthError } from "@/core/auth/types";
 import { useI18n } from "@/core/i18n/hooks";
@@ -126,11 +127,13 @@ export default function LoginPage() {
       const answer = loginResponseSchema.safeParse(
         await res.json().catch(() => null),
       );
-      router.push(
-        answer.success && requiresPasswordSetup(answer.data)
-          ? "/setup"
-          : redirectPath,
-      );
+      if (answer.success && requiresPasswordSetup(answer.data)) {
+        // A full load, not router.push: this layout's AuthProvider still holds the anonymous user it
+        // was rendered with, and /setup would take that for "nobody is signed in" and bounce back here.
+        navigateToFreshPage("/setup");
+        return;
+      }
+      router.push(redirectPath);
     } catch {
       setError(t.auth.networkError);
     } finally {

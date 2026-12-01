@@ -12,6 +12,7 @@ import { describeAccountError } from "@/core/account/messages";
 import { requiresPasswordSetup } from "@/core/account/profile";
 import { useAuth } from "@/core/auth/AuthProvider";
 import { looksLikeEmail } from "@/core/auth/email";
+import { navigateToFreshPage } from "@/core/auth/navigation";
 import { parseAuthError } from "@/core/auth/types";
 import { useI18n } from "@/core/i18n/hooks";
 import { cn } from "@/lib/utils";
@@ -365,7 +366,7 @@ export default function SetupPage() {
               type="button"
               className="w-full"
               data-testid="setup-sign-in-again"
-              onClick={() => router.push("/login")}
+              onClick={() => navigateToFreshPage("/login")}
             >
               {t.auth.signInAgain}
             </Button>
