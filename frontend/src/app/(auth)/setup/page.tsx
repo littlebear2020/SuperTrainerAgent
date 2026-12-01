@@ -9,7 +9,10 @@ import { FlickeringGrid } from "@/components/ui/flickering-grid";
 import { Input } from "@/components/ui/input";
 import { AccountApiError, completePasswordSetup } from "@/core/account/api";
 import { describeAccountError } from "@/core/account/messages";
-import { requiresPasswordSetup } from "@/core/account/profile";
+import {
+  requiresPasswordSetup,
+  usernameLength as codePointLength,
+} from "@/core/account/profile";
 import { useAuth } from "@/core/auth/AuthProvider";
 import { looksLikeEmail } from "@/core/auth/email";
 import { navigateToFreshPage } from "@/core/auth/navigation";
@@ -27,7 +30,7 @@ type SetupMode = "loading" | "init_admin" | "forced_password";
 export default function SetupPage() {
   const { t } = useI18n();
   const router = useRouter();
-  const { user, isAuthenticated, refreshUser } = useAuth();
+  const { user, isAuthenticated } = useAuth();
   const { theme, resolvedTheme } = useTheme();
   const [mode, setMode] = useState<SetupMode>("loading");
 
@@ -138,18 +141,18 @@ export default function SetupPage() {
 
   // ── Forced password change handler ─────────────────────────────────
   // The session is the proof of identity, so only the new password is asked for and sent.
-  const finishSetup = async () => {
-    await refreshUser();
-    router.push("/workspace");
-  };
-
+  // Going on to the workspace does not refresh the user held by this layout's AuthProvider: the
+  // workspace renders its own provider from the server's view of the new session, so there is nothing
+  // to gain — and a refresh that failed would clear the user here and send an account whose password
+  // was just changed back to /login (the effect above reads "no user" as "nobody is signed in").
   const handleCompleteSetup = async (e: React.SubmitEvent) => {
     e.preventDefault();
     if (loading) return;
     setError("");
 
     const errs: typeof fieldErrors = {};
-    if (newPassword.length < 8) {
+    // The gateway counts characters (code points), not UTF-16 units: 4 emoji are 4 long, not 8.
+    if (codePointLength(newPassword) < 8) {
       errs.password = t.auth.passwordMin(8);
     }
     if (confirmPassword !== newPassword) {
@@ -173,18 +176,20 @@ export default function SetupPage() {
           return;
         }
         if (failure.code === "password_setup_not_required") {
-          await finishSetup(); // already done (another tab): nothing left to ask
+          router.push("/workspace"); // already done (another tab): nothing left to ask
           return;
         }
         if (failure.status === 422 && failure.code === "request_failed") {
-          setError(t.auth.passwordTooCommon); // the gateway's own list-shaped 422
+          // The list-shaped 422 of the gateway's password validator. The length is checked above in
+          // the gateway's own unit, so what is left to refuse here is the blocklist of common passwords.
+          setError(t.auth.passwordTooCommon);
           return;
         }
       }
       setError(describeAccountError(failure, t));
       return;
     }
-    await finishSetup();
+    router.push("/workspace");
     setLoading(false);
   };
 

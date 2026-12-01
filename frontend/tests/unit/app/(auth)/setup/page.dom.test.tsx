@@ -170,7 +170,7 @@ describe("SetupPage", () => {
       );
     });
 
-    it("calls only complete-password-setup with just the new password, then refreshes the user and enters the workspace", async () => {
+    it("calls only complete-password-setup with just the new password, then enters the workspace without refreshing the user", async () => {
       router.on("POST", COMPLETE, () =>
         jsonResponse(200, {
           ...user,
@@ -193,11 +193,10 @@ describe("SetupPage", () => {
         router.callsTo("POST", "/api/v1/auth/change-password"),
       ).toHaveLength(0);
       expect(router.callsTo("POST", "/api/v1/auth/initialize")).toHaveLength(0);
-      expect(h.auth.refreshUser).toHaveBeenCalledTimes(1);
+      // The workspace renders its own AuthProvider from the server's view of the new session; a
+      // refresh of this layout's provider would only add a request that can fail (see forced-handoff).
+      expect(h.auth.refreshUser).not.toHaveBeenCalled();
       expect(h.push).toHaveBeenCalledWith("/workspace");
-      expect(h.auth.refreshUser.mock.invocationCallOrder[0]).toBeLessThan(
-        h.push.mock.invocationCallOrder[0]!,
-      );
     });
   });
 
@@ -219,6 +218,27 @@ describe("SetupPage", () => {
 
     expect(completions()).toHaveLength(0);
     expect(h.push).not.toHaveBeenCalled();
+  });
+
+  it("counts the minimum length in characters like the gateway does — 4 emoji are 4 long, not 8", async () => {
+    router.on("POST", COMPLETE, () =>
+      jsonResponse(200, {
+        ...FORCED_USER,
+        needs_setup: false,
+        must_change_password: false,
+      }),
+    );
+    await renderSetup(FORCED_USER);
+
+    // 8 UTF-16 units but 4 characters: the gateway refuses it (`string_too_short`), so it must not even be sent.
+    await submitNewPassword("😀😀😀😀");
+    expect(text("setup-password-error")).toBe(enUS.auth.passwordMin(8));
+    expect(completions()).toHaveLength(0);
+
+    // 8 characters are enough even though they take 16 UTF-16 units.
+    await submitNewPassword("😀".repeat(8));
+    expect(q("setup-password-error")).toBeNull();
+    expect(completions()).toHaveLength(1);
   });
 
   it("explains reusing the current password and keeps the form for another try", async () => {
@@ -294,7 +314,7 @@ describe("SetupPage", () => {
 
     await submitNewPassword();
 
-    expect(h.auth.refreshUser).toHaveBeenCalledTimes(1);
+    expect(h.auth.refreshUser).not.toHaveBeenCalled();
     expect(h.push).toHaveBeenCalledWith("/workspace");
   });
 
