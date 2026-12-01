@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -47,6 +47,8 @@ export function ProfileEditor({
   onRemoveAvatar,
 }: ProfileEditorProps) {
   const { t } = useI18n();
+  // Per-instance: the profile page and the admin's edit dialog can be mounted at the same time.
+  const usernameId = useId();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -166,12 +168,12 @@ export function ProfileEditor({
         onSubmit={(event) => void handleSaveUsername(event)}
         className="max-w-sm space-y-2"
       >
-        <label htmlFor="profile-username" className="text-sm font-medium">
+        <label htmlFor={usernameId} className="text-sm font-medium">
           {t.account.profile.username}
         </label>
         <div className="flex gap-2">
           <Input
-            id="profile-username"
+            id={usernameId}
             data-testid="profile-username-input"
             value={value}
             onChange={(event) => setDraft(event.target.value)}
