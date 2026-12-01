@@ -47,8 +47,9 @@ function formatCreatedAt(iso: string, locale: string): string {
  * none of it may outlive the admin who loaded it. It all lives in plain component state (no query
  * cache, no storage) inside `UserList`, which is keyed by the signed-in user's id: when the acting
  * account changes — even while this page stays mounted — React unmounts the old list *and every
- * dialog open on it* in the same commit (dropping their data and passwords, aborting requests and
- * making late responses no-ops) and mounts a fresh list for the new admin.
+ * dialog open on it* in the same commit (dropping their data and passwords, aborting the list and
+ * reset requests — the create request is not cancellable, but its late answer only reaches the
+ * unmounted list) and mounts a fresh list for the new admin.
  */
 export function UserManagementPage() {
   const { user } = useAuth();

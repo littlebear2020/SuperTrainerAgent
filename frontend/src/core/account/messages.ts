@@ -6,6 +6,13 @@ import { AccountApiError } from "./api";
  * The localized message for a failed account request — the one mapping from the gateway's
  * structured codes (and plain HTTP statuses) to text, shared by the profile page and the
  * admin pages so they can never word the same failure differently.
+ *
+ * `password_state_conflict`, `password_setup_not_required` and `password_change_required` are
+ * deliberately not mapped (they fall through to `generic`): the two 409s are consumed by the
+ * forced-change page itself before it asks for text, and `password_change_required` — the
+ * middleware's 403 for a forced session — cannot normally reach a page this serves: the server-side
+ * gate sends a forced account to /setup, and every way an account becomes forced also revokes its
+ * existing sessions (a 401, not a 403).
  */
 export function describeAccountError(error: unknown, t: Translations): string {
   if (error instanceof AccountApiError) {
