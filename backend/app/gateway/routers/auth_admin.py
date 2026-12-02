@@ -34,7 +34,7 @@ from app.gateway.admin_auth import require_admin
 from app.gateway.auth.avatar import AvatarService, get_avatar_service
 from app.gateway.auth.errors import AuthErrorCode, AuthErrorResponse
 from app.gateway.auth.models import AdminUserListResponse, AdminUserResponse, User, UsernameUpdateRequest
-from app.gateway.auth.password import generate_temporary_password, hash_password_async, password_meets_policy
+from app.gateway.auth.password import MIN_PASSWORD_LENGTH, generate_temporary_password, hash_password_async, password_meets_policy
 from app.gateway.auth.repositories.base import MAX_LIST_PAGE_SIZE, EmailAlreadyExistsError, UsernameAlreadyExistsError, UserNotFoundError
 from app.gateway.auth.serializers import user_to_admin_response
 from app.gateway.deps import get_local_provider
@@ -153,7 +153,7 @@ async def _create_plain_user(body: AdminUserCreateRequest) -> User:
     if body.email is None:
         raise _error(422, AuthErrorCode.EMAIL_REQUIRED, "Email is required")
     if not password_meets_policy(body.initial_password):
-        raise _error(422, AuthErrorCode.INITIAL_PASSWORD_INVALID, "Initial password must be at least 8 characters and not a commonly used password")
+        raise _error(422, AuthErrorCode.INITIAL_PASSWORD_INVALID, f"Initial password must be at least {MIN_PASSWORD_LENGTH} characters and not a commonly used password")
     username = None if body.username is None else validated_username(body.username)
     try:
         return await get_local_provider().create_user(
