@@ -1,6 +1,6 @@
 # 用户账号系统 Batch A：身份数据与管理接口后端（2026-11-30）
 
-> **状态**：未执行（执行中：PR A `user-account-identity-backend`，Task 0–5）。对应计划 `docs/plans/2026-11-28-user-account-system-plan.md`；Batch B（前端身份与管理）、Batch C（预建/重置与强制改密）各有独立 changelog。未部署，未调用付费 API。
+> **状态**：已执行（PR A #76 于 2026-12-01 rebase 合入 main，合入提交 `e393115b`；Task 0–5 全部完成）。对应计划 `docs/plans/2026-11-28-user-account-system-plan.md`；Batch B（前端身份与管理，PR B #77，`2c50eacd`）、Batch C（预建/重置与强制改密，PR C #78，`6aff117a`）各有独立 changelog。未部署，未调用付费 API。
 > **TL;DR**：本批落地账号身份的后端地基——`users` 增加 `username` / `avatar_url` / `must_change_password` 三列与 `lower(username)` 大小写不敏感唯一索引（同一 revision `r1a2b3c4d5e6`，SQLite/Postgres 通用）、用户名校验、私有头像存储与读取接口、当前用户资料/头像接口、管理端用户列表与资料纠错接口；关键决策 = 头像以真实格式为准、Pillow 重编码为 PNG、随机版本 key 且读取必须登录，`set_avatar` 用 CAS 确认被替换的旧文件，已认证写接口全部收紧 CSRF（删除 `/me` 全方法豁免）；影响面 = `backend/app/gateway/{auth,routers}`、`csrf_middleware.py`、`persistence` 迁移与 `_helpers.py`，不动前端、不改配置 schema、不部署。
 
 ## 本批范围

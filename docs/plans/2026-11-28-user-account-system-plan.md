@@ -1,6 +1,6 @@
 # 用户账号系统（用户名 / 头像 / 预建账号 / 密码重置）实施计划
 
-> **状态**：未执行（执行中：PR C 收尾，2026-12-01：PR A #76（`e393115b`）、PR B #77（`2c50eacd`）已合入 main，PR C 分支已改基到该 main；Task 12 Step 1–4（真实 Postgres、后端/前端全量与目标 E2E、真实隔离栈行为验收 #1–#12）已在最终构建上完成并记入 Batch C changelog；Step 5 的回滚演练已完成、其「最终状态行」与 Step 6 以及 A / B 的「走 PR / 合入」框要等 PR C 合入后用一笔纯 docs 提交补勾并改成“已执行（…）”；用户以 /goal 确认计划；定稿 2026-11-28，2026-11-29 按五轮评审修订并增补管理员预建账号，2026-11-30 第六轮代码与运行时实测核对修订——终版，修订点见「评审决策记录」Q1、Q15–Q25 与「六、风险与回滚方案」；调研基准 commit `5b8fd0fb`；开工漂移检查：仅 video_gen 文件有变化，Alembic 链头仍为 `q0d1e2f3a4b5`；三个串行 PR）。
+> **状态**：已执行（2026-12-02：三个串行 PR 全部合入 main——PR A #76 `e393115b`（2026-12-01，Task 0–5）、PR B #77 `2c50eacd`（2026-12-01，Task 6–8）、PR C #78 `6aff117a`（2026-12-02，Task 9–12；PR C 的 OCR 四轮：前三轮已处置，第 4 轮 9 条 low 按用户决定不处理）；changelog：`docs/changelog/changelog-2026-11-30-user-account-system-batch-{a,b,c}.md`；Task 12 Step 1–5 全部完成——SQLite 整栈行为验收 #1–#12 与回滚演练通过，真实 Postgres 只验证了迁移往返与仓储 SQL、未做整栈（部署到 Postgres 前以 Batch C changelog「未验证项」为准）；未部署、未调用付费 API；用户以 /goal 确认计划；定稿 2026-11-28，2026-11-29 按五轮评审修订并增补管理员预建账号，2026-11-30 第六轮代码与运行时实测核对修订——终版，修订点见「评审决策记录」Q1、Q15–Q25 与「六、风险与回滚方案」；调研基准 commit `5b8fd0fb`；开工漂移检查：仅 video_gen 文件有变化，Alembic 链头仍为 `q0d1e2f3a4b5`；三个串行 PR）。
 > **TL;DR**：新增用户名、受登录保护的头像、管理端用户列表/资料纠错、普通用户预建与密码重置；强制改密使用独立 `must_change_password` 和独立提交接口，并在后端限制强制改密会话访问业务 API。三个串行 PR = 身份数据与管理接口 → 用户/管理界面 → 预建/重置与强制改密闭环；不改配置 schema、不引入邮件/对象存储、不部署。
 > 2026-11-29 评审修订：强制改密拒绝复用初始/临时密码（Q15）、“旧会话失效”如实限定为新请求（Q16）、不改邮箱显式声明（Q17）、认证列写回全部改为聚焦条件更新（Q18）、头像用 `<img>`（Q19）；回滚默认只回应用代码、不 downgrade schema；预建账号由管理员设置初始密码、可选预填用户名且首登强制改密（Q20）。三轮补订：预建错邮箱的不可纠正后果显式化、create 冲突映射按实测形态写死；四轮补订：关闭缺 email 时 422 回显初始密码（`email_required`）、登录邮箱以归一化后的响应为准、创建/重置弹窗纳入 actor 隔离、预建失败日志 `target_user_id=null`、错邮箱处置 Q21 用户拍板；五轮补订：`initial_password` 改 `Any` 并由路由做类型/强度校验，关闭字段级 422 回显路径。
 > 2026-11-30 六轮修订（逐条以代码/运行时实测核对）：非对象请求体（数组/字符串/表单编码）的 422 仍整体回显初始密码 → 管理端 router 统一去掉 `input`/`ctx`（Q23）；`UPDATE … RETURNING` 拿不到旧 key → `set_avatar` 改 CAS（Q22）；用户名先 NFC 再校验，杜绝兼容区同形重名（Q24）；应用回滚须先把 `alembic_version` 改回旧 head，否则旧代码启动即失败（Q25）；另订正前端 `User` 新字段类型（不加 zod `.default()`）、CLI 回归测试指错、PR B 状态更新时机与 OCR 合入判据。
@@ -316,7 +316,7 @@
 - [x] **Step 2：写纠错与日志失败测试。** admin 可改普通/管理员 username，可代传/代删头像；非法用户名/重名/目标不存在按契约；caplog 含 actor/target/action/occurred_at，且不含 password_hash、临时秘密或原始 filename；失败路径（目标不存在、重名）记 warning 且含 reason。
 - [x] **Step 3：确认 RED 后实现。** 新 router 以 `/api/v1/auth/admin/users` 为 prefix 并 router 级 Depends(require_admin)；共享用户端校验和存储，不写第二套规则。
 - [x] **Step 4：确认 GREEN 并跑 PR A 全量门禁。** 定向测试 + `test_admin_dependency.py test_auth_profile_routes.py test_auth_middleware.py`；**先**跑 `pre-commit run --files <本 PR 改动文件>`（ruff format / eslint --fix / prettier --write 会改写文件，必须在全量测试之前，保证被测树 = 提交树），若有文件被改写则重跑定向测试；再后台运行 `cd backend && uv run pytest tests/ -q` 等完成；最后 `uv run ruff check app tests packages/harness/deerflow/persistence` 与根 `make check`。
-- [ ] **Step 5：补 changelog、提交并走 PR。** 提交 `feat(auth-admin): 增加用户列表与资料纠错接口`；changelog 验收记录逐条填实际输出；推送后按「五」的合入判据处理 OCR，CI 全绿后 rebase 合入，再开 PR B。
+- [x] **Step 5：补 changelog、提交并走 PR。** 提交 `feat(auth-admin): 增加用户列表与资料纠错接口`；changelog 验收记录逐条填实际输出；推送后按「五」的合入判据处理 OCR，CI 全绿后 rebase 合入，再开 PR B。（PR A #76 于 2026-12-01 合入 main，`e393115b`。）
 
 ## Task 6：前端用户类型、账户 API、共享身份与头像组件
 
@@ -391,7 +391,7 @@
 - [x] **Step 2：写编辑行为失败测试。** 管理员可修改 username、上传和删除头像；成功后更新当前行；若目标是当前登录 admin，同时 refreshUser 更新侧边栏；失败保留弹窗和原行数据。
 - [x] **Step 3：确认 RED 后实现。** 设置新增 `users` section（UsersIcon），不放 console；搜索时 page 重置 1，page_size 固定 20；列表数据用组件局部状态，以当前 `user.id` 作为列表组件 key/隔离键，请求携带发起时的 actor id、响应到达时 actor 已变则丢弃——**不跨账号留缓存**（登出不清 react-query 缓存是既有 backlog，列表含全员邮箱）；编辑 dialog 使用受控状态，关闭清理文件选择和错误，不写 localStorage。
 - [x] **Step 4：写并运行管理端 Playwright。** 覆盖按邮箱/用户名搜索、分页、未设置显示、用户名纠错、代传/代删头像、普通用户入口隐藏（角色门控由 Vitest 补齐）。
-- [ ] **Step 5：运行 PR B 门禁并走 PR。** **先** `pre-commit run --files <本 PR 改动文件>`（格式化在前，理由见 Task 5 Step 4），再 `pnpm check && pnpm test`，目标 Playwright；后台跑 backend 全量确认前端阶段无回归；根 `make check` 全过。提交 `feat(account-admin): 增加设置内用户管理与资料纠错`；Batch B changelog 记录实际输出，按「五」的合入判据处理 OCR、CI 全绿后合入。
+- [x] **Step 5：运行 PR B 门禁并走 PR。** **先** `pre-commit run --files <本 PR 改动文件>`（格式化在前，理由见 Task 5 Step 4），再 `pnpm check && pnpm test`，目标 Playwright；后台跑 backend 全量确认前端阶段无回归；根 `make check` 全过。提交 `feat(account-admin): 增加设置内用户管理与资料纠错`；Batch B changelog 记录实际输出，按「五」的合入判据处理 OCR、CI 全绿后合入。（PR B #77 于 2026-12-01 合入 main，`2c50eacd`。）
 
 ## Task 9：管理员预建普通账号、密码重置与一次性临时密码 API
 
@@ -503,8 +503,8 @@
 | 11 | 管理员修改普通用户用户名并代传/代删头像后，目标行与该用户重新登录后的资料一致；管理员编辑自己时侧边栏立即更新；普通用户及匿名调用按契约被拒 | Task 5/8、E2E user-management |
 | 12 | 管理员以自设初始密码预建普通用户并预填用户名，提交前邮箱确认框回显完整地址、取消不发请求；创建响应/列表/日志均无密码且管理员会话不变；以大写域名邮箱预建时成功提示显示归一化地址并能用它登录；预填用户名在管理列表及改密后侧边栏可见；新用户首登只能强制改密且业务 API 403，复用初始密码 422，设置不同新密码后进入工作区且初始密码失效；邀请码开启时预建仍不消耗邀请码 | Task 9/10/11 + 双浏览器上下文实测 |
 
-- [ ] **Step 5：回滚演练与最终文档。** 按「六、回滚顺序」演练：① 构造一个 `must_change_password=true` 的用户，执行门禁查询 `SELECT id, email FROM users WHERE must_change_password`，确认清单非空时阻止直接恢复流量；② 该用户完成改密后，演练**应用回滚**（先把 `alembic_version` 改回本 revision 的 `down_revision`，再三 PR 整体回到 Task 0 基线、保留新列，Q25）——旧 gateway 启动成功，登录/改密冒烟通过，username/avatar_url 仍在库中；③ 在临时 SQLite 副本上额外演练 **schema downgrade → upgrade**，确认头像文件仍在磁盘但 username、avatar_url 及其关联丢失且重新 upgrade 不恢复；④ 回到新代码对②的库再次启动（前滚），revision 重跑且幂等跳过已存在的三列与索引；确认头像目录仍位于持久卷。在 changelog 写实际回滚结果、Postgres 是否实测、未验证项。核对 `docs/findings-backlog.md`：管理端列表跨账号缓存已有 2026-11-24 条目，缺失才追加，不重复登记。计划状态原行改为“已执行（跨库验收完成）”或“已执行（SQLite 完成；真实 Postgres 未验证，部署前阻断）”，并链接三份 changelog/PR。
-- [ ] **Step 6：PR C 收尾。** 提交 `feat(account): 完成账号系统行为验收与交付记录`（若代码均在前序提交，可只提交文档）；按「五」的合入判据处理 OCR，CI 全绿后 rebase 合入。确认无在途后台任务，`git status` 无本批测试垃圾，不删除用户原有文件。
+- [x] **Step 5：回滚演练与最终文档。** 按「六、回滚顺序」演练：① 构造一个 `must_change_password=true` 的用户，执行门禁查询 `SELECT id, email FROM users WHERE must_change_password`，确认清单非空时阻止直接恢复流量；② 该用户完成改密后，演练**应用回滚**（先把 `alembic_version` 改回本 revision 的 `down_revision`，再三 PR 整体回到 Task 0 基线、保留新列，Q25）——旧 gateway 启动成功，登录/改密冒烟通过，username/avatar_url 仍在库中；③ 在临时 SQLite 副本上额外演练 **schema downgrade → upgrade**，确认头像文件仍在磁盘但 username、avatar_url 及其关联丢失且重新 upgrade 不恢复；④ 回到新代码对②的库再次启动（前滚），revision 重跑且幂等跳过已存在的三列与索引；确认头像目录仍位于持久卷。在 changelog 写实际回滚结果、Postgres 是否实测、未验证项。核对 `docs/findings-backlog.md`：管理端列表跨账号缓存已有 2026-11-24 条目，缺失才追加，不重复登记。计划状态原行改为“已执行（跨库验收完成）”或“已执行（SQLite 完成；真实 Postgres 未验证，部署前阻断）”，并链接三份 changelog/PR。（演练结果见 Batch C changelog 验收记录 Step 5；状态行取两种写法之外的如实版本：SQLite 整栈完成，真实 Postgres 只验证了迁移往返与仓储 SQL、未做整栈。）
+- [x] **Step 6：PR C 收尾。** 提交 `feat(account): 完成账号系统行为验收与交付记录`（若代码均在前序提交，可只提交文档）；按「五」的合入判据处理 OCR，CI 全绿后 rebase 合入。确认无在途后台任务，`git status` 无本批测试垃圾，不删除用户原有文件。（PR C #78 于 2026-12-02 合入 main，`6aff117a`；按用户决定，第 3 轮修复推送 CI 绿后合入，第 4 轮 OCR 的 9 条 low 不再阻塞、未处理。）
 
 ## 六、风险与回滚方案
 
