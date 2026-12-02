@@ -393,6 +393,33 @@ describe("SetupPage", () => {
       expect(h.push).toHaveBeenCalledWith("/workspace");
     });
 
+    it("counts the admin password's minimum length in characters like the gateway does — 4 emoji are 4 long, not 8", async () => {
+      router.on("GET", "/api/v1/auth/setup-status", () =>
+        jsonResponse(200, { needs_setup: true }),
+      );
+      await renderSetup(null);
+
+      await typeInto(
+        container.querySelector<HTMLInputElement>("#email")!,
+        "root@example.com",
+      );
+      // 8 UTF-16 units but 4 characters: `/initialize` checks `min_length` on code points.
+      await typeInto(
+        container.querySelector<HTMLInputElement>("#password")!,
+        "😀😀😀😀",
+      );
+      await typeInto(
+        container.querySelector<HTMLInputElement>("#confirmPassword")!,
+        "😀😀😀😀",
+      );
+      await click(container.querySelector("button[type='submit']")!);
+      await flush();
+
+      expect(container.textContent).toContain(enUS.auth.passwordMin(8));
+      expect(router.callsTo("POST", "/api/v1/auth/initialize")).toHaveLength(0);
+      expect(h.push).not.toHaveBeenCalled();
+    });
+
     it("sends a visitor to the login page when an admin already exists", async () => {
       router.on("GET", "/api/v1/auth/setup-status", () =>
         jsonResponse(200, { needs_setup: false }),

@@ -7,7 +7,11 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { FlickeringGrid } from "@/components/ui/flickering-grid";
 import { Input } from "@/components/ui/input";
-import { AccountApiError, completePasswordSetup } from "@/core/account/api";
+import {
+  AccountApiError,
+  completePasswordSetup,
+  REQUEST_FAILED,
+} from "@/core/account/api";
 import { describeAccountError } from "@/core/account/messages";
 import { codePointLength, requiresPasswordSetup } from "@/core/account/profile";
 import { useAuth } from "@/core/auth/AuthProvider";
@@ -100,7 +104,8 @@ export default function SetupPage() {
     } else if (!looksLikeEmail(email)) {
       errs.email = t.auth.emailInvalid;
     }
-    if (newPassword.length < 8) {
+    // Counted like `/initialize` does (code points, not UTF-16 units) — same as the forced form below.
+    if (codePointLength(newPassword) < 8) {
       errs.password = t.auth.passwordMin(8);
     }
     if (confirmPassword !== newPassword) {
@@ -176,7 +181,7 @@ export default function SetupPage() {
           router.push("/workspace"); // already done (another tab): nothing left to ask
           return;
         }
-        if (failure.status === 422 && failure.code === "request_failed") {
+        if (failure.status === 422 && failure.code === REQUEST_FAILED) {
           // The list-shaped 422 of the gateway's password validator. The length is checked above in
           // the gateway's own unit, so what is left to refuse here is the blocklist of common passwords.
           setError(t.auth.passwordTooCommon);
