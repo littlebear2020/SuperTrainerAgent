@@ -296,6 +296,44 @@ def test_cli_can_target_any_user_by_email_and_reports_a_missing_one(capsys) -> N
     assert "not found" in capsys.readouterr().err
 
 
+def test_cli_changes_nothing_when_the_credentials_file_cannot_be_written(app, monkeypatch, capsys) -> None:
+    """The cleartext only ever exists in the file: if it cannot be written, the stored password must stay."""
+    from app.gateway.auth import reset_admin
+    from deerflow.persistence.engine import get_session_factory
+
+    admin = make_user(ADMIN_EMAIL, role="admin")
+    before = reload_user(admin.id)
+
+    def disk_full(*_args: object, **_kwargs: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(reset_admin, "write_initial_credentials", disk_full)
+
+    assert asyncio.run(reset_admin.reset_password(get_session_factory(), ADMIN_EMAIL)) == 1
+    after = reload_user(admin.id)
+    assert (after.password_hash, after.token_version, after.must_change_password) == (before.password_hash, before.token_version, before.must_change_password)
+    err = capsys.readouterr().err
+    assert "No space left on device" in err and "not changed" in err
+
+
+def test_cli_withdraws_the_credentials_file_when_the_reset_did_not_land(app, tmp_path, monkeypatch, capsys) -> None:
+    """A file that names a password the account does not have must not be left for an operator to pick up."""
+    from app.gateway.auth import reset_admin
+    from app.gateway.auth.repositories.base import UserNotFoundError
+    from deerflow.persistence.engine import get_session_factory
+
+    make_user("plain@example.com")
+
+    async def vanished(self: object, user_id: str, password_hash: str) -> None:
+        raise UserNotFoundError(user_id)
+
+    monkeypatch.setattr(reset_admin.SQLiteUserRepository, "reset_local_password", vanished)
+
+    assert asyncio.run(reset_admin.reset_password(get_session_factory(), "plain@example.com")) == 1
+    assert "disappeared" in capsys.readouterr().err
+    assert not (tmp_path / "home" / "admin_initial_credentials.txt").exists()
+
+
 # ── 交错：另一笔重置恰好落在“已读、未写”之间 ─────────────────────────
 
 
