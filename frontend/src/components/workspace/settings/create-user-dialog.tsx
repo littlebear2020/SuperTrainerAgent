@@ -21,7 +21,11 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { AccountApiError, createUserByAdmin } from "@/core/account/api";
+import {
+  AccountApiError,
+  createUserByAdmin,
+  REQUEST_FAILED,
+} from "@/core/account/api";
 import { describeAccountError } from "@/core/account/messages";
 import {
   codePointLength,
@@ -58,12 +62,20 @@ type FieldErrors = { email?: string; password?: string; username?: string };
  * parent: on success `onCreated` receives the account the gateway returned, which has no password.
  * The parent closes the dialog by unmounting it, which drops every input.
  *
- * The request is deliberately **not** cancelled when the dialog is closed mid-flight: once it is
+ * The request is deliberately **not** cancelled when the dialog is unmounted mid-flight: once it is
  * sent the account may already exist, and the parent still has to hear about it — it shows the
  * normalized login email (the only way the admin learns the exact address) and refreshes the list.
- * A late success after the close therefore still reaches `onCreated`, with the password-free
+ * A late success after that unmount therefore still reaches `onCreated`, with the password-free
  * account only (pinned by the "never re-mounts after it was closed" test). If the parent itself
  * went away (the signed-in admin changed), that call lands on an unmounted component and is dropped.
+ *
+ * While the request is in flight the admin **cannot** dismiss the dialog — Cancel is disabled, the ×
+ * is not rendered, Escape and a press outside do nothing — the same rule as `ResetPasswordDialog`,
+ * for a different reason. Nothing secret is at stake here; but `onCreated` makes the parent clear its
+ * `creating` flag, i.e. close "the" dialog, so an answer that lands after the admin closed this one
+ * and re-opened another would tear down the new one half filled in and overwrite the notice with the
+ * previous account. Keeping the admin in until the answer or a failure arrives is what makes "only
+ * the parent unmounts us mid-flight" true, which the late-answer handling above relies on.
  */
 export function CreateUserDialog({
   onClose,
@@ -143,10 +155,11 @@ export function CreateUserDialog({
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        // Escape, a press outside and the × all arrive here; none may drop a dialog whose answer is still on its way.
+        if (!open && !submitting) onClose();
       }}
     >
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="sm:max-w-lg" showCloseButton={!submitting}>
         <DialogHeader>
           <DialogTitle>{t.account.users.create}</DialogTitle>
           <DialogDescription>
@@ -267,7 +280,13 @@ export function CreateUserDialog({
           )}
 
           <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" onClick={onClose}>
+            <Button
+              type="button"
+              variant="outline"
+              data-testid="create-user-cancel"
+              disabled={submitting}
+              onClick={onClose}
+            >
               {t.common.cancel}
             </Button>
             <Button
@@ -341,7 +360,7 @@ function describeCreateError(error: unknown, t: Translations): string {
   if (
     error instanceof AccountApiError &&
     error.status === 422 &&
-    error.code === "request_failed"
+    error.code === REQUEST_FAILED
   ) {
     return t.auth.emailInvalid;
   }

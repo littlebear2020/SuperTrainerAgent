@@ -482,6 +482,86 @@ describe("CreateUserDialog", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  async function pressEscape() {
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    });
+  }
+
+  async function pressOverlay() {
+    const overlay = body().querySelector("[data-slot='dialog-overlay']")!;
+    await act(async () => {
+      overlay.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          pointerType: "mouse",
+        }),
+      );
+    });
+  }
+
+  it("also treats a press on the overlay as closing (control for the in-flight test)", async () => {
+    await renderDialog();
+    await pressOverlay();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("cannot be dismissed while the request is in flight, and the answer still reaches the parent", async () => {
+    const pending = deferred();
+    router.on("POST", LIST, () => pending.promise);
+    await renderDialog();
+    await fill();
+    await submitForm();
+    await click(q("create-user-confirm-submit")!); // the request is now in flight
+    await flush();
+
+    expect(dialog()).not.toBeNull(); // the confirmation is gone, the form (busy) is back
+    expect(q<HTMLButtonElement>("create-user-cancel")!.disabled).toBe(true);
+    expect(dialog()!.querySelector("[data-slot='dialog-close']")).toBeNull();
+    await click(q("create-user-cancel")!);
+    await pressEscape();
+    await pressOverlay();
+    expect(onClose).not.toHaveBeenCalled(); // a late onCreated would otherwise tear down a re-opened dialog
+    expect(dialog()).not.toBeNull();
+    expect(posts()).toHaveLength(1);
+
+    await act(async () => pending.resolve(jsonResponse(201, created())));
+    await flush();
+    expect(onCreated).toHaveBeenCalledTimes(1);
+    expect(onCreated).toHaveBeenCalledWith(created());
+  });
+
+  it("can be left again once the request has failed", async () => {
+    const pending = deferred();
+    router.on("POST", LIST, () => pending.promise);
+    await renderDialog();
+    await fill();
+    await submitForm();
+    await click(q("create-user-confirm-submit")!);
+    await flush();
+    expect(q<HTMLButtonElement>("create-user-cancel")!.disabled).toBe(true);
+
+    await act(async () =>
+      pending.resolve(structuredError(409, "email_already_exists")),
+    );
+    await flush();
+
+    expect(text("create-user-error")).toBe(
+      enUS.account.errors.emailAlreadyExists,
+    );
+    expect(q<HTMLButtonElement>("create-user-cancel")!.disabled).toBe(false);
+    expect(
+      dialog()!.querySelector("[data-slot='dialog-close']"),
+    ).not.toBeNull();
+    await click(q("create-user-cancel")!);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onCreated).not.toHaveBeenCalled();
+  });
+
   it("never re-mounts after it was closed, and a late success still reports only the account", async () => {
     const pending = deferred();
     router.on("POST", LIST, () => pending.promise);
