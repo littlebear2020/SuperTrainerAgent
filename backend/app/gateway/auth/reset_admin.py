@@ -52,13 +52,24 @@ async def reset_password(sf: async_sessionmaker[AsyncSession], email: str | None
         return 1
 
     new_password = secrets.token_urlsafe(16)
+    # The cleartext lives in the file and nowhere else: write it before the stored hash changes, so
+    # a failed write (disk full, unwritable directory) leaves the account on its old password instead
+    # of one that only ever existed in memory.
+    try:
+        cred_path = write_initial_credentials(user.email, new_password, label="reset")
+    except OSError as exc:
+        print(f"Error: could not write the credentials file ({exc.strerror}); password not changed.", file=sys.stderr)
+        return 1
     try:
         await repo.reset_local_password(str(user.id), hash_password(new_password))
     except UserNotFoundError:
+        cred_path.unlink(missing_ok=True)  # it names a password the account does not have
         print(f"Error: user '{user.email}' disappeared during the reset.", file=sys.stderr)
         return 1
+    except Exception:
+        cred_path.unlink(missing_ok=True)  # same for a reset that failed for any other reason
+        raise
 
-    cred_path = write_initial_credentials(user.email, new_password, label="reset")
     print(f"Password reset for: {user.email}")
     print(f"Credentials written to: {cred_path} (mode 0600)")
     print("Next login requires a password change; the email is unchanged.")
