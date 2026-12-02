@@ -24,12 +24,19 @@ const ADMIN_USERS_URL = "/api/v1/auth/admin/users";
 const COMPLETE_PASSWORD_SETUP_URL = "/api/v1/auth/complete-password-setup";
 
 /**
+ * `AccountApiError.code` for a refusal the gateway sent without a structured code: a plain-string
+ * `detail`, Pydantic's list-shaped 422 (the gateway's own validator refusing a field), an HTML error
+ * page from nginx. Callers that branch on it compare against this name, never the literal.
+ */
+export const REQUEST_FAILED = "request_failed";
+
+/**
  * A failed account request.
  *
  * `code` is the gateway's structured code when it sent one (`username_taken`, `avatar_too_large`,
- * ...); otherwise `request_failed` (plain-string `detail`, Pydantic's list-shaped 422, an HTML error
- * page from nginx), `network_error` (no response, status 0) or `invalid_response` (2xx that does not
- * match the schema). `status` is the HTTP status, so callers can still branch on 403/413.
+ * ...); otherwise `REQUEST_FAILED`, `network_error` (no response, status 0) or `invalid_response`
+ * (2xx that does not match the schema). `status` is the HTTP status, so callers can still branch on
+ * 403/413.
  */
 export class AccountApiError extends Error {
   readonly code: string;
@@ -62,7 +69,7 @@ async function readError(res: Response): Promise<AccountApiError> {
     }
   }
   return new AccountApiError(
-    "request_failed",
+    REQUEST_FAILED,
     res.status,
     typeof detail === "string" && detail ? detail : `HTTP ${res.status}`,
   );

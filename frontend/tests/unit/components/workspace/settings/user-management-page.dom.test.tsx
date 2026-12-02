@@ -824,7 +824,7 @@ describe("UserManagementPage", () => {
     expect(notice()).toBeNull();
   });
 
-  it("still announces an account whose creation finished after the dialog was closed — and re-opens nothing", async () => {
+  it("keeps the create dialog open until its answer arrives — the admin cannot dismiss it mid-flight — then announces the account", async () => {
     const pending = deferred();
     router.on("GET", LIST, () => jsonResponse(200, listBody([row(3)])));
     router.on("POST", LIST, () => pending.promise);
@@ -843,15 +843,19 @@ describe("UserManagementPage", () => {
     await click(inBody("create-user-confirm-submit")!);
     await flush();
 
-    await click(dialog()!.querySelector("[data-slot='dialog-close']")!); // closed mid-flight
-    expect(dialog()).toBeNull();
+    // No way out while the request is in flight: the arriving account clears `creating`, which would
+    // tear down whatever dialog is open by then — so that has to be this one, still open.
+    expect(dialog()!.querySelector("[data-slot='dialog-close']")).toBeNull();
+    await click(inBody("create-user-cancel")!);
+    expect(dialog()).not.toBeNull();
+    expect(inBody("create-user-password")).not.toBeNull();
 
     await act(async () =>
       pending.resolve(jsonResponse(201, row(9, { email: "User@example.com" }))),
     );
     await flush();
 
-    expect(dialog()).toBeNull();
+    expect(dialog()).toBeNull(); // closed by the account's arrival, not by the admin
     expect(notice()?.textContent).toContain(
       enUS.account.users.createdNotice("User@example.com"),
     );
