@@ -204,9 +204,7 @@ export const enUS: Translations = {
 
   // Operations console
   console: {
-    titleSelf: "My usage",
     titleAdmin: "Operations console",
-    subtitleSelf: "Your own run usage and spend",
     subtitleAdmin: "Platform-wide run usage and spend",
     totalRuns: "Total runs",
     activeRuns: "Active",
@@ -222,8 +220,10 @@ export const enUS: Translations = {
     unpricedCardZero: "All calls priced",
     runsPanelFailed: "Failed runs: {n} (incl. timeouts)",
     runsPanelThreshold: "High-usage runs: {n} (attention threshold, advisory)",
-    tabUsageAnalysis: "Usage Analysis",
-    tabPricingAdmin: "Pricing Admin",
+    tabOverview: "Overview",
+    tabRuns: "Agent Runs",
+    tabCost: "Usage & Cost",
+    tabPricing: "Pricing",
     dataFreshness: "Updated {n} ago",
     refreshNow: "Refresh",
     justNow: "just now",
@@ -348,9 +348,6 @@ export const enUS: Translations = {
     mediaPricingModelChangeWarn:
       "Model ID changed: saving upserts a NEW row under the new key (the old-key row stays — use Delete to remove it). Continue?",
     mediaPricingInvalidPrice: "Price must be a number greater than 0",
-    // F2 (2026-08-27 review fix): annotate the runs-panel headline's windowed
-    // counters (table below stays all-time)
-    runsPanelWindowSuffix: " · last {days} days",
     // F4: composition "by type" calls unit
     callsSuffix: "calls",
     // DOMAIN_LABELS i18n (P6-6)

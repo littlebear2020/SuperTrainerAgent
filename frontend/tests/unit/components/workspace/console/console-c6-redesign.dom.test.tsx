@@ -15,6 +15,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ConsolePage } from "@/components/workspace/console/console-page";
+import { DialogProvider } from "@/components/workspace/dialog-provider";
 import { AuthProvider } from "@/core/auth/AuthProvider";
 import type { ConsoleScope } from "@/core/console/types";
 import { I18nProvider } from "@/core/i18n/context";
@@ -143,14 +144,15 @@ vi.mock("@/core/console/api", () => ({
   ...apiFns,
 }));
 
-vi.mock("@/core/models/hooks", () => ({
-  useModels: () => ({
+vi.mock("@/core/models/hooks", () => {
+  const stableResult = {
     models: [],
     tokenUsageEnabled: false,
     isLoading: false,
     error: null,
-  }),
-}));
+  };
+  return { useModels: () => stableResult };
+});
 
 describe("C6/C6b console redesign", () => {
   let container: HTMLDivElement;
@@ -218,7 +220,9 @@ describe("C6/C6b console redesign", () => {
                 needs_setup: false,
               }}
             >
-              <ConsolePage />
+              <DialogProvider>
+                <ConsolePage />
+              </DialogProvider>
             </AuthProvider>
           </I18nProvider>
         </QueryClientProvider>,
@@ -295,8 +299,27 @@ describe("C6/C6b console redesign", () => {
     expect(page.textContent).toContain(rendered.console.priceFixBoundaryNote);
   });
 
+  const clickTab = async (
+    page: HTMLElement,
+    tab: "overview" | "runs" | "cost" | "pricing",
+  ) => {
+    const btn = page.querySelector(
+      `[data-testid="console-tab-${tab}"]`,
+    ) as HTMLElement | null;
+    if (!btn) throw new Error(`missing console-tab-${tab}`);
+    await act(async () => {
+      btn.click();
+    });
+    for (let i = 0; i < 5; i++) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    }
+  };
+
   it("composition panel exposes model/provider/type tabs (C6b-3)", async () => {
     const page = await renderPage();
+    await clickTab(page, "cost");
     expect(
       page.querySelector('[data-testid="composition-tab-model"]'),
     ).not.toBeNull();
@@ -321,38 +344,196 @@ describe("C6/C6b console redesign", () => {
     expect(providerView!.textContent).toContain("5.90");
   });
 
-  it("admin sees the pricing tab (C6b-4)", async () => {
-    const adminPage = await renderPage("admin");
+  it("exposes four top-level module tabs and mounts only the active module", async () => {
+    const page = await renderPage("admin");
+    for (const tab of ["overview", "runs", "cost", "pricing"] as const) {
+      expect(
+        page.querySelector(`[data-testid="console-tab-${tab}"]`),
+      ).not.toBeNull();
+    }
+    // Default = overview: stat cards + headline + user picker + window picker + refresh bar
     expect(
-      adminPage.querySelector('[data-testid="top-tab-pricing"]'),
+      page.querySelector('[data-testid="stat-card-cost-all"]'),
     ).not.toBeNull();
-  });
-
-  it("regular user never sees the pricing tab (C6b-4)", async () => {
-    // Separate test from the admin one: AuthProvider seeds its user state on
-    // first mount, so re-rendering the same root with a different
-    // initialUser would silently keep the admin identity.
-    const userPage = await renderPage("user");
     expect(
-      userPage.querySelector('[data-testid="top-tab-pricing"]'),
-    ).toBeNull();
-    expect(userPage.textContent).not.toContain(
-      rendered.console.tabPricingAdmin,
-    );
-  });
-
-  it("freshness bar and manual refresh exist (C6b-5)", async () => {
-    const page = await renderPage();
+      page.querySelector('[data-testid="runs-panel-headline"]'),
+    ).not.toBeNull();
+    expect(
+      page.querySelector('[data-testid="console-user-picker"]'),
+    ).not.toBeNull();
+    expect(
+      page.querySelector('[data-testid="console-window-picker"]'),
+    ).not.toBeNull();
     expect(
       page.querySelector('[data-testid="console-freshness"]'),
     ).not.toBeNull();
     expect(
       page.querySelector('[data-testid="console-refresh"]'),
     ).not.toBeNull();
+    expect(page.querySelector('[data-testid="composition-model"]')).toBeNull();
+
+    // Switch to runs: no window picker, no runs-panel-headline, user picker + refresh bar remain
+    await clickTab(page, "runs");
+    expect(page.querySelector('[data-testid="stat-card-cost-all"]')).toBeNull();
+    expect(
+      page.querySelector('[data-testid="runs-panel-headline"]'),
+    ).toBeNull();
+    expect(
+      page.querySelector('[data-testid="console-window-picker"]'),
+    ).toBeNull();
+    expect(
+      page.querySelector('[data-testid="console-user-picker"]'),
+    ).not.toBeNull();
+    expect(
+      page.querySelector('[data-testid="console-freshness"]'),
+    ).not.toBeNull();
+    expect(
+      page.querySelector('[data-testid="console-refresh"]'),
+    ).not.toBeNull();
+
+    // Switch to cost: window picker + user picker + refresh bar
+    await clickTab(page, "cost");
+    expect(
+      page.querySelector('[data-testid="console-window-picker"]'),
+    ).not.toBeNull();
+    expect(
+      page.querySelector('[data-testid="console-user-picker"]'),
+    ).not.toBeNull();
+    expect(
+      page.querySelector('[data-testid="console-freshness"]'),
+    ).not.toBeNull();
+    expect(
+      page.querySelector('[data-testid="console-refresh"]'),
+    ).not.toBeNull();
+
+    // Switch to pricing: no user picker, no window picker, no freshness/refresh, no new users fetch
+    const usersCallsBeforePricing = apiFns.fetchConsoleUsers.mock.calls.length;
+    await clickTab(page, "pricing");
+    expect(
+      page.querySelector('[data-testid="console-user-picker"]'),
+    ).toBeNull();
+    expect(
+      page.querySelector('[data-testid="console-window-picker"]'),
+    ).toBeNull();
+    expect(page.querySelector('[data-testid="console-freshness"]')).toBeNull();
+    expect(page.querySelector('[data-testid="console-refresh"]')).toBeNull();
+    expect(apiFns.fetchConsoleUsers.mock.calls.length).toBe(
+      usersCallsBeforePricing,
+    );
+  });
+
+  it("refreshes the active module queries when clicking console-refresh", async () => {
+    const page = await renderPage("admin");
+    const statsBefore = apiFns.fetchConsoleStats.mock.calls.length;
+    await act(async () => {
+      (
+        page.querySelector('[data-testid="console-refresh"]') as HTMLElement
+      ).click();
+    });
+    for (let i = 0; i < 5; i++) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    }
+    expect(apiFns.fetchConsoleStats.mock.calls.length).toBe(statsBefore + 1);
+
+    await clickTab(page, "runs");
+    const runsBefore = apiFns.fetchConsoleRuns.mock.calls.length;
+    await act(async () => {
+      (
+        page.querySelector('[data-testid="console-refresh"]') as HTMLElement
+      ).click();
+    });
+    for (let i = 0; i < 5; i++) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    }
+    expect(apiFns.fetchConsoleRuns.mock.calls.length).toBe(runsBefore + 1);
+  });
+
+  it("derives overview freshness from all overview queries including users without duplicate fetches", async () => {
+    let resolveUsers!: (value: { users: [] }) => void;
+    apiFns.fetchConsoleUsers.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveUsers = resolve;
+        }),
+    );
+    const nowSpy = vi.spyOn(Date, "now");
+    const baseTime = 1_700_000_000_000;
+    nowSpy.mockReturnValue(baseTime);
+
+    try {
+      const page = await renderPage("admin");
+      expect(apiFns.fetchConsoleUsers).toHaveBeenCalledTimes(1);
+
+      nowSpy.mockReturnValue(baseTime + 2 * 60_000);
+      await act(async () => {
+        resolveUsers({ users: [] });
+      });
+      for (let i = 0; i < 5; i++) {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+      }
+      expect(
+        page.querySelector('[data-testid="console-freshness"]')?.textContent,
+      ).toContain(rendered.console.justNow);
+      expect(apiFns.fetchConsoleUsers).toHaveBeenCalledTimes(1);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("derives cost freshness from all cost queries including llm-usage without duplicate fetches", async () => {
+    let resolveLlm!: (value: {
+      domains: [];
+      total_cost: null;
+      currency: null;
+      scope: ConsoleScope;
+    }) => void;
+    apiFns.fetchConsoleLlmUsage.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveLlm = resolve;
+        }),
+    );
+    const nowSpy = vi.spyOn(Date, "now");
+    const baseTime = 1_700_000_000_000;
+    nowSpy.mockReturnValue(baseTime);
+
+    try {
+      const page = await renderPage("admin");
+      await clickTab(page, "cost");
+      expect(apiFns.fetchConsoleLlmUsage).toHaveBeenCalledTimes(1);
+
+      nowSpy.mockReturnValue(baseTime + 2 * 60_000);
+      await act(async () => {
+        resolveLlm({
+          domains: [],
+          total_cost: null,
+          currency: null,
+          scope,
+        });
+      });
+      for (let i = 0; i < 5; i++) {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+      }
+      expect(
+        page.querySelector('[data-testid="console-freshness"]')?.textContent,
+      ).toContain(rendered.console.justNow);
+      expect(apiFns.fetchConsoleLlmUsage).toHaveBeenCalledTimes(1);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 
   it("external-calls filters by backend media_type and syncs totals (C6)", async () => {
     const page = await renderPage();
+    await clickTab(page, "cost");
     // Unfiltered: totals = 30 calls
     const panel = page.querySelector('[data-testid="external-calls-panel"]')!;
     const tfootCalls = () =>
@@ -382,6 +563,7 @@ describe("C6/C6b console redesign", () => {
 
   it("estimated values carry the * marker and the legend names it (C4/C6)", async () => {
     const page = await renderPage();
+    await clickTab(page, "cost");
     const panel = page.querySelector('[data-testid="external-calls-panel"]')!;
     // gpt-image-2 (estimate-only row) renders the * marker; providerLabel
     // localizes the name, so locate rows by the marker + unpriced text.
@@ -396,7 +578,7 @@ describe("C6/C6b console redesign", () => {
     // B1（2026-08-27 评审修复）：qihu 同名双类型（image+video）→ by_provider
     // 两行；各 tab 只见本类型行，合计只含本类型——修前折叠单值导致一边整行
     // 消失且合计漏算。
-    apiFns.fetchConsoleExternalCalls.mockResolvedValueOnce({
+    apiFns.fetchConsoleExternalCalls.mockResolvedValue({
       total_calls: 3,
       by_provider: [
         {
@@ -431,6 +613,7 @@ describe("C6/C6b console redesign", () => {
       scope,
     });
     const page = await renderPage();
+    await clickTab(page, "cost");
     const panel = page.querySelector('[data-testid="external-calls-panel"]')!;
     const tfootCalls = () =>
       panel.querySelector("tfoot td:nth-child(2)")!.textContent;
@@ -484,16 +667,6 @@ describe("C6/C6b console redesign", () => {
     expect(
       page.querySelector('[data-testid="chart-panel-note"]')!.textContent,
     ).toBe(rendered.console.costPanelNote);
-  });
-
-  it("runs-panel headline annotates the stat window (F2)", async () => {
-    // F2（2026-08-27 评审修复）：头部小字是窗口口径（默认 7 天）、表格是
-    // 全时段分页——头部必须标注窗口。
-    const page = await renderPage();
-    const headline = page.querySelector('[data-testid="runs-panel-headline"]')!;
-    expect(headline.textContent).toContain(
-      rendered.console.runsPanelWindowSuffix.replace("{days}", "7"),
-    );
   });
 
   it("cost-all card breakdown carries the currency symbol (F5)", async () => {

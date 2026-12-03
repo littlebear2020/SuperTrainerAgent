@@ -198,9 +198,7 @@ export const zhCN: Translations = {
 
   // Operations console
   console: {
-    titleSelf: "我的用量",
     titleAdmin: "运营后台",
-    subtitleSelf: "你自己的任务用量与花费",
     subtitleAdmin: "全平台任务用量与花费",
     totalRuns: "总任务数",
     activeRuns: "进行中",
@@ -216,8 +214,10 @@ export const zhCN: Translations = {
     unpricedCardZero: "全部调用已计价",
     runsPanelFailed: "失败任务 {n}（含超时）",
     runsPanelThreshold: "高用量任务 {n}（超过关注阈值，仅提示）",
-    tabUsageAnalysis: "用量分析",
-    tabPricingAdmin: "定价管理",
+    tabOverview: "运营总览",
+    tabRuns: "Agent 运行",
+    tabCost: "用量与成本",
+    tabPricing: "定价管理",
     dataFreshness: "数据更新于 {n} 前",
     refreshNow: "刷新",
     justNow: "刚刚",
@@ -333,9 +333,6 @@ export const zhCN: Translations = {
     mediaPricingModelChangeWarn:
       "模型 ID 已修改：保存将以新键新增一行（旧键行保留，可用「删除」移除）。确定继续？",
     mediaPricingInvalidPrice: "单价需为大于 0 的数字",
-    // F2（2026-08-27 评审修复）：任务列表面板头部小字（窗口口径）标注窗口，
-    // 与下方全时段表格区分
-    runsPanelWindowSuffix: " · 近 {days} 天",
     // F4：构成区「按类型」次数单位
     callsSuffix: "次",
     // DOMAIN_LABELS i18n (P6-6)

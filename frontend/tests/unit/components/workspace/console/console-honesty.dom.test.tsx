@@ -148,7 +148,6 @@ describe("D1/D2 console honesty", () => {
   const rendered = enUS;
 
   const renderPage = async (
-    systemRole: "user" | "admin",
     locale: "zh-CN" | "en-US" = "zh-CN",
   ): Promise<HTMLElement> => {
     await act(async () => {
@@ -159,7 +158,7 @@ describe("D1/D2 console honesty", () => {
               initialUser={{
                 id: "u-1",
                 email: "a@example.com",
-                system_role: systemRole,
+                system_role: "admin",
                 needs_setup: false,
               }}
             >
@@ -181,34 +180,9 @@ describe("D1/D2 console honesty", () => {
     return el;
   };
 
-  describe("D1: the page names itself for its audience", () => {
-    it("calls itself 我的用量 for a regular user", async () => {
-      const page = await renderPage("user");
-      const heading = page.querySelector("header h1");
-
-      expect(heading?.textContent).toBe(rendered.console.titleSelf);
-      expect(heading?.textContent).not.toBe(rendered.console.titleAdmin);
-    });
-
-    it("calls itself 运营后台 for an admin", async () => {
-      const page = await renderPage("admin");
-      const heading = page.querySelector("header h1");
-
-      expect(heading?.textContent).toBe(rendered.console.titleAdmin);
-    });
-
-    it("keeps the two titles distinct in both locales", () => {
-      // A shared string would silently defeat the whole task.
-      expect(zhCN.console.titleSelf).not.toBe(zhCN.console.titleAdmin);
-      expect(enUS.console.titleSelf).not.toBe(enUS.console.titleAdmin);
-      expect(zhCN.sidebar.consoleSelf).not.toBe(zhCN.sidebar.consoleAdmin);
-      expect(enUS.sidebar.consoleSelf).not.toBe(enUS.sidebar.consoleAdmin);
-    });
-  });
-
   describe("D2: the cost card states what it does not cover", () => {
     it("discloses the LLM/media split on the full-chain cost card (C3)", async () => {
-      const page = await renderPage("user");
+      const page = await renderPage();
 
       // The card is full-chain now (C3); the honest disclosure is the
       // breakdown itself — LLM and media must both be named next to the
@@ -218,7 +192,19 @@ describe("D1/D2 console honesty", () => {
     });
 
     it("discloses the date from which per-model attribution exists", async () => {
-      const page = await renderPage("user");
+      const page = await renderPage();
+      const costTab = page.querySelector(
+        '[data-testid="console-tab-cost"]',
+      ) as HTMLElement | null;
+      expect(costTab).not.toBeNull();
+      await act(async () => {
+        costTab!.click();
+      });
+      for (let i = 0; i < 3; i++) {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+      }
 
       expect(page.textContent).toContain(rendered.console.compositionScopeNote);
       // The boundary date must actually appear — a vague "recent runs only"
@@ -246,7 +232,7 @@ describe("D1/D2 console honesty", () => {
         total_cost: null,
         currency: null,
       });
-      const page = await renderPage("user");
+      const page = await renderPage();
 
       expect(page.textContent).toContain(rendered.console.costUnpriced);
     });
@@ -261,13 +247,13 @@ describe("D1/D2 console honesty", () => {
         total_cost: undefined,
         currency: "CNY",
       });
-      const page = await renderPage("user");
+      const page = await renderPage();
 
       expect(page.textContent).toContain(rendered.console.costUnpriced);
     });
 
     it("shows the cost figure, not the unpriced hint, when a cost exists", async () => {
-      const page = await renderPage("user");
+      const page = await renderPage();
 
       expect(page.textContent).not.toContain(rendered.console.costUnpriced);
       // statsPayload has total_cost 12.5 (no total_cost_all → legacy

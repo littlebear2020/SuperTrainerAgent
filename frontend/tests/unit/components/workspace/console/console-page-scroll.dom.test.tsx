@@ -182,7 +182,7 @@ describe("A1 console page: scroll container", () => {
               initialUser={{
                 id: "u-1",
                 email: "a@example.com",
-                system_role: "user",
+                system_role: "admin",
                 needs_setup: false,
               }}
             >
@@ -239,6 +239,18 @@ describe("A1 console page: scroll container", () => {
     // Sanity: proves the component really rendered (a broken mock or an early
     // error return would otherwise let the class assertions pass vacuously).
     const pageRoot = await renderPage();
+    const runsTab = pageRoot.querySelector(
+      '[data-testid="console-tab-runs"]',
+    ) as HTMLElement | null;
+    expect(runsTab).not.toBeNull();
+    await act(async () => {
+      runsTab!.click();
+    });
+    for (let i = 0; i < 5; i++) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    }
 
     expect(pageRoot.querySelector("table")).not.toBeNull();
     expect(container.querySelector('[data-testid="console-error"]')).toBeNull();

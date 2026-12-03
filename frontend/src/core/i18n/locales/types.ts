@@ -173,10 +173,7 @@ export interface Translations {
 
   // Operations console
   console: {
-    /** Page heading, chosen by role — see sidebar.consoleSelf/consoleAdmin. */
-    titleSelf: string;
     titleAdmin: string;
-    subtitleSelf: string;
     subtitleAdmin: string;
     totalRuns: string;
     activeRuns: string;
@@ -194,8 +191,10 @@ export interface Translations {
     unpricedCardZero: string;
     runsPanelFailed: string;
     runsPanelThreshold: string;
-    tabUsageAnalysis: string;
-    tabPricingAdmin: string;
+    tabOverview: string;
+    tabRuns: string;
+    tabCost: string;
+    tabPricing: string;
     dataFreshness: string;
     refreshNow: string;
     justNow: string;
@@ -312,7 +311,6 @@ export interface Translations {
     mediaPricingDeleteConfirm: (label: string) => string;
     mediaPricingModelChangeWarn: string;
     mediaPricingInvalidPrice: string;
-    runsPanelWindowSuffix: string;
     callsSuffix: string;
     // PROVIDER_LABELS
     providerGptImage2: string;
