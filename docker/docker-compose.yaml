@@ -208,6 +208,9 @@ services:
   # remotion_still；启用 = `docker compose --profile legacy up -d remotion-worker`。
   remotion-worker:
     profiles: ["legacy"]
+    # ⚠️ 池离线时网关只在 create 入口探测（ensure_remotion_pool_available）：/recompose、
+    # /render、/still-preview 对存量 remotion_course 任务无守卫（Q10），会落无人认领的
+    # composing 任务——需要本能力先起本池；长期重新启用前必须先在网关侧补守卫。
     init: true
     build:
       # ⚠️ 上下文必须是仓库根（COPY video-templates/course-standard）

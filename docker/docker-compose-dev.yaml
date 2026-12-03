@@ -261,6 +261,9 @@ services:
   #   docker compose -f docker/docker-compose-dev.yaml --profile legacy up -d remotion-worker
   remotion-worker:
     profiles: ["legacy"]
+    # ⚠️ 池离线时网关只在 create 入口探测（ensure_remotion_pool_available）：/recompose、
+    # /render、/still-preview 对存量 remotion_course 任务无守卫（Q10），会落无人认领的
+    # composing 任务——本地联调前先起本池；长期重新启用前必须先在网关侧补守卫。
     # T-G1（R24）：init=true 收割孙进程——渲染超时 subprocess 只杀 npx，
     # Chrome headless 孤儿进程会耗尽内存
     init: true

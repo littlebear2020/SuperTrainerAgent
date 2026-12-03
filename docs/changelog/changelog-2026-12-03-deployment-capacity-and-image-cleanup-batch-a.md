@@ -29,6 +29,11 @@
 - low（security，路由到汇总，`scripts/deploy.sh` L125）：建议注明旧的 `$DEER_FLOW_HOME/.ppt-converter-secret` 已是无主密钥、升级后可直接删除。**采纳**（并入上述注释）。
 - low（maintainability，路由到汇总，`scripts/docker.sh` L190）：同上并建议清理 `.gitignore:107` 的忽略条目。**部分采纳**：注释补「现已无读取方，可直接删除」；`.gitignore` 条目**不改**——不在本批 allow 列表，且留着无害（历史部署的本地文件仍会被忽略，不会误入库），处置以 PR 评论留痕。
 
+## PR 评审处置（OCR 第 2 轮，run 47108402383；第 1 轮的 2 条 medium 未再提）
+
+- low（bug，路由到汇总，`docker/docker-compose-dev.yaml` L262 / `docker/docker-compose.yaml` L209 ×2）：指出 remotion 池默认关闭后 `/recompose`、`/still-preview` 对存量 remotion_course 任务无池探测（网关只在 create 入口探测），并建议「把非 create 入口补池探测提前到本批」。**部分采纳**：两份 compose 的 remotion 段各补一段 Q10 注释（与 deploy compose、`remotion-course-pipeline.md`「部署形态」一致）；「提前到本批做」**不采纳**——这是计划 Q4/Q10 与决策门 G2=a 的既定决策（线上无存量任务、池下线后 create 即 503 不产生新任务；做它要解除「不改 remotion_course 业务代码」的约束，属于 `backend/app/gateway/routers/video_gen.py` 禁改路径），保持「重新启用前必须先修」。
+- low（maintainability，路由到汇总，`docker/docker-compose-deploy.yaml` L33）：建议 `scripts/deploy.sh` 的 `up -d` 前自动 `--profile legacy stop` 或打印提示。**婉拒**：自动停掉 legacy 容器是行为变更兼设计取舍（会停掉刻意以 `--profile legacy` 起的服务）；服务器走 deploy compose + R2 runbook 的显式 stop/rm，不经该脚本；注释已明示「`up -d` 不会停掉已在跑的 legacy 容器」。
+
 ## 与计划的差异（以代码为准）
 
 - 计划 R1 写 `docker compose restart gateway` 让 `config.yaml` 的沙箱配置生效；部署 compose 把 `config.yaml` 作单文件只读挂载，编辑器换 inode 后 `restart` 读到的仍是旧文件（部署指南既有口径，`:204`、`:238`）——R1 操作卡改用 `docker compose up -d --force-recreate --no-deps gateway`，指南新节同步写这一口径。
