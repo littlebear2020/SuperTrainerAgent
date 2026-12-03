@@ -142,6 +142,7 @@ export function fetchConsoleLlmUsage(options: {
 }): Promise<ConsoleLlmUsageResponse> {
   return getJson<ConsoleLlmUsageResponse>("/api/console/llm-usage", {
     days: options.days ?? 14,
+    tz_offset_minutes: localTzOffsetMinutes(),
     user_id: options.userId,
   });
 }

@@ -2,49 +2,52 @@
 
 import { useState } from "react";
 
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { consoleErrorMessage } from "@/core/console/errors";
 import {
   formatCompactNumber,
   formatCost,
   formatInteger,
 } from "@/core/console/format";
-import { providerLabel } from "@/core/console/provider-labels";
 import type {
   ConsoleExternalCallsResponse,
   ConsoleUsage,
 } from "@/core/console/types";
 import { useI18n } from "@/core/i18n/hooks";
 
+import { ConsoleExternalCallsPanel } from "./console-external-calls-panel";
+
 type CompositionTab = "model" | "provider" | "type";
 
 interface Props {
+  days: number;
+  userId?: string;
   usage: ConsoleUsage | undefined;
+  usageLoading: boolean;
+  usageError?: unknown;
+  onRetryUsage?: () => void;
   externalCalls: ConsoleExternalCallsResponse | undefined;
-  isLoading: boolean;
+  externalLoading: boolean;
+  externalError?: unknown;
+  onRetryExternal?: () => void;
 }
 
-/**
- * 构成区（C6b-3 用户拍板 2026-08-26）：「按模型 / 按供应商 / 按类型」三 tab
- * 收进同一卡位（与趋势区「用量/花费」tab 同一交互语言），消灭长滚动。
- *
- * - 按模型 = usage.by_model（LLM 管线 + 对话，cost 为 LLM 估算+真账）；
- * - 按供应商 = usage.media_cost_by_provider_split（媒体 real/estimated 拆分，
- *   C4 分色来源）；
- * - 按类型 = external-calls by_type（媒体调用真账+估算）。
- * 三处数字与统计卡/趋势图同源（C5 三链收口的后端保证）。
- */
 export function ConsoleCompositionPanel({
+  days,
+  userId,
   usage,
+  usageLoading,
+  usageError,
+  onRetryUsage,
   externalCalls,
-  isLoading,
+  externalLoading,
+  externalError,
+  onRetryExternal,
 }: Props) {
   const { t } = useI18n();
   const c = t.console;
   const [tab, setTab] = useState<CompositionTab>("model");
-
-  if (isLoading && !usage) {
-    return <Skeleton className="h-56 rounded-xl" />;
-  }
 
   const currency = usage?.currency;
 
@@ -58,10 +61,6 @@ export function ConsoleCompositionPanel({
     .map(([model, entry]) => ({ model, ...entry }))
     .sort((a, b) => (b.cost ?? 0) - (a.cost ?? 0) || b.tokens - a.tokens);
   const peak = Math.max(...modelRows.map((r) => r.tokens), 0);
-
-  const providerRows = Object.entries(
-    usage?.media_cost_by_provider_split ?? {},
-  ).sort((a, b) => b[1].real + b[1].estimated - (a[1].real + a[1].estimated));
 
   const typeRows = externalCalls?.by_type ?? [];
 
@@ -96,7 +95,23 @@ export function ConsoleCompositionPanel({
 
       {tab === "model" && (
         <div data-testid="composition-model">
-          {modelRows.length === 0 ? (
+          {usageLoading && !usage ? (
+            <Skeleton className="h-40 rounded-lg" />
+          ) : Boolean(usageError) && !usage ? (
+            <div
+              data-testid="composition-model-error"
+              className="flex items-center justify-center gap-2 rounded-lg border py-8 text-xs"
+            >
+              <span className="text-muted-foreground">
+                {consoleErrorMessage(usageError, c)}
+              </span>
+              {onRetryUsage && (
+                <Button variant="outline" size="sm" onClick={onRetryUsage}>
+                  {c.retry}
+                </Button>
+              )}
+            </div>
+          ) : modelRows.length === 0 ? (
             <p className="text-muted-foreground py-10 text-center text-xs">
               {c.emptyNoData}
             </p>
@@ -133,53 +148,33 @@ export function ConsoleCompositionPanel({
 
       {tab === "provider" && (
         <div data-testid="composition-provider">
-          {providerRows.length === 0 ? (
-            <p className="text-muted-foreground py-10 text-center text-xs">
-              {c.emptyNoData}
-            </p>
-          ) : (
-            <ul className="flex flex-col gap-2.5">
-              {providerRows.map(([provider, split]) => {
-                const total = split.real + split.estimated;
-                const realPct = total > 0 ? (split.real / total) * 100 : 0;
-                return (
-                  <li key={provider} className="flex flex-col gap-1">
-                    <div className="flex items-baseline justify-between gap-2 text-xs">
-                      <span className="truncate font-medium">
-                        {providerLabel(provider, c)}
-                      </span>
-                      <span className="text-muted-foreground shrink-0 tabular-nums">
-                        {formatCost(total, currency)}
-                        {split.real === 0 && split.estimated > 0 && (
-                          <span className="text-muted-foreground"> *</span>
-                        )}
-                      </span>
-                    </div>
-                    {/* C4 分色：实心=真账 · 半透明=估算 */}
-                    <div className="bg-muted flex h-1.5 w-full overflow-hidden rounded-full">
-                      <div
-                        className="bg-primary h-full"
-                        style={{ width: `${realPct}%` }}
-                      />
-                      <div
-                        className="bg-primary/30 h-full"
-                        style={{ width: `${100 - realPct}%` }}
-                      />
-                    </div>
-                  </li>
-                );
-              })}
-              <p className="text-muted-foreground text-[11px]">
-                {c.providerCostNote}
-              </p>
-            </ul>
-          )}
+          <ConsoleExternalCallsPanel
+            days={days}
+            userId={userId}
+            currency={currency}
+          />
         </div>
       )}
 
       {tab === "type" && (
         <div data-testid="composition-type">
-          {typeRows.length === 0 ? (
+          {externalLoading && !externalCalls ? (
+            <Skeleton className="h-40 rounded-lg" />
+          ) : Boolean(externalError) && !externalCalls ? (
+            <div
+              data-testid="composition-type-error"
+              className="flex items-center justify-center gap-2 rounded-lg border py-8 text-xs"
+            >
+              <span className="text-muted-foreground">
+                {consoleErrorMessage(externalError, c)}
+              </span>
+              {onRetryExternal && (
+                <Button variant="outline" size="sm" onClick={onRetryExternal}>
+                  {c.retry}
+                </Button>
+              )}
+            </div>
+          ) : typeRows.length === 0 ? (
             <p className="text-muted-foreground py-10 text-center text-xs">
               {c.emptyNoData}
             </p>

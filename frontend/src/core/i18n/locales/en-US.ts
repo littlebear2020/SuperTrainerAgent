@@ -254,7 +254,16 @@ export const enUS: Translations = {
     priceFixBoundaryNote:
       "Media unit prices before 2026-08-27 were misaligned; trends crossing that date are not comparable (read-time recompute)",
     emptyNoData: "No data in window",
-    emptyUnpricedOnly: "Calls present but none priced",
+    emptyTypeNoCalls: "No calls for this type",
+    mediaRealNone: "No provider-reported cost",
+    mediaEstimatedNone: "No estimated cost",
+    mediaCostNone: "No accounted cost in this group",
+    externalCallsSubtotal: "Accounted subtotal",
+    subtotalExcludesRows: "Excludes {n} unpriced/zero-cost rows",
+    externalCallsColType: "Media type",
+    externalCallsColReal: "Real",
+    externalCallsColEstimated: "Estimated",
+    externalCallsColAccounted: "Accounted",
     usagePanelNote:
       "Chat + dubbing/writing/video LLM calls · excludes media generation",
     costPanelNote:
@@ -320,7 +329,7 @@ export const enUS: Translations = {
     pricingSaveError: "Failed to save pricing",
     pricingNoDatabase: "Pricing requires a SQL database backend",
     // LLM usage panel (C2)
-    llmUsageTitle: "AI Writing Usage",
+    llmUsageTitle: "Non-conversation LLM Calls",
     llmUsageSubtitle:
       "Usage and cost of AI-generated scripts, storyboards, and narration",
     llmUsageDomain: "Feature",

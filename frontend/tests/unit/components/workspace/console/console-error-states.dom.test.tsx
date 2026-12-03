@@ -379,7 +379,7 @@ describe("Batch A: console panel error states", () => {
   });
 
   describe("ExternalCallsPanel error state", () => {
-    it("shows inline error on failure", async () => {
+    it("shows inline error with retry on failure inside provider tab", async () => {
       apiFns.fetchConsoleExternalCalls.mockRejectedValue(
         new ConsoleApiError(500, "boom"),
       );
@@ -395,10 +395,42 @@ describe("Batch A: console panel error states", () => {
           await new Promise((resolve) => setTimeout(resolve, 0));
         });
       }
+      await act(async () => {
+        (
+          page.querySelector(
+            '[data-testid="composition-tab-provider"]',
+          ) as HTMLElement
+        ).click();
+      });
+      for (let i = 0; i < 5; i++) {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+      }
 
+      const errEl = page.querySelector('[data-testid="external-calls-error"]');
+      expect(errEl).not.toBeNull();
+      const retryBtn = errEl!.querySelector("button");
+      expect(retryBtn).not.toBeNull();
+
+      apiFns.fetchConsoleExternalCalls.mockResolvedValue({
+        total_calls: 0,
+        by_provider: [],
+        by_date: [],
+        by_type: [],
+        scope,
+      });
+      await act(async () => {
+        retryBtn!.click();
+      });
+      for (let i = 0; i < 5; i++) {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+      }
       expect(
         page.querySelector('[data-testid="external-calls-error"]'),
-      ).not.toBeNull();
+      ).toBeNull();
     });
   });
 

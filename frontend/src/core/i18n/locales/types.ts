@@ -221,7 +221,16 @@ export interface Translations {
     providerCostNote: string;
     priceFixBoundaryNote: string;
     emptyNoData: string;
-    emptyUnpricedOnly: string;
+    emptyTypeNoCalls: string;
+    mediaRealNone: string;
+    mediaEstimatedNone: string;
+    mediaCostNone: string;
+    externalCallsSubtotal: string;
+    subtotalExcludesRows: string;
+    externalCallsColType: string;
+    externalCallsColReal: string;
+    externalCallsColEstimated: string;
+    externalCallsColAccounted: string;
     usagePanelNote: string;
     costPanelNote: string;
     runsPanelNote: string;
