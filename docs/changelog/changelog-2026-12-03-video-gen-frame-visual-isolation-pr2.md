@@ -26,6 +26,11 @@
 - 冲突矩阵用真实路由 + Event 挂起 Provider/bg；`audio_only` 在途走真实路由 + 挂起 `tts.synthesize`；批量配音在途用与 `regenerate_all_audio` 入口同形的手工 `_regen_inflight` 登记模拟（驱动真实批量 bg 需整条音频管线）。派发前重查用例在 `preview_all_frames` 返回后、bg 运行前登记画面重生，确定性复现窄竞态。
 - 前端 dom 测试保留真实 `usePreviewFrame`（部分 mock hooks 模块）+ `api.previewFrame` 桩为 409 detail 拒绝，toast/invalidate/onSyncError 接线在真实 hook 里被测；真实 `STORYBOARD_KEY` 是 `"videoStoryboard"`（先例 harness 整模块 mock 时自造的是 `"video-storyboard"`），草稿页帧卡的预览按钮文案是「重新生成」。源码级调用点守卫改为抹空白与折行尾逗号后匹配（prettier 折行会绕过裸字面量）。
 - Task 5A（Remotion 静帧自动刷新）按用户确认裁掉不做，与本 PR 无关，此处记一笔以便 PR3 对账。
+- **`frontend/src/core/video-gen/api.ts` 触达**（计划 PR2 allow 未列）：OCR 第 1 轮 medium 指出 `previewFrame` 抛无 status 的 `Error`，hook 无法区分同步 4xx 与网络/5xx 失败；修法需要它抛 `VideoApiError(detail, status)`（同文件既有错误类，`Error` 子类，message 不变）。同模块相邻文件、非 ban 路径、1 行改动；按「评审发现成立即修」处理，在此登记以备对账。
+
+## 评审轮次（CI OCR）
+
+- OCR 第 1 轮（run 47132749773）4 条：**medium**（成立，已修 commit `1bf6314f`）——`usePreviewFrame.onError` 对所有失败都调 `onSyncError` 释放 pending，但 `previewFrame` 抛无 status 的 `Error`，分不清「同步 4xx（服务端未启动）」与「网络层失败 / 5xx（可能已 create_task 启动）」；后者释放会让 `previewPending` 归零停轮询、真实出图不被结案 → `previewFrame` 改抛 `VideoApiError`，hook 只对 4xx 释放，网络失败保留原有数据驱动 / 5 分钟兜底（新增 dom 用例：`TypeError` 失败后 spinner 仍在）。**low ×3**：① 组件侧 `untrackPreview` 与 hook `onError` 对同一 query 重复 invalidate → 去掉组件侧，由 hook 统一回读（与 `useRegenerateFrame` 同构）——已修；② 「删起始时间/基线 + 释放」三连在 release effect 内重复三次又新增第四份 → 抽 `settlePreview` 收口——已修；③ 建议在取提交指纹前补 `frame is None` 守卫——**婉拒**：闸内 raw 读盘、两道守卫、取指纹全是同步调用，协程内没有让出点（asyncio 只在 await 处切换），单进程下不存在「读盘之间帧被删」的窗口；他进程写入本就在保证边界之外，加守卫等于为范围外场景写无法在本进程内触达的代码。`useRegenerateFrame.onSyncError` 的同型问题按范围不扩改（它自 2026-11-30 PR3 起即如此，本批只动预览）。
 
 ## 部署顺序（默认不部署）
 
@@ -38,6 +43,7 @@ PR2 先发布前端、再发布 Gateway：新 Gateway 对同帧画面重生在�
 - `cd frontend && pnpm exec vitest run tests/unit/components/workspace/video-gen/preview-sync-409-release.dom.test.tsx`（旧实现）→ `AssertionError: expected 1 to be +0`（409 后 spinner 仍在：pending 未释放）；`visual-version.test.ts` → `2 failed`（同 URL 不同本地路径版本相同；调用点未传路径）
 - 修后：`tests/test_frame_preview_writeback_isolation.py` → `12 passed`；十文件回归（含 `test_frame_regenerate.py` 固定名断言改前缀匹配、`test_ai_image_localize.py`、`test_regen_inherits_preview.py`、`test_preview_*`、`test_video_gen_preview_*`）→ `80 passed`；`tests/test_frame_visual_operation_conflicts.py` → `7 passed`；八文件回归（`test_preview_async_endpoint.py`/`test_preview_all_endpoint.py`/`test_video_gen_preview_concurrency.py`/`test_video_gen_preview_state.py`/`test_video_gen_status_gates.py`/`test_frame_regenerate*.py`）→ `118 passed`；PR1 套件 → `74 passed`
 - 前端定向 `vitest run`（`preview-sync-409-release.dom` / `usePreviewTracker` / `previewAll` / `visual-version` / `legacy-preview-backend-wiring.dom` / `storyboard-no-auto-preview.dom`）→ `6 files, 40 passed`；`pnpm typecheck` → 无错误
+- 评审修复后（`1bf6314f`）：`preview-sync-409-release.dom.test.tsx` 新增「网络层失败（`TypeError`）→ pending 保留、按钮仍禁用」用例（修前 RED：`expected +0 to be 1`）→ `2 passed`；前端定向 5 文件 → `35 passed`；`tests/unit/core/video-gen` → `35 files, 312 passed`；`cd frontend && pnpm check` → `0 errors`（120 warnings，均存量）；`pnpm test` → `Test Files 325 passed, Tests 2581 passed`（backend 未动，不重跑）
 - 变异验证（每个变异点各自 RED，`git checkout --` 还原后 GREEN）：(a) 预览恢复 `asset_tag=None` → Task 3A Step 1 组 `4 failed`；(b) 移除提交点复核（`if False and now != fingerprint`）→ 四个让位用例 `4 failed`；(c) 读盘移回排队之前 → `test_queued_preview_uses_prompt_changed_while_queued` 红（`1 failed, 3 passed`——其余三例由闸内重跑的守卫独立兜住）；(d) 同时移除单帧双向互斥与 `/preview-all` 入口 409 及 `_one` 重查 → `5 failed, 2 passed`；(e) 版本去掉本地路径 → `1 failed | 5 passed`。还原后 `test_frame_preview_writeback_isolation.py` + `test_frame_visual_operation_conflicts.py` → `19 passed`，`visual-version.test.ts` → `6 passed`
 - `cd backend && uv run pytest tests/ -q`（全量，后台 514s，`85c53171`）→ `11112 passed, 105 skipped, 555 warnings`
 - `cd frontend && pnpm check` → `0 errors`（122 warnings 均为存量；本批文件的 warning 已清）；`pnpm test` → `Test Files 325 passed, Tests 2580 passed`
