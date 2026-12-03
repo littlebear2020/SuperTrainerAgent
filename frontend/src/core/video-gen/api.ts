@@ -383,7 +383,9 @@ export async function previewFrame(
   );
   if (!res.ok) {
     const detail = await readFastApiErrorDetail(res, "Failed to preview frame");
-    throw new Error(detail);
+    // 带 status：调用方据此区分「同步 4xx（服务端未启动）」与「5xx（可能已启动）」——
+    // 只有前者才立即释放 pending（2026-12-03 分镜画面隔离）
+    throw new VideoApiError(detail, res.status);
   }
   return res.json();
 }

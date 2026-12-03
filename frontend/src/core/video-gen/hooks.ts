@@ -617,15 +617,19 @@ export function usePreviewFrame(
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
     },
-    // 异步化后此处只剩 400/404/409 校验错误（生成失败改走帧上 preview_error 字段）
+    // 异步化后此处只剩入口校验错误（生成失败改走帧上 preview_error 字段）与网络层失败
     onError: (err, i) => {
-      // 2026-12-03 分镜画面隔离：同步 409（如同帧画面重生在途）——onMutate 已把帧记进 pending 并
-      // 乐观清掉 preview 状态，不会有 storyboard 变化到来 → 立即释放，不等 5 分钟超时兜底
-      opts?.onSyncError?.(i);
+      // 2026-12-03 分镜画面隔离：同步 4xx（如同帧画面重生在途的 409）——服务端确未启动预览，
+      // onMutate 已把帧记进 pending 并乐观清掉 preview 状态、不会有 storyboard 变化到来 → 立即释放，
+      // 不等 5 分钟超时兜底。网络层失败 / 5xx 不释放：服务端可能已 create_task 启动，真实出图要靠
+      // 后续轮询结案（释放会让 previewPending 归零停轮询、丢掉结果）——保留原有数据驱动 / 超时兜底。
+      const isSyncReject =
+        err instanceof VideoApiError && err.status >= 400 && err.status < 500;
+      if (isSyncReject) opts?.onSyncError?.(i);
       toast.error(
         `预览图生成失败：${err instanceof Error ? err.message : "未知错误"}`,
       );
-      // onMutate 乐观清掉的 preview 状态由服务端真值回读恢复（同步错误时服务端没改状态）
+      // 回读服务端真值：同步错误时恢复被乐观清掉的状态；网络失败时大概率读到 running
       void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
     },
   });
