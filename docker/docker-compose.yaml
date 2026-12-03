@@ -1,6 +1,7 @@
 # DeerFlow 单机 quickstart（make up）
-# 定位：单机快速体验拓扑——七服务单副本（nginx/frontend/gateway/ppt-converter/
-# production-worker/remotion-worker + profiles 门控的 provisioner）。
+# 定位：单机快速体验拓扑——默认四服务单副本（nginx/frontend/gateway/
+# production-worker）+ legacy profile 门控的 ppt-converter/remotion-worker
+# （默认不构建不启动，`--profile legacy` 启用）+ k8s profile 门控的 provisioner。
 # 生产部署以 docker/docker-compose-deploy.yaml 为准（多副本+资源档）；
 # 本地开发用 docker/docker-compose-dev.yaml（make docker-start）。
 #
@@ -10,7 +11,8 @@
 #   DEER_FLOW_EXTENSIONS_CONFIG_PATH — path to extensions_config.json
 #   DEER_FLOW_DOCKER_SOCKET          — Docker socket path, default /var/run/docker.sock
 #   DEER_FLOW_REPO_ROOT              — repo root (used for skills host path in DooD)
-#   PPT_CONVERTER_SECRET             — required（:? 校验），生成：openssl rand -hex 32
+#   PPT_CONVERTER_SECRET             — 仅 `--profile legacy` 启用 ppt-converter 时相关（可选；
+#                                      留空则转换服务 fail-closed 返回 401），生成：openssl rand -hex 32
 #
 # Tracing 默认 Langfuse（compose.langfuse.yaml，端口仅绑 127.0.0.1）；
 # 历史 LangSmith 环境变量已无消费（LANGSMITH_* 为遗留命名，见 .env.example 注记）。
@@ -120,9 +122,10 @@ services:
       # worker 池探测（缺 WORKER_HEALTH_URL 时 gateway 回落 localhost:8040 必败，
       # video-gen caps 探测降级——审计 §12-1）。默认值与 worker_probe.py 一致，显式留档。
       - WORKER_HEALTH_URL=${WORKER_HEALTH_URL:-http://production-worker:8040}
-      - REMOTION_WORKER_HEALTH_URL=${REMOTION_WORKER_HEALTH_URL:-http://remotion-worker:8040}
-      - PPT_CONVERTER_URL=${PPT_CONVERTER_URL:-http://ppt-converter:8030}
-      - PPT_CONVERTER_SECRET=${PPT_CONVERTER_SECRET:?PPT_CONVERTER_SECRET must be set (generate with openssl rand -hex 32)}
+      # REMOTION_WORKER_HEALTH_URL / PPT_CONVERTER_URL / PPT_CONVERTER_SECRET 不再显式设置
+      # （2026-12-03 legacy profile 门控）：代码默认值与原值完全相同
+      # （http://remotion-worker:8040、http://ppt-converter:8030、密钥空），行为不变；
+      # 残留 `:?` 会让无密钥环境的所有 compose 命令 exit 1。需要覆盖时经 env_file（../.env）传入。
     env_file:
       - ../.env
     extra_hosts:
@@ -137,16 +140,21 @@ services:
       start_period: 60s
       retries: 5
 
-  # ── PPT Converter Sidecar（单副本；生产 4 副本见 deploy compose）──────────
-  # LibreOffice + poppler 独立容器，Gateway 按需调用（ppt_extract.py）。
+  # ── PPT Converter Sidecar（legacy profile；生产 4 副本见 deploy compose）──────
+  # LibreOffice + poppler 独立容器，Gateway 按需调用（ppt_extract.py）：本地
+  # LibreOffice 优先，失败/超时 120s 才回退本服务。默认不启动；启用 =
+  # `docker compose --profile legacy up -d ppt-converter`（需 .env 提供 PPT_CONVERTER_SECRET）。
   ppt-converter:
+    profiles: ["legacy"]
     build:
       context: ../
       dockerfile: docker/ppt-converter/Dockerfile
     container_name: deer-flow-ppt-converter
     environment:
       - TZ=Asia/Shanghai
-      - PPT_CONVERTER_SECRET=${PPT_CONVERTER_SECRET:?PPT_CONVERTER_SECRET must be set (generate with openssl rand -hex 32)}
+      # `:-` 而非 `:?`：未激活 profile 的服务同样参与插值，残留 :? 会让无密钥环境的
+      # 所有 compose 命令 exit 1；空值时转换服务自身 fail-closed 返回 401。
+      - PPT_CONVERTER_SECRET=${PPT_CONVERTER_SECRET:-}
     networks:
       - deer-flow
     restart: unless-stopped
@@ -191,10 +199,12 @@ services:
       timeout: 5s
       retries: 3
 
-  # ── Remotion Worker（remotion 池单副本；quickstart 缩减档）────────────────
+  # ── Remotion Worker（remotion 池；legacy profile，默认不启动；quickstart 缩减档）──
   # init=true 收割渲染超时的 Chrome 孤儿进程；platform amd64 对齐 chrome 缓存包
-  #（Apple Silicon 走 Rosetta，与生产镜像同构）。
+  #（Apple Silicon 走 Rosetta，与生产镜像同构）。仅服务 remotion_course /
+  # remotion_still；启用 = `docker compose --profile legacy up -d remotion-worker`。
   remotion-worker:
+    profiles: ["legacy"]
     init: true
     build:
       # ⚠️ 上下文必须是仓库根（COPY video-templates/course-standard）

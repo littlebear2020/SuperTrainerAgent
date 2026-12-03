@@ -21,13 +21,16 @@
 #   ├── skills/custom/          # Custom skills (can be empty dir)
 #   └── .deer-flow/             # Runtime data (agents/, data/)
 #
-# Services (C7 2026-10-05 更新实况；2026-10-12 计数修正——六服务拓扑):
+# Services (C7 2026-10-05 更新实况；2026-12-03 legacy profile 门控——默认四服务 + 两个 legacy 服务):
 #   - nginx:              Reverse proxy on port 2026
 #   - frontend:           Next.js production server on :3000
 #   - gateway:            FastAPI Gateway + agent runtime on :8001
-#   - ppt-converter:      LibreOffice sidecar (4 replicas)
 #   - production-worker:  ffmpeg 池 (3 replicas)
-#   - remotion-worker:    remotion 渲染池 (1 replica)
+#   legacy profile（默认不构建不启动；定义与镜像保留，回滚 = `docker compose --profile legacy up -d <服务>`）:
+#   - ppt-converter:      LibreOffice sidecar (4 replicas)——网关自带 LibreOffice，本地转换优先，
+#                         本地失败/超时 120s 才回退 sidecar；7 天零请求实证见部署容量计划 G5
+#   - remotion-worker:    remotion 渲染池 (1 replica)——仅服务 remotion_course / remotion_still
+#   ⚠️ `up -d` 不会停掉已在跑的 legacy 容器，下线须显式 `--profile legacy stop/rm <服务>`。
 
 services:
   # ── PPT Converter Sidecar ──────────────────────────────────────────────
@@ -39,10 +42,15 @@ services:
   # 不存在，Flask threaded 突发时每副本无界 spawn soffice（每个 0.5~2G）。
   # mem_limit 3g：每副本最多 2 个 soffice 并发 × ~1.5G 峰值 + 余量（此前无上限）。
   ppt-converter:
+    # legacy profile：默认不构建不启动。7 天零请求实证（2026-12-03 G5）后下线；
+    # 回滚 = `docker compose --profile legacy up -d ppt-converter`（镜像与定义保留）。
+    profiles: ["legacy"]
     image: ${PPT_CONVERTER_IMAGE:-littlebear2016/deerflow-ppt-converter:latest}
     environment:
       - TZ=Asia/Shanghai
-      - PPT_CONVERTER_SECRET=${PPT_CONVERTER_SECRET:?PPT_CONVERTER_SECRET must be set (generate via deploy script or .env)}
+      # `:-` 而非 `:?`：未激活 profile 的服务同样参与插值（D2 实证），残留 :? 会让
+      # 无密钥环境的所有 compose 命令 exit 1；空值时转换服务自身 fail-closed 返回 401。
+      - PPT_CONVERTER_SECRET=${PPT_CONVERTER_SECRET:-}
       - PPT_CONVERTER_MAX_CONCURRENT=2
     networks:
       - deer-flow
@@ -139,8 +147,10 @@ services:
       # built-in DNS) instead of Docker's default bridge, which can't egress on
       # the company server (PMTU black hole). Empty/unset keeps default behavior.
       - DEER_FLOW_SANDBOX_NETWORK=deerflow-deploy_deer-flow
-      - PPT_CONVERTER_URL=http://ppt-converter:8030
-      - PPT_CONVERTER_SECRET=${PPT_CONVERTER_SECRET:?PPT_CONVERTER_SECRET must be set (generate via deploy script or .env)}
+      # ppt-converter sidecar 已转 legacy profile（默认不启动）：代码默认 URL 仍为
+      # http://ppt-converter:8030、密钥默认空（converter fail-closed 401）。PPT 转换
+      # 走网关本地 LibreOffice，本地失败/超时 120s 才回退 sidecar。回滚只需
+      # `--profile legacy up -d ppt-converter` + .env 里的 PPT_CONVERTER_SECRET。
       # Trust nginx proxy IPs so rate-limiters use X-Real-IP
       - AUTH_TRUSTED_PROXIES=172.0.0.0/8
       # Cap Gateway's ffmpeg thread pool at 4 (vs default min(8,cpu)). The Gateway
@@ -172,16 +182,19 @@ services:
   # ── Production Worker ──────────────────────────────────────────────────
   # ffmpeg video composition in an isolated container.
   # Polls SQLite DB for composing tasks, runs ffmpeg pipeline.
-  # 32-core tier（2026-08-28 调优）：3 replicas × MAX_CONCURRENT_TASKS=3 = 9 concurrent
-  # compositions。规模账：10~20 用户 × 2~3 任务 = 20~30 并发任务，旧档 3×2=6 槽必排队。
-  # CPU（诚实账）：xfade 每任务 2~4 核，9 槽峰值 18~36 核——区间**上限超 32 物理核**，
-  # 且还要与 gateway（uvicorn+FFMPEG_MAX_WORKERS=4）、4×ppt、nginx、DooD 沙箱共存；
-  # 高峰同慢的风险真实存在，盯 worker_task_duration_seconds p95，恶化即回落 MCT=2。
-  # 内存（硬顶账，非消费量）：worker 3×8=24G + gateway 20G + ppt 4×3=12G = 56G/64G；
-  # 剩余 8G 给 frontend/nginx/docker/OS——DooD 沙箱容器经 docker.sock 动态创建**无
-  # 上限**，agent 重负载时须另行监控（mem_limit 是上限不是预留，典型消费远低于此）。
-  # 64 核/128G 升级档（未来）：replicas 6 × MAX_CONCURRENT_TASKS=3~4 = 18~24 槽，
-  # 先按 9 槽跑一周，用监控门禁（worker_task_duration_seconds p95 + CPU）确认后再升。
+  # 3 replicas × MAX_CONCURRENT_TASKS=3 = 9 concurrent compositions（2026-08-28 由 3×2 调优）。
+  # 规模账：10~20 用户 × 2~3 任务 = 20~30 并发任务，旧档 3×2=6 槽必排队。
+  # CPU（诚实账；机器 48 核 / 188G，2026-12-03 取证）：xfade 每任务 2~4 核，9 槽峰值
+  # 18~36 核，在物理核之内有余量，但还要与 gateway（uvicorn+FFMPEG_MAX_WORKERS=4）、nginx、
+  # DooD 沙箱共存；高峰同慢的风险盯 worker_task_duration_seconds p95，恶化即回落 MCT=2。
+  # 内存（硬顶账，非消费量；legacy 服务下线后）：worker 3×8=24G + gateway 20G = 44G
+  # （下线前另有 ppt 4×3=12G + remotion 10G，合计 66G）；其余给 frontend/nginx/docker/OS
+  # 与 DooD 沙箱——沙箱容器经 docker.sock 动态创建，每个 6g 硬顶且不是预留（10 个活跃
+  # 最坏 60G+），shm 用量计入同一 cgroup，agent 重负载时须另行监控（mem_limit 是上限
+  # 不是预留，典型消费远低于此）。
+  # 扩容（4 副本 × 3 槽）本批不做：2026-12-03 取证槽位不饱和（约 3 天 5 个合成任务，
+  # 槽位利用率约 0.03%），触发条件（出现排队或利用率 >20%）见
+  # docs/plans/pending/2026-12-03-production-worker-scale-out-plan.md；届时只加副本、不加 CPU 配额。
   # NOTE: no static WORKER_ID — worker.py reads os.environ["HOSTNAME"]
   # (compose assigns unique hostname per replica, e.g. deer-flow-worker-1/2/3).
   production-worker:
@@ -228,6 +241,10 @@ services:
   # ⚠️ 128G 硬件到位为绝对前置（第三轮用户确认取消 64G 过渡配置）——4C/7.5G
   # 测试机禁止按本档部署（D21：功能验证须用测试计划 §2 降级 override）。
   remotion-worker:
+    # legacy profile：默认不构建不启动。线上无存量 remotion_course 任务（G2=a，
+    # 2026-12-03 SQL 复核）后下线；重新启用前必须先给非 create 入口补池探测
+    # （Q10：/recompose、/render、/still-preview 及自动重合成无保护）。
+    profiles: ["legacy"]
     # T-G1（R24）：init=true 收割孙进程——渲染超时 subprocess 只杀 npx，
     # Chrome headless 孤儿进程会耗尽内存
     init: true
