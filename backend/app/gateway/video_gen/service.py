@@ -4895,7 +4895,9 @@ class VideoGenService(BaseTaskService):
         GET storyboard 返回磁盘原始 dict，额外键 preview_error 对前端可见。
         """
         task_dir = (Path(self._storage_dir) / user_id / "tasks" / task_id).resolve()
-        msg = f"{type(exc).__name__}: {exc}"[:200]
+        # PreviewSupersededError（提交点复核让位）的文案本身就是完整的用户可读句子，前端原样展示
+        # preview_error——不再带异常类名前缀（PR #82 OCR 第 2 轮）；其余异常沿用「类名: 原文」。
+        msg = (str(exc) if isinstance(exc, PreviewSupersededError) else f"{type(exc).__name__}: {exc}")[:200]
 
         def _updater(data: dict) -> None:
             for f in data.get("frames", []):
