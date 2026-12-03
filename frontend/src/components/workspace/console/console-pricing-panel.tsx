@@ -10,6 +10,7 @@ import {
   useConfirm,
 } from "@/components/workspace/dialog-provider";
 import { ConsoleApiError } from "@/core/console/api";
+import { consoleErrorMessage } from "@/core/console/errors";
 import {
   useModelPricing,
   useUpdateModelPricing,
@@ -29,6 +30,8 @@ import { useModels } from "@/core/models/hooks";
 interface Props {
   /** Whether the panel may render at all. Callers must gate on admin. */
   enabled: boolean;
+  section?: "model" | "media";
+  onSectionChange?: (section: "model" | "media") => void;
 }
 
 interface RowState {
@@ -58,10 +61,31 @@ function isUnpriced(row: RowState): boolean {
  * patch). The payload therefore includes every model, even unedited ones,
  * so a save never accidentally clears a price.
  */
-export function ConsolePricingPanel({ enabled }: Props) {
+export function ConsolePricingPanel({
+  enabled,
+  section,
+  onSectionChange,
+}: Props) {
   const { t } = useI18n();
   const c = t.console;
-  const { models } = useModels({ enabled });
+  const [internalSection, setInternalSection] = useState<"model" | "media">(
+    section ?? "model",
+  );
+  const activeSection = section ?? internalSection;
+  const handleSectionChange = (next: "model" | "media") => {
+    if (onSectionChange) {
+      onSectionChange(next);
+    } else {
+      setInternalSection(next);
+    }
+  };
+
+  const {
+    models,
+    isLoading: modelsLoading,
+    error: modelsError,
+    refetch: refetchModels,
+  } = useModels({ enabled });
   const pricingQuery = useModelPricing(enabled);
   const updateMutation = useUpdateModelPricing();
   const mediaPricingQuery = useMediaPricing(enabled);
@@ -310,36 +334,14 @@ export function ConsolePricingPanel({ enabled }: Props) {
 
   if (!enabled) return null;
 
-  // 503: memory backend has no SQL database.
-  if (
+  const isPricing503 =
     pricingQuery.error instanceof ConsoleApiError &&
-    pricingQuery.error.status === 503
-  ) {
-    return (
-      <div
-        data-testid="pricing-panel"
-        className="text-muted-foreground rounded-xl border p-4 text-xs"
-      >
-        {c.pricingNoDatabase}
-      </div>
-    );
-  }
+    pricingQuery.error.status === 503;
 
-  if (pricingQuery.isLoading || !editing) {
-    return (
-      <div
-        data-testid="pricing-panel"
-        className="text-muted-foreground rounded-xl border p-4 text-xs"
-      >
-        {c.loading}
-      </div>
-    );
-  }
-
-  const names = Object.keys(editing).sort();
+  const names = editing ? Object.keys(editing).sort() : [];
 
   // Determine the global currency from the first row (after overrides).
-  const globalCurrency = editing[names[0]!]?.currency ?? "CNY";
+  const globalCurrency = editing?.[names[0]!]?.currency ?? "CNY";
 
   const updateField = (name: string, field: keyof RowState, value: string) => {
     setOverrides((prev) => ({
@@ -442,46 +444,125 @@ export function ConsolePricingPanel({ enabled }: Props) {
 
   return (
     <section data-testid="pricing-panel" className="flex flex-col gap-3">
-      <div>
-        <h2 className="text-sm font-medium">{c.pricingTitle}</h2>
-        <p className="text-muted-foreground text-xs">{c.pricingSubtitle}</p>
+      <div className="flex gap-1" data-testid="pricing-view-tabs">
+        <button
+          type="button"
+          data-testid="pricing-view-model"
+          onClick={() => handleSectionChange("model")}
+          className={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+            activeSection === "model"
+              ? "bg-primary text-primary-foreground"
+              : "text-muted-foreground hover:bg-muted"
+          }`}
+        >
+          {c.pricingTitle}
+        </button>
+        <button
+          type="button"
+          data-testid="pricing-view-media"
+          onClick={() => handleSectionChange("media")}
+          className={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+            activeSection === "media"
+              ? "bg-primary text-primary-foreground"
+              : "text-muted-foreground hover:bg-muted"
+          }`}
+        >
+          {c.mediaPricingTitle}
+        </button>
       </div>
 
-      <div className="bg-card/60 overflow-hidden rounded-xl border">
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead className="text-muted-foreground border-b">
-              <tr>
-                <th className="px-3 py-2.5 text-left font-medium">Model</th>
-                <th className="px-3 py-2.5 text-left font-medium">
-                  {c.pricingCurrency}
-                </th>
-                <th className="px-3 py-2.5 text-right font-medium">
-                  {c.pricingInputPrice}
-                </th>
-                <th className="px-3 py-2.5 text-right font-medium">
-                  {c.pricingOutputPrice}
-                </th>
-                <th className="px-3 py-2.5 text-right font-medium">
-                  {c.pricingCacheHitPrice}
-                </th>
-                <th className="px-3 py-2.5 text-center font-medium">Source</th>
-              </tr>
-            </thead>
-            <tbody>
-              {names.map((name) => {
-                const row = editing[name]!;
-                return (
-                  <tr
-                    key={name}
-                    className="border-b last:border-0"
-                    data-testid={`pricing-row-${name}`}
+      <div
+        data-testid="pricing-section-model"
+        hidden={activeSection !== "model"}
+        aria-hidden={activeSection !== "model"}
+        className="flex flex-col gap-3"
+      >
+        <div>
+          <h2 className="text-sm font-medium">{c.pricingTitle}</h2>
+          <p className="text-muted-foreground text-xs">{c.pricingSubtitle}</p>
+        </div>
+
+        {isPricing503 ? (
+          <div className="text-muted-foreground rounded-xl border p-4 text-xs">
+            {c.pricingNoDatabase}
+          </div>
+        ) : (pricingQuery.isLoading || modelsLoading) && !editing ? (
+          <div className="text-muted-foreground rounded-xl border p-4 text-xs">
+            {c.loading}
+          </div>
+        ) : Boolean(pricingQuery.error) && !editing ? (
+          <div
+            data-testid="model-pricing-error"
+            className="flex items-center justify-center gap-2 rounded-xl border p-4 text-xs"
+          >
+            <span className="text-muted-foreground">
+              {consoleErrorMessage(pricingQuery.error, c)}
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => pricingQuery.refetch()}
+            >
+              {c.retry}
+            </Button>
+          </div>
+        ) : editing ? (
+          <>
+            {Boolean(modelsError) && (
+              <div
+                data-testid="pricing-models-roster-error"
+                className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
+              >
+                <span>{c.pricingModelsRosterError}</span>
+                {refetchModels && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-6 text-[11px]"
+                    onClick={() => void refetchModels()}
                   >
-                    <td className="px-3 py-2 font-mono">{name}</td>
-                    {/* C7：币种输入不再藏在行内（改任一行静默覆盖全表的误导
-                        UX）--行内只读展示，全表唯一的币种控制在保存按钮旁。 */}
-                    <td className="text-muted-foreground px-3 py-2 font-mono text-xs">
-                      {row.currency}
+                    {c.retry}
+                  </Button>
+                )}
+              </div>
+            )}
+            <div className="bg-card/60 overflow-hidden rounded-xl border">
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="text-muted-foreground border-b">
+                    <tr>
+                      <th className="px-3 py-2.5 text-left font-medium">
+                        Model
+                      </th>
+                      <th className="px-3 py-2.5 text-left font-medium">
+                        {c.pricingCurrency}
+                      </th>
+                      <th className="px-3 py-2.5 text-right font-medium">
+                        {c.pricingInputPrice}
+                      </th>
+                      <th className="px-3 py-2.5 text-right font-medium">
+                        {c.pricingOutputPrice}
+                      </th>
+                      <th className="px-3 py-2.5 text-right font-medium">
+                        {c.pricingCacheHitPrice}
+                      </th>
+                      <th className="px-3 py-2.5 text-center font-medium">
+                        Source
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {names.map((name) => {
+                      const row = editing[name]!;
+                      return (
+                        <tr
+                          key={name}
+                          className="border-b last:border-0"
+                          data-testid={`pricing-row-${name}`}
+                        >
+                          <td className="px-3 py-2 font-mono">{name}</td>
+                          <td className="text-muted-foreground px-3 py-2 font-mono text-xs">
+                            {row.currency}
                     </td>
                     <td className="px-3 py-2 text-right tabular-nums">
                       <Input
@@ -577,17 +658,53 @@ export function ConsolePricingPanel({ enabled }: Props) {
           </Button>
         </div>
       </div>
+          </>
+        ) : null}
+      </div>
 
-      {/* C2/D1: Media pricing section */}
-      {mediaEntries.length > 0 && (
-        <div className="flex flex-col gap-2">
-          <div>
-            <h3 className="text-sm font-medium">{c.mediaPricingTitle}</h3>
-            <p className="text-muted-foreground text-xs">
-              {c.mediaPricingSubtitle}
-            </p>
+      {/* C2/D1: Media pricing section (always mounted; visibility controlled via hidden) */}
+      <div
+        data-testid="pricing-section-media"
+        hidden={activeSection !== "media"}
+        aria-hidden={activeSection !== "media"}
+        className="flex flex-col gap-2"
+      >
+        <div>
+          <h3 className="text-sm font-medium">{c.mediaPricingTitle}</h3>
+          <p className="text-muted-foreground text-xs">
+            {c.mediaPricingSubtitle}
+          </p>
+        </div>
+        {mediaPricingQuery.isLoading && !mediaPricingQuery.data ? (
+          <div className="text-muted-foreground rounded-xl border p-4 text-xs">
+            {c.loading}
           </div>
-          <div className="bg-card/60 overflow-hidden rounded-xl border">
+        ) : Boolean(mediaPricingQuery.error) && !mediaPricingQuery.data ? (
+          <div
+            data-testid="media-pricing-error"
+            className="flex items-center justify-center gap-2 rounded-xl border p-4 text-xs"
+          >
+            <span className="text-muted-foreground">
+              {consoleErrorMessage(mediaPricingQuery.error, c)}
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => mediaPricingQuery.refetch()}
+            >
+              {c.retry}
+            </Button>
+          </div>
+        ) : mediaEntries.length === 0 ? (
+          <div
+            data-testid="media-pricing-empty"
+            className="text-muted-foreground rounded-xl border p-6 text-center text-xs"
+          >
+            {c.mediaPricingEmpty}
+          </div>
+        ) : (
+          <>
+            <div className="bg-card/60 overflow-hidden rounded-xl border">
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead className="text-muted-foreground border-b">
@@ -719,19 +836,22 @@ export function ConsolePricingPanel({ enabled }: Props) {
               </table>
             </div>
           </div>
-          <div className="flex items-center justify-end gap-2">
-            <Button
-              size="sm"
-              className="h-7 text-xs"
-              disabled={mediaUpdateMutation.isPending}
-              onClick={handleMediaSave}
-              data-testid="media-pricing-save"
-            >
-              {mediaUpdateMutation.isPending ? c.pricingSaving : c.pricingSave}
-            </Button>
-          </div>
-        </div>
-      )}
+            <div className="flex items-center justify-end gap-2">
+              <Button
+                size="sm"
+                className="h-7 text-xs"
+                disabled={mediaUpdateMutation.isPending}
+                onClick={handleMediaSave}
+                data-testid="media-pricing-save"
+              >
+                {mediaUpdateMutation.isPending
+                  ? c.pricingSaving
+                  : c.pricingSave}
+              </Button>
+            </div>
+          </>
+        )}
+      </div>
     </section>
   );
 }

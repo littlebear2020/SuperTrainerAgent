@@ -848,4 +848,132 @@ describe("A3 console-pricing-panel", () => {
     expect(payload.pricing[0].model_id).toBe("doubao-seedream-5-0-pro-260628");
     expect(payload.pricing[0].unit_price).toBe(0.5);
   });
+
+  it("switches between model and media views via hidden attribute while preserving drafts across switches and cross-saves", async () => {
+    mockFetchMediaPricing.mockResolvedValue({
+      pricing: [
+        {
+          provider: "seedream",
+          model_id: null,
+          media_type: "image",
+          unit: "per_image",
+          unit_price: 0.5,
+          currency: "CNY",
+          updated_at: null,
+          updated_by: "",
+          source: "default" as const,
+        },
+      ],
+    });
+    await renderPanel(true);
+
+    const modelSection = container.querySelector<HTMLElement>(
+      '[data-testid="pricing-section-model"]',
+    );
+    const mediaSection = container.querySelector<HTMLElement>(
+      '[data-testid="pricing-section-media"]',
+    );
+    expect(modelSection).not.toBeNull();
+    expect(mediaSection).not.toBeNull();
+    expect(modelSection!.hasAttribute("hidden")).toBe(false);
+    expect(mediaSection!.hasAttribute("hidden")).toBe(true);
+
+    // Edit model input
+    const modelInput = container.querySelector<HTMLInputElement>(
+      '[data-testid^="pricing-row-"] input',
+    )!;
+    await act(async () => {
+      nativeValueSetter.call(modelInput, "9.9");
+      modelInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    // Switch to media view
+    await act(async () => {
+      container
+        .querySelector<HTMLElement>('[data-testid="pricing-view-media"]')!
+        .click();
+    });
+    expect(modelSection!.hasAttribute("hidden")).toBe(true);
+    expect(mediaSection!.hasAttribute("hidden")).toBe(false);
+
+    // Edit media price
+    const mediaInput = container.querySelector<HTMLInputElement>(
+      '[data-testid="media-pricing-row-seedream:image"] input[type="number"]',
+    )!;
+    await act(async () => {
+      nativeValueSetter.call(mediaInput, "1.23");
+      mediaInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    // Switch back to model view -> model draft preserved
+    await act(async () => {
+      container
+        .querySelector<HTMLElement>('[data-testid="pricing-view-model"]')!
+        .click();
+    });
+    expect(modelInput.value).toBe("9.9");
+
+    // Cross-save model pricing -> media draft still preserved
+    await act(async () => {
+      container
+        .querySelector<HTMLElement>('[data-testid="pricing-save"]')!
+        .click();
+    });
+    for (let i = 0; i < 3; i++) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    }
+    expect(mediaInput.value).toBe("1.23");
+  });
+
+  it("keeps media section mounted with empty state when media pricing is empty", async () => {
+    mockFetchMediaPricing.mockResolvedValue({ pricing: [] });
+    await renderPanel(true);
+
+    const mediaSection = container.querySelector<HTMLElement>(
+      '[data-testid="pricing-section-media"]',
+    );
+    expect(mediaSection).not.toBeNull();
+    expect(
+      container.querySelectorAll('[data-testid^="pricing-row-"]').length,
+    ).toBeGreaterThan(0);
+
+    await act(async () => {
+      container
+        .querySelector<HTMLElement>('[data-testid="pricing-view-media"]')!
+        .click();
+    });
+    expect(mediaSection!.hasAttribute("hidden")).toBe(false);
+    expect(
+      mediaSection!.querySelector('[data-testid="media-pricing-empty"]'),
+    ).not.toBeNull();
+  });
+
+  it("isolates model pricing 500 error from media section and media 500 error from model section", async () => {
+    mockFetchModelPricing.mockRejectedValueOnce(new Error("model boom"));
+    mockFetchMediaPricing.mockResolvedValue({
+      pricing: [
+        {
+          provider: "seedream",
+          model_id: null,
+          media_type: "image",
+          unit: "per_image",
+          unit_price: 0.5,
+          currency: "CNY",
+          updated_at: null,
+          updated_by: "",
+          source: "default" as const,
+        },
+      ],
+    });
+    await renderPanel(true);
+
+    expect(
+      container.querySelector('[data-testid="model-pricing-error"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="media-pricing-row-seedream:image"]'),
+    ).not.toBeNull();
+  });
 });

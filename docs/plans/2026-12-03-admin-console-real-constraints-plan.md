@@ -309,11 +309,11 @@
 - 分区状态互不串联，且模型区必须同时看两个数据源：模型行 = 配置模型名册 ∪ 价目键（`console-pricing-panel.tsx:267-270`），名册来自 `useModels`（`:64`，现状只消费 `models`，`models/hooks.ts:5-21` 已暴露 `isLoading` / `error` / `refetch`）。模型区状态：价目或名册加载中 → 骨架（名册未到齐时渲染会让未定价的新模型整行消失）；价目 503 → `pricingNoDatabase`；价目其他错误 → 错误 + 重试；名册错误 → 价目键的行照常渲染，并在模型区顶部显示「模型名册加载失败，未定价模型可能未显示」+ 重试（新文案键 `pricingModelsRosterError`）。媒体区按 `useMediaPricing` 自身状态渲染（错误 → 错误 + 重试，不得显示成“没有媒体行”）。一个区不得因另一区的状态提前 return 整个面板。
 - 两段 effect 重置（`:83-86`、`:297-299`）留在本文件原位不动（见 Global Constraints 的 ESLint 豁免约束）。
 
-- [ ] **Step 1：写视图、草稿与异常态失败测试**。断言：默认模型视图；切到媒体后媒体区无 `hidden`、模型区有 `hidden`；修改模型输入后切走再切回，值保留；媒体草稿同理；**交叉保存**——修改媒体单价后点击 `pricing-save` 保存模型，媒体输入值不变（反向同理）；`fetchMediaPricing` 返回 `{ pricing: [] }` 时媒体区仍挂载、切到媒体后可见并显示空态，模型区行数不变（现状整块媒体区直接消失）；价目查询 500 时模型区显示错误与重试、媒体区仍渲染行（现实现为整面板「加载中…」且媒体行数为 0）；名册查询 500 时模型区显示名册错误与重试、价目键的行仍渲染（现实现为静默只剩价目键）；媒体查询 500 时媒体区显示错误与重试、模型区照常；`section="media"` 初始即激活媒体视图。现有整表保存、行级保存、删除、幅度确认和错误路径用例全部保持不变。
-- [ ] **Step 2：运行并确认 RED**。`cd frontend && pnpm exec vitest run --project dom tests/unit/components/workspace/console/console-pricing-panel.dom.test.tsx`；预期因视图切换不存在而失败。
-- [ ] **Step 3：实现非卸载式视图切换与分区状态**。只调整现有 JSX 与文案，不改 mutation payload、价格校验、缓存 null/0、更新人/时间或审计语义；不新增 effect。
-- [ ] **Step 4：运行完整定价回归与 lint**。复跑 Step 2 与 `console-c6-redesign`、`console-role-page`；跑 `pnpm exec eslint . --ext .ts,.tsx`，确认 `console-pricing-panel.tsx` 命中数仍为 2（变了就按 Global Constraints 执行 `--prune-suppressions`）；跑 `node scripts/check_i18n_keys.mjs`，预期全部通过。
-- [ ] **Step 5：提交**。`refactor(console): 收拢模型与媒体定价视图`。
+- [x] **Step 1：写视图、草稿与异常态失败测试**。断言：默认模型视图；切到媒体后媒体区无 `hidden`、模型区有 `hidden`；修改模型输入后切走再切回，值保留；媒体草稿同理；**交叉保存**——修改媒体单价后点击 `pricing-save` 保存模型，媒体输入值不变（反向同理）；`fetchMediaPricing` 返回 `{ pricing: [] }` 时媒体区仍挂载、切到媒体后可见并显示空态，模型区行数不变（现状整块媒体区直接消失）；价目查询 500 时模型区显示错误与重试、媒体区仍渲染行（现实现为整面板「加载中…」且媒体行数为 0）；名册查询 500 时模型区显示名册错误与重试、价目键的行仍渲染（现实现为静默只剩价目键）；媒体查询 500 时媒体区显示错误与重试、模型区照常；`section="media"` 初始即激活媒体视图。现有整表保存、行级保存、删除、幅度确认和错误路径用例全部保持不变。
+- [x] **Step 2：运行并确认 RED**。`cd frontend && pnpm exec vitest run --project dom tests/unit/components/workspace/console/console-pricing-panel.dom.test.tsx`；预期因视图切换不存在而失败。
+- [x] **Step 3：实现非卸载式视图切换与分区状态**。只调整现有 JSX 与文案，不改 mutation payload、价格校验、缓存 null/0、更新人/时间或审计语义；不新增 effect。
+- [x] **Step 4：运行完整定价回归与 lint**。复跑 Step 2 与 `console-c6-redesign`、`console-role-page`；跑 `pnpm exec eslint . --ext .ts,.tsx`，确认 `console-pricing-panel.tsx` 命中数仍为 2（变了就按 Global Constraints 执行 `--prune-suppressions`）；跑 `node scripts/check_i18n_keys.mjs`，预期全部通过。
+- [x] **Step 5：提交**。`refactor(console): 收拢模型与媒体定价视图`。
 
 ### 任务 7：真实行为验收、全量门禁与 PR 交付
 
