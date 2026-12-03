@@ -69,20 +69,21 @@ export function ConsoleStatCards({ stats, isLoading, error, onRetry }: Props) {
   // 1) numeric -> full-chain accounted cost + breakdown
   // 2) explicit null -> unavailable (e.g. mixed currency guard); never fall back to total_cost
   // 3) omitted (undefined, legacy backend) -> switch card label to legacy chat LLM cost
-  const hasCostAllField = stats?.total_cost_all !== undefined;
+  // Branching on `stats?.total_cost_all` directly lets TS narrow `stats` for us.
+  const costAll = stats?.total_cost_all;
   const breakdown = stats?.cost_breakdown;
   const breakdownHint = `${c.costBreakdownLlm} ${formatCost(breakdown?.llm ?? null, stats?.currency)} · ${c.costBreakdownMedia} ${formatCost(breakdown?.media ?? null, stats?.currency)}`;
 
   let costLabel = c.totalCostAll;
-  let costValue = "—";
-  let costHint = c.costAllUnavailable;
+  let costValue: string;
+  let costHint: string;
 
-  if (hasCostAllField) {
-    if (stats.total_cost_all === null) {
+  if (costAll !== undefined) {
+    if (costAll === null) {
       costValue = "—";
       costHint = c.costAllUnavailable;
     } else {
-      costValue = formatCost(stats.total_cost_all, stats.currency);
+      costValue = formatCost(costAll, stats?.currency);
       costHint = breakdownHint;
     }
   } else {
