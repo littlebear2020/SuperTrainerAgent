@@ -215,11 +215,15 @@ test("mock 自证：不同帧 / 不同代响应体互异、deferred 终态经轮
   expect(body0).not.toBe(body1); // 不同帧字节互异
   const frame1Before = await fetchFrame(page, 1);
 
-  // 重生帧 0：终态排队到之后的轮询（afterPolls 缺省 2），经 UI 轮询落地——deferred 可控
+  // 重生帧 0：终态排队到下一次 storyboard GET（afterPolls: 1），经 UI 轮询落地——deferred 可控
   await clickFrame(page, 0);
   await page.getByTestId("frame-regen-visual").click();
-  await expect(page.getByText(ACCEPTED)).toBeVisible({ timeout: 5_000 });
-  mock.queueRegenOutcome(TASK_ID, 0, { state: "done" });
+  // 受理提示可能同时存在两个 sonner 节点（动画/堆叠渲染），只断言出现；真实契约是恰一次 POST
+  await expect(page.getByText(ACCEPTED).first()).toBeVisible({
+    timeout: 5_000,
+  });
+  expect(mock.regenerateRequests).toHaveLength(1);
+  mock.queueRegenOutcome(TASK_ID, 0, { state: "done", afterPolls: 1 });
   await expect(page.getByText("帧 1 画面已更新")).toBeVisible({
     timeout: 15_000,
   });
@@ -239,6 +243,9 @@ test("mock 自证：不同帧 / 不同代响应体互异、deferred 终态经轮
 test("连续重生 10→13→15→20：各镜保持自己的结果，9/19 不再同图，非目标零刷新零请求", async ({
   page,
 }) => {
+  // 四轮「受理 → 终态 → 缩略图换 src」+ 20 帧预热，CI 慢 runner 上超过 30s 默认超时（PR #83 首跑）；
+  // 每轮等待的都是真实终态，不是固定等待——放宽上限不改变判据
+  test.setTimeout(120_000);
   const mock = mockVideoAPI(page);
   const frames = Array.from({ length: N }, (_, i) => frame(i));
   frames[SHARED_CHILD] = frame(SHARED_CHILD, {
@@ -259,8 +266,10 @@ test("连续重生 10→13→15→20：各镜保持自己的结果，9/19 不再
   for (const [round, idx] of SEQ.entries()) {
     await clickFrame(page, idx);
     await page.getByTestId("frame-regen-visual").click();
-    await expect(page.getByText(ACCEPTED)).toBeVisible({ timeout: 5_000 });
-    mock.queueRegenOutcome(TASK_ID, idx, { state: "done" });
+    await expect(page.getByText(ACCEPTED).first()).toBeVisible({
+      timeout: 5_000,
+    });
+    mock.queueRegenOutcome(TASK_ID, idx, { state: "done", afterPolls: 1 });
     await expect(page.getByText(`帧 ${idx + 1} 画面已更新`)).toBeVisible({
       timeout: 15_000,
     });

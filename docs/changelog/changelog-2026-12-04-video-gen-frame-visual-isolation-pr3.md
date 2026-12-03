@@ -21,6 +21,7 @@
 
 - `cd frontend && pnpm exec vitest run tests/unit/components/workspace/video-gen/video-gen-detail-regen-release.dom.test.tsx tests/unit/components/workspace/video-gen/video-gen-frame-strip-thumb-version.dom.test.tsx`（旧实现）→ `4 failed`（详情页 `stripProps.thumbVersions` 为 undefined ×2；帧条 src 不带按帧 `?v=` ×2）；修后与三个 frame-ops 回归（`frame-ops-panel.dom.test.ts` / `video-gen-frame-ops-panel.dom.test.tsx` / `frame-ops-narration-guard.dom.test.tsx`）同跑 → `5 files, 42 passed`；`pnpm typecheck` → 无错误；`FrameStrip` 旧 prop 无其他调用方
 - E2E（`pnpm exec playwright test tests/e2e/video-gen-frame-visual-isolation.spec.ts --workers=1`，后台）：`-g "mock 自证"` → `1 passed (26.3s)`；完整 spec → `2 passed (42.7s)`；`--repeat-each=3 --workers=1` → `6 passed (1.9m)`
+- PR #83 CI 首跑 e2e 失败：用户序列用例在慢 runner 上超 30s 默认超时（本地约 25–40s；同 job 另两条 agent-showcase 布局用例为与本批无关的重试项）。修法：该用例 `test.setTimeout(120_000)`（每轮等待的仍是真实终态，不改变判据）+ 终态 `afterPolls: 1`；受理提示断言改 `.first()` 并加 `regenerateRequests` 恰 1 次的契约断言（sonner 在动画/堆叠期间会同时渲染两个同文案节点，不是两次 mutate——契约断言证实）。复跑 `--repeat-each=3 --workers=1` → `6 passed (35.1s)`
 - 变异验证：`bumpThumbVersion` 改为任一帧 bump 即全帧换版本（恢复全局 `thumbVersion` 语义）→ Task 4 用例 `2 failed`（`expected { '0': …, '1': …, '2': … } to deeply equal { '1': Any<Number> }` / `{ '2': … }`）；`git checkout --` 还原、工作区干净后重跑 → `8 passed`
 - `cd frontend && pnpm check` → `0 errors`（120 warnings，均存量）；`pnpm test` → `Test Files 326 passed, Tests 2585 passed`；`python3 scripts/check_docs_convention.py` → `OK 仓库治理约定全过`（backend 未动，不重跑）
 - `pre-commit run --files <改动文件>`（本机未装 hooks，手动）→ `eslint / prettier / gitleaks 全 Passed`
