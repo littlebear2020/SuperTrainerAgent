@@ -422,6 +422,11 @@ async def test_recover_stale_tasks_max_retries_exceeded(tmp_path):
 
 class TestWorkerConcurrency:
     _DOCKER_COMPOSE = Path(__file__).resolve().parents[2] / "docker" / "docker-compose-deploy.yaml"
+    _COMPOSE_FILES = (
+        _DOCKER_COMPOSE,
+        Path(__file__).resolve().parents[2] / "docker" / "docker-compose.yaml",
+        Path(__file__).resolve().parents[2] / "docker" / "docker-compose-dev.yaml",
+    )
     _WORKER_PY = Path(__file__).resolve().parents[2] / "docker" / "production-worker" / "worker.py"
 
     def test_max_concurrent_tasks_default(self):
@@ -435,15 +440,24 @@ class TestWorkerConcurrency:
         content = self._DOCKER_COMPOSE.read_text()
         assert "replicas: 3" in content
 
-    def test_docker_compose_ppt_converter_replicas(self):
-        """docker-compose-deploy.yaml has replicas: 4 for ppt-converter (32核档 2026-08-28 调优 3→4)。"""
-        content = self._DOCKER_COMPOSE.read_text()
-        # ppt-converter section: from ppt-converter: to next service header
-        ppt_start = content.index("ppt-converter:")
-        # Find next service (after ppt-converter section ends)
-        next_service = content.index("nginx:", ppt_start)
-        ppt_section = content[ppt_start:next_service]
-        assert "replicas: 4" in ppt_section
+    @pytest.mark.parametrize("compose_file", _COMPOSE_FILES, ids=lambda p: p.name)
+    def test_legacy_services_are_profile_gated(self, compose_file):
+        """ppt-converter / remotion-worker 必须在三份 compose 里都落在 legacy
+        profile 之后：默认部署既不构建也不启动，定义与镜像保留以便一条命令回滚。"""
+        content = compose_file.read_text()
+        for service in ("ppt-converter", "remotion-worker"):
+            section = self._service_section(content, service)
+            profiles = self._profiles_of(section)
+            assert profiles, f"{compose_file.name}: {service} 缺 profiles 门控"
+            assert "legacy" in profiles, f"{compose_file.name}: {service} 不在 legacy profile：{profiles}"
+
+    @pytest.mark.parametrize("compose_file", _COMPOSE_FILES, ids=lambda p: p.name)
+    def test_no_required_converter_secret(self, compose_file):
+        """D2 实证：未激活 profile 的服务同样参与变量插值——任何残留的
+        `PPT_CONVERTER_SECRET:?` 都会让无密钥环境的 compose 命令整体 exit 1。
+        legacy 服务自身用 `:-` 兜底（空值时转换服务 fail-closed 返回 401）。"""
+        content = compose_file.read_text()
+        assert "PPT_CONVERTER_SECRET:?" not in content
 
     def test_docker_compose_video_gen_volume(self):
         """docker-compose-deploy.yaml has video-gen volume for worker."""
@@ -461,6 +475,41 @@ class TestWorkerConcurrency:
         assert "_concurrency.acquire(blocking=False)" in content, "主循环须在 claim 前原子占槽"
         assert "has_slot = _concurrency._value" not in content, "v1 的 _value 预检不得回流（健康检查处的被动读除外）"
         assert 'kwargs={"slot_pre_acquired": True, "slot": slot}' in content, "占得的槽须传给 _run_task（含槽位名，按入口预占配对释放），线程内不得重复阻塞 acquire"
+
+    @staticmethod
+    def _service_section(content: str, service: str) -> str:
+        """按两空格缩进的服务定义行提取指定服务块（不受文件头注释里的
+        服务名或 gateway env 里的 URL 干扰——旧用例用裸 index 正是踩了前者）。"""
+        import re
+
+        m = re.search(rf"\n  {re.escape(service)}:\n(.*?)(?=\n  [a-z][a-z0-9_-]*:|\Z)", content, re.S)
+        assert m, f"compose 里找不到 {service} 服务定义"
+        return m.group(1)
+
+    @staticmethod
+    def _profiles_of(section: str) -> list[str]:
+        """提取服务块里 `profiles:` 的取值（兼容 `["legacy"]` 与块序列两种写法）。
+        只认该键的值，不认块内注释——否则注释里一句「legacy profile」就能让
+        删掉 profiles 行的变异假绿。"""
+        import re
+
+        lines = section.splitlines()
+        for i, ln in enumerate(lines):
+            stripped = ln.strip()
+            if not stripped.startswith("profiles:"):
+                continue
+            inline = stripped[len("profiles:") :].strip()
+            if inline.startswith("["):
+                return re.findall(r"""['"]([^'"]+)['"]""", inline)
+            items: list[str] = []
+            for follow in lines[i + 1 :]:
+                fs = follow.strip()
+                if fs.startswith("- "):
+                    items.append(fs[2:].strip().strip("'\""))
+                elif fs and not fs.startswith("#"):
+                    break
+            return items
+        return []
 
     @staticmethod
     def _worker_service_section(content: str) -> str:
