@@ -528,8 +528,9 @@ async def test_preview_localizes_image_and_marks_dirty_in_ready(tmp_path):
     updated = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
     frame0 = updated["frames"][0]
     assert frame0["visual_url"] == preview_data_uri
-    # P1-E7: 预览图本地化落盘 → local_visual_path 指向新图（修前 H3 清成 None）
-    assert frame0["local_visual_path"] == "visuals/img_0000.png"
+    # P1-E7: 预览图本地化落盘 → local_visual_path 指向新图（修前 H3 清成 None）；
+    # 2026-12-03 分镜画面隔离：预览落操作专属路径 img_NNNN_<tag>，不再原地覆盖固定名共享文件
+    assert frame0["local_visual_path"].startswith("visuals/img_0000_")
     assert (task_dir / frame0["local_visual_path"]).exists(), "本地化文件须真实落盘"
     svc.repo.add_dirty_frame.assert_awaited_once_with("vg_pv", 0)  # ready 态标 dirty
 
