@@ -185,25 +185,11 @@ start() {
         echo -e "${BLUE}Setting DEER_FLOW_ROOT=$DEER_FLOW_ROOT${NC}"
     fi
 
-    # SEC-H5 (2026-09-04): docker-compose-dev.yaml now requires
-    # PPT_CONVERTER_SECRET (`:?`, converter fail-closed). Auto-generate once
-    # for local dev so `docker.sh start` keeps working out of the box; the
-    # same value reaches gateway + converter because both reference this var.
-    _ppt_secret_file="$PROJECT_ROOT/docker/.ppt-converter-secret"
-    if [ -z "$PPT_CONVERTER_SECRET" ]; then
-        if [ -f "$_ppt_secret_file" ]; then
-            export PPT_CONVERTER_SECRET
-            PPT_CONVERTER_SECRET="$(cat "$_ppt_secret_file")"
-        else
-            export PPT_CONVERTER_SECRET
-            PPT_CONVERTER_SECRET="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
-            echo "$PPT_CONVERTER_SECRET" > "$_ppt_secret_file"
-            chmod 600 "$_ppt_secret_file"
-            echo -e "${GREEN}✓ PPT_CONVERTER_SECRET generated → $_ppt_secret_file${NC}"
-        fi
-        echo ""
-    fi
-    
+    # PPT_CONVERTER_SECRET 不再由脚本生成（2026-12-03）：ppt-converter 已转 compose 的
+    # legacy profile（默认不启动，compose 不再 `:?` 校验）。历史（SEC-H5，2026-09-04）：
+    # 此处曾自动生成到 docker/.ppt-converter-secret。需要 sidecar 时在 .env 手工提供密钥
+    # （openssl rand -hex 32）后 `docker compose -f docker/docker-compose-dev.yaml --profile legacy up -d ppt-converter`。
+
     # Ensure config.yaml exists before starting.
     if [ ! -f "$PROJECT_ROOT/config.yaml" ]; then
         if [ -f "$PROJECT_ROOT/config.example.yaml" ]; then
