@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   isNavItemActive,
+  navItemsForRole,
   PALETTE_NAV_ITEMS,
   WORKSPACE_NAV_ITEMS,
 } from "@/core/workspace/nav-routes";
@@ -68,5 +69,35 @@ describe("workspace nav routes", () => {
     expect(isNavItemActive(item("myAssets"), "/workspace/assets", "")).toBe(
       false,
     );
+  });
+
+  it("filters nav items by role and keeps usage and console href/labelKey fixed", () => {
+    const regularItems = navItemsForRole(false);
+    const adminItems = navItemsForRole(true);
+
+    expect(regularItems.map((entry) => entry.href)).toContain(
+      "/workspace/usage",
+    );
+    expect(regularItems.map((entry) => entry.href)).not.toContain(
+      "/workspace/console",
+    );
+    expect(adminItems.map((entry) => entry.href)).toEqual(
+      expect.arrayContaining(["/workspace/usage", "/workspace/console"]),
+    );
+
+    const regularUsage = regularItems.find(
+      (entry) => entry.href === "/workspace/usage",
+    );
+    const adminUsage = adminItems.find(
+      (entry) => entry.href === "/workspace/usage",
+    );
+    const adminConsole = adminItems.find(
+      (entry) => entry.href === "/workspace/console",
+    );
+
+    expect(regularUsage?.labelKey).toBe("consoleSelf");
+    expect(adminUsage?.labelKey).toBe("consoleSelf");
+    expect(adminConsole?.labelKey).toBe("consoleAdmin");
+    expect(adminConsole?.adminOnly).toBe(true);
   });
 });

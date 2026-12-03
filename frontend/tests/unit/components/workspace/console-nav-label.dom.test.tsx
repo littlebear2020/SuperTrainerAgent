@@ -66,7 +66,7 @@ describe("D1 sidebar: console entry label follows the caller's role", () => {
    * (pinned to en-US in beforeEach), not from `initialLocale` — so DOM
    * assertions read from `enUS`.
    */
-  const renderNav = async (systemRole: "user" | "admin"): Promise<string> => {
+  const renderNav = async (systemRole: "user" | "admin"): Promise<void> => {
     await act(async () => {
       root.render(
         <QueryClientProvider client={queryClient}>
@@ -87,32 +87,25 @@ describe("D1 sidebar: console entry label follows the caller's role", () => {
         </QueryClientProvider>,
       );
     });
-
-    const link = container.querySelector('a[href="/workspace/console"]');
-    if (!link) throw new Error("console nav entry did not render");
-    return link.textContent ?? "";
   };
 
-  it("labels the entry 'My usage' for a regular user", async () => {
-    const label = await renderNav("user");
-
-    expect(label).toContain(enUS.sidebar.consoleSelf);
-    expect(label).not.toContain(enUS.sidebar.consoleAdmin);
-  });
-
-  it("labels the entry 'Operations console' for an admin", async () => {
-    const label = await renderNav("admin");
-
-    expect(label).toContain(enUS.sidebar.consoleAdmin);
-  });
-
-  it("still shows the entry to a regular user", async () => {
-    // Product decision D4: everyone keeps the entry; only the wording differs.
-    // A test that only checked the label would pass if the entry vanished.
+  it("shows only 'My usage' pointing to /workspace/usage for a regular user", async () => {
     await renderNav("user");
 
-    expect(
-      container.querySelector('a[href="/workspace/console"]'),
-    ).not.toBeNull();
+    const usageLink = container.querySelector('a[href="/workspace/usage"]');
+    expect(usageLink).not.toBeNull();
+    expect(usageLink?.textContent).toContain(enUS.sidebar.consoleSelf);
+    expect(container.querySelector('a[href="/workspace/console"]')).toBeNull();
+  });
+
+  it("shows both 'My usage' and 'Operations console' for an admin", async () => {
+    await renderNav("admin");
+
+    const usageLink = container.querySelector('a[href="/workspace/usage"]');
+    const consoleLink = container.querySelector('a[href="/workspace/console"]');
+    expect(usageLink).not.toBeNull();
+    expect(usageLink?.textContent).toContain(enUS.sidebar.consoleSelf);
+    expect(consoleLink).not.toBeNull();
+    expect(consoleLink?.textContent).toContain(enUS.sidebar.consoleAdmin);
   });
 });

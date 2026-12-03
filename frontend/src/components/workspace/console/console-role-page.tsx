@@ -1,10 +1,23 @@
 "use client";
 
+import { useRouter } from "next/navigation";
+import { useEffect } from "react";
+
 import { ConsolePage } from "@/components/workspace/console/console-page";
-import { PersonalUsagePage } from "@/components/workspace/usage/personal-usage-page";
-import { useIsConsoleAdmin } from "@/core/console/hooks";
+import { useAuth } from "@/core/auth/AuthProvider";
+
+function RedirectToUsage() {
+  const router = useRouter();
+  useEffect(() => {
+    router.replace("/workspace/usage");
+  }, [router]);
+  return null;
+}
 
 export function ConsoleRolePage() {
-  const isAdmin = useIsConsoleAdmin();
-  return isAdmin ? <ConsolePage /> : <PersonalUsagePage />;
+  const { isAuthenticated, isAdmin } = useAuth();
+  if (!isAuthenticated) {
+    return null;
+  }
+  return isAdmin ? <ConsolePage /> : <RedirectToUsage />;
 }
