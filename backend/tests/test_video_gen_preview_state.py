@@ -70,7 +70,7 @@ async def test_preview_bg_success_running_then_done(tmp_path, monkeypatch):
     monkeypatch.setattr(svc_mod, "_inject_project_character_context", lambda *a, **k: None)
     monkeypatch.setattr(svc_mod, "_warn_if_image_provider_not_i2i", lambda *a, **k: None)
 
-    async def _no_localize(url, frame, task_dir):
+    async def _no_localize(url, frame, task_dir, **kwargs):  # 预览自 2026-12-03 起传 asset_tag（操作专属路径）
         return None
 
     monkeypatch.setattr(ai_image_mod, "_localize_image", _no_localize)

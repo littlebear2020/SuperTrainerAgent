@@ -18,6 +18,7 @@ import os
 import re
 import subprocess
 import time
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -515,6 +516,25 @@ def validate_frame_previewable(task_dir: Path, frame_index: int) -> None:
         raise ValueError(f"Frame {frame_index} not found")
     if not frame.image_prompt:
         raise ValueError("Frame has no image_prompt — cannot preview")
+
+
+# 预览提交指纹（2026-12-03 分镜画面隔离计划 D6）：目标帧的生成输入五字段 + 视觉三字段。快照与提交两端
+# 都用 .get() 从原始 dict 取值（同形），避免解析模型默认值造成误判；值经 sort_keys 序列化以便比较
+# （graphic_spec/visible_* 可能是 dict/list）。
+_PREVIEW_FINGERPRINT_INPUT_KEYS = ("image_prompt", "visual_source", "graphic_spec", "visible_characters", "visible_props")
+_PREVIEW_FINGERPRINT_VISUAL_KEYS = ("visual_url", "local_visual_path", "visual_type")
+PREVIEW_SUPERSEDED_INPUT_MESSAGE = "画面描述或生成设置已修改，本次预览未应用"
+PREVIEW_SUPERSEDED_VISUAL_MESSAGE = "画面已被其他操作更新，本次预览未应用"
+
+
+def _preview_commit_fingerprint(frame_dict: dict) -> tuple[str, ...]:
+    return tuple(json.dumps(frame_dict.get(k), sort_keys=True, ensure_ascii=False, default=str) for k in _PREVIEW_FINGERPRINT_INPUT_KEYS + _PREVIEW_FINGERPRINT_VISUAL_KEYS)
+
+
+class PreviewSupersededError(RuntimeError):
+    """预览提交点复核让位：预览读盘之后、提交之前，目标帧的生成输入或视觉三字段已被改写并落盘——
+    本次预览结果不写回（刚本地化的文件已删），由调用方落 preview_state=error 终态，文案用户可读。
+    只在单 Gateway 进程内、只对提交之前已落盘的改写生效（见 _generate_frame_preview docstring）。"""
 
 
 def _character_ref_paths_from_payload(payload: dict) -> list[str] | None:
@@ -1538,7 +1558,10 @@ def _set_regen_stage(box: list[str] | None, stage: str) -> None:
 
 
 def _delete_unreferenced_ai_visual(task_dir: Path, local_rel: str | None) -> bool:
-    """删除不再被任何帧引用的 AI 本地化视觉文件（见 _AI_VISUAL_PREFIXES）；非 AI 产物/仍被引用 → False。"""
+    """删除不再被任何帧引用的 AI 本地化视觉文件（见 _AI_VISUAL_PREFIXES）；非 AI 产物/仍被引用 → False。
+
+    单镜重生与单帧预览提交后的旧文件清理共用（2026-12-03 分镜画面隔离）：两者都把新素材写到操作专属路径，
+    旧文件只在不再被任何帧引用时删除——仍被拆帧继承的兄弟帧 / 遗留 image_reuse 帧引用的共享旧图保留。"""
     if not local_rel:
         return False
     rel = str(local_rel)
@@ -4700,17 +4723,29 @@ class VideoGenService(BaseTaskService):
 
         I: 与 _regenerate_frame 对齐——补 reference_image_paths（角色一致性）+ size（比例），
         使预览图与最终重生图一致。正式渲染时 AIImageVisualSource.render 仍无条件覆盖 visual_url。
+
+        写回安全（2026-12-03 分镜画面隔离计划 D3/D6）：
+        - 操作专属文件：预览产物落 ``visuals/img_NNNN_<uuid4 hex>.png``，不原地覆盖共享旧图；提交后按全帧
+          引用清理旧 AI 文件（仍被其他帧引用则保留；用户上传/embedded 不删）。
+        - 读盘在取得并发闸之后：排队期间改了画面描述/上传替换/清空描述/删帧，都在重读后按盘面现值处理
+          （重跑两道守卫），不以旧提示词调 Provider、不覆盖排队期间的上传。
+        - 提交点复核：取得闸后对重读的原始帧 dict 取「提交指纹」（生成输入五字段 + 视觉三字段），提交时在
+          storyboard 写锁内用盘面现值重算比对；不一致即让位——不写任何字段、删刚本地化的文件、抛
+          PreviewSupersededError，由调用方落 preview_state=error 终态（文案用户可读）。
+        - 保证边界：预览结果不得覆盖「预览读盘之后、提交之前，目标帧的生成输入或视觉三字段已被改写并落盘」
+          的状态。只在单 Gateway 进程内成立（写锁与 inflight 登记都是进程内）、只对提交之前已落盘的改写生效；
+          提交之后的锁外整文件写回（任务级渲染收尾、QC 降级）、他进程写入、任务级输入（角色三视图/道具表/
+          锚图/风格来源/版式卡）变化不在范围内。
         """
         task = await self.repo.get(task_id, user_id=user_id)
         if task is None:
             raise ValueError("Task not found")
         task_dir = (Path(self._storage_dir) / user_id / "tasks" / task_id).resolve()
+        # 两道守卫留在并发闸之外：同步校验时机不变（入口 400 语义）；取得闸后重读时再重跑一遍（见下）。
         validate_frame_previewable(task_dir, frame_index)
         # 2026-07-29：最内层上传守卫——即便选帧层失效（旧前端、直接调 API），
         # 也不会用 AI 图覆盖用户上传的画面，也不烧生图配额。
         assert_frame_previewable_not_upload(task_dir, frame_index)
-        storyboard = Storyboard.from_dict(json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8")))
-        frame = next((f for f in storyboard.frames if f.index == frame_index), None)
 
         payload = json.loads(task.payload) if isinstance(task.payload, str) else (task.payload or {})
         _inject_project_character_context(self._storage_dir, payload, user_id)
@@ -4722,60 +4757,75 @@ class VideoGenService(BaseTaskService):
         # refs（角色 > 锚图），随后与生成路径同样过 apply_ref_cap（C10）。
         _anchor = _style_anchor_image_from_project(getattr(self, "_storage_dir", None), payload, user_id, task_dir=task_dir)
         _warn_if_image_provider_not_i2i(self._config, payload, task_dir, anchor_path=_anchor)
-        refs = _character_ref_paths_from_payload(payload)
-        # M3：roster 通道生效 → 预览 refs 改走帧级选择（与正式渲染同语义；帧对象在手）
+        # M3：roster 通道（任务级，不依赖帧）——帧级选择在闸内读盘后做（与正式渲染同语义）
         _char_roster = _build_character_roster(payload, storage_dir=getattr(self, "_storage_dir", None))
         _prop_roster = _build_prop_roster(getattr(self, "_storage_dir", None), payload, user_id)
-        if _char_roster or _prop_roster:
-            from .visual_sources.ai_image import _frame_character_ref_paths, _frame_prop_ref_paths
 
-            _prop_refs = [p for p in _frame_prop_ref_paths(frame, _prop_roster) if Path(p).exists()]
-            _char_refs_pv = _frame_character_ref_paths(frame, _char_roster) or []
-            refs = _char_refs_pv + _prop_refs
-        if _anchor:
-            refs = (refs or []) + [_anchor]
-        refs, _anchor_cap = apply_ref_cap(refs)
-        if _anchor_cap.get("truncated"):
-            # C10：预览叉命中截断同样记 sidecar（与 ai_image 合并点同款；本帧 frame_index）
-            record_ref_injection_sidecar(
-                task_dir,
-                frame_index=frame_index,
-                injected_refs=_anchor_cap.get("injected"),
-                truncated=_anchor_cap.get("truncated"),
-                reason=_anchor_cap.get("reason", ""),
-            )
-        # X12（2026-08-28 用户拍板）：预览点同款带名指代声明（与 fill 同模板、同 1:1 纪律）
-        _decl = ""
-        if _char_roster or _prop_roster:
-            from .visual_sources.ai_image import build_image_ref_declaration
-
-            _decl = build_image_ref_declaration(
-                frame,
-                _char_roster,
-                _prop_roster,
-                char_refs=_char_refs_pv,
-                prop_kept=_prop_refs,
-                has_anchor=bool(_anchor),
-                final_refs=refs,
-            )
-        cfg = storyboard.config
-        size = f"{cfg.width}x{cfg.height}"
-        # graphic-native-text（2026-08-17）：graphic 帧预览=最终所见——注入图内文字指令后
-        # 走 AI 生图（文字由模型画进画面；与 fill 同一注入器，预览/成片一致）。
-        # T5b（拍板⑦）：与 fill 同一任务级版式卡（预览/成片版式一致）。
-        preview_prompt = frame.image_prompt or ""
-        if getattr(frame, "visual_source", None) == "graphic" and getattr(frame, "graphic_spec", None):
-            from .visual_sources.graphic_text import inject_graphic_text
-
-            preview_prompt = inject_graphic_text(preview_prompt, frame.graphic_spec, getattr(storyboard, "graphic_layout_card", "") or "")
-        if _decl:
-            preview_prompt = _decl + preview_prompt  # X12：指代声明前置（ref 图分工先于画面描述）
         # E2→T2（2026-08-31 并发化）：并发闸——限 generate_image 同时进数
         # ≤ config preview_all_concurrency（默认 12；E2 3 路保守值已被实测推翻）。
         # E7（2026-08-21）：预览图跟随任务级生图模型——make_ai_image(payload.image_provider)
         # 与正式渲染同源（AC6：选 seedream-360 的任务预览图确为该模型所出）。
         # None → make_ai_image 返回 config 默认实例，行为与修前完全一致。
+        # 2026-12-03：读盘移到取得闸之后——排队等待位于「读盘」与「生成」之间，排队期间改描述/
+        # 上传替换/清空描述/删帧都会被旧快照吞掉（旧提示词白花一次生成、上传结果被覆盖）。闸内这段是
+        # 纯本地同步计算，不增加对 Provider 的持锁时长；信号量「只限 generate_image 并发数」的语义不变。
         async with _get_preview_sem(getattr(self._config, "preview_all_concurrency", None)):
+            raw = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
+            storyboard = Storyboard.from_dict(raw)
+            frame = next((f for f in storyboard.frames if f.index == frame_index), None)
+            raw_frame = next((f for f in raw.get("frames", []) if isinstance(f, dict) and f.get("index") == frame_index), None)
+            # 重读后重新保证三条可预览语义（帧存在 / 当前 image_prompt 非空 / 非用户上传素材）：排队期间
+            # 可能已变。重跑两道守卫（各自读盘，文案与入口一致）——只重跑上传守卫不够：排队期间 image_prompt
+            # 可能被清空（PUT 对它没有非空校验），否则会以空提示词调用付费 Provider，而提交指纹取自重读之后、
+            # 拦不住它。校验不过则不生成，按既有不可预览错误落 preview_error。
+            validate_frame_previewable(task_dir, frame_index)
+            assert_frame_previewable_not_upload(task_dir, frame_index)
+            fingerprint = _preview_commit_fingerprint(raw_frame)
+            refs = _character_ref_paths_from_payload(payload)
+            if _char_roster or _prop_roster:
+                from .visual_sources.ai_image import _frame_character_ref_paths, _frame_prop_ref_paths
+
+                _prop_refs = [p for p in _frame_prop_ref_paths(frame, _prop_roster) if Path(p).exists()]
+                _char_refs_pv = _frame_character_ref_paths(frame, _char_roster) or []
+                refs = _char_refs_pv + _prop_refs
+            if _anchor:
+                refs = (refs or []) + [_anchor]
+            refs, _anchor_cap = apply_ref_cap(refs)
+            if _anchor_cap.get("truncated"):
+                # C10：预览叉命中截断同样记 sidecar（与 ai_image 合并点同款；本帧 frame_index）
+                record_ref_injection_sidecar(
+                    task_dir,
+                    frame_index=frame_index,
+                    injected_refs=_anchor_cap.get("injected"),
+                    truncated=_anchor_cap.get("truncated"),
+                    reason=_anchor_cap.get("reason", ""),
+                )
+            # X12（2026-08-28 用户拍板）：预览点同款带名指代声明（与 fill 同模板、同 1:1 纪律）
+            _decl = ""
+            if _char_roster or _prop_roster:
+                from .visual_sources.ai_image import build_image_ref_declaration
+
+                _decl = build_image_ref_declaration(
+                    frame,
+                    _char_roster,
+                    _prop_roster,
+                    char_refs=_char_refs_pv,
+                    prop_kept=_prop_refs,
+                    has_anchor=bool(_anchor),
+                    final_refs=refs,
+                )
+            cfg = storyboard.config
+            size = f"{cfg.width}x{cfg.height}"
+            # graphic-native-text（2026-08-17）：graphic 帧预览=最终所见——注入图内文字指令后
+            # 走 AI 生图（文字由模型画进画面；与 fill 同一注入器，预览/成片一致）。
+            # T5b（拍板⑦）：与 fill 同一任务级版式卡（预览/成片版式一致）。
+            preview_prompt = frame.image_prompt or ""
+            if getattr(frame, "visual_source", None) == "graphic" and getattr(frame, "graphic_spec", None):
+                from .visual_sources.graphic_text import inject_graphic_text
+
+                preview_prompt = inject_graphic_text(preview_prompt, frame.graphic_spec, getattr(storyboard, "graphic_layout_card", "") or "")
+            if _decl:
+                preview_prompt = _decl + preview_prompt  # X12：指代声明前置（ref 图分工先于画面描述）
             preview_provider = self._providers.make_ai_image(payload.get("image_provider"))
             image_ref = await preview_provider.generate_image(preview_prompt, size=size, reference_image_paths=refs or None)
         url = image_ref.url
@@ -4784,31 +4834,54 @@ class VideoGenService(BaseTaskService):
         # 渲染/recompose 下载失败黑场；写 local_visual_path 后 worker local 优先复用。
         # 与加固 H3 协调（v2§2）：本方案「写 local」取代其「清 local」语义——预览即新图，
         # 无需让 recompose 重下载 visual_url；dirty 标记语义两案一致。
+        # D3：操作专属文件名（uuid4 hex）——固定文件名 img_NNNN.png 会原地覆盖拆帧继承共享该文件的兄弟帧。
         from types import SimpleNamespace as _SimpleNamespace
 
         from .visual_sources.ai_image import _localize_image
 
-        _rel = await _localize_image(url, _SimpleNamespace(index=frame_index), task_dir)
+        _rel = await _localize_image(url, _SimpleNamespace(index=frame_index), task_dir, asset_tag=uuid.uuid4().hex)
 
         _frame_index = frame_index
         _url = url
         _local_rel = _rel
+        superseded: list[str | None] = [None]
+        _old_local: list[str | None] = [None]
 
         def _updater(data: dict) -> None:
-            for f in data.get("frames", []):
-                if f.get("index") == _frame_index:
-                    f["visual_url"] = _url
-                    f["visual_type"] = "image"
-                    # P1-E7: 本地化成功 → 写新路径（worker local 优先用新预览图）；
-                    # 失败（_rel=None）→ 不动旧 local，visual_url 已是新版供 worker 兜底下载。
-                    if _local_rel:
-                        f["local_visual_path"] = _local_rel
-                    f.pop("preview_error", None)  # 重生成功清除旧错误
-                    # preview_state 状态机（2026-09-07）：与 visual_url 同一次 _update_storyboard
-                    # 落盘——前端同一次轮询拿到 done+新 URL，visualVersion 变化触发 <img> 重取。
-                    f["preview_state"] = "done"
+            disk = next((f for f in data.get("frames", []) if isinstance(f, dict) and f.get("index") == _frame_index), None)
+            if disk is None:
+                superseded[0] = "input"  # 帧在读盘之后被删：无帧可写，按生成输入已变让位
+                return
+            now = _preview_commit_fingerprint(disk)
+            if now != fingerprint:
+                # D6 提交点复核：输入组不同 → input；只有视觉组不同 → visual（两组都不同按 input）。不写任何字段。
+                superseded[0] = "input" if now[: len(_PREVIEW_FINGERPRINT_INPUT_KEYS)] != fingerprint[: len(_PREVIEW_FINGERPRINT_INPUT_KEYS)] else "visual"
+                return
+            _old_local[0] = disk.get("local_visual_path")
+            disk["visual_url"] = _url
+            disk["visual_type"] = "image"
+            # P1-E7: 本地化成功 → 写新路径（worker local 优先用新预览图）；
+            # 失败（_rel=None）→ 不动旧 local，visual_url 已是新版供 worker 兜底下载。
+            if _local_rel:
+                disk["local_visual_path"] = _local_rel
+            disk.pop("preview_error", None)  # 重生成功清除旧错误
+            # preview_state 状态机（2026-09-07）：与 visual_url 同一次 _update_storyboard
+            # 落盘——前端同一次轮询拿到 done+新 URL，visualVersion 变化触发 <img> 重取。
+            disk["preview_state"] = "done"
 
         await self._update_storyboard(task_dir, _updater)
+        if superseded[0]:
+            # 让位：刚本地化的文件是孤儿，立即删；错误由调用方（_preview_frame_bg / _preview_all_bg._one
+            # 的 except）经 _write_preview_error 落 preview_state=error 终态，不让前端等到超时。
+            if _local_rel:
+                try:
+                    (task_dir / _local_rel).unlink(missing_ok=True)
+                except OSError:
+                    logger.warning("unlink superseded preview failed: %s", _local_rel, exc_info=True)
+            raise PreviewSupersededError(PREVIEW_SUPERSEDED_INPUT_MESSAGE if superseded[0] == "input" else PREVIEW_SUPERSEDED_VISUAL_MESSAGE)
+        if _local_rel:
+            # 旧文件按全帧引用检查后清理：仍被其他帧引用则保留（缓存 segment 由它编码而来）；用户上传/embedded 不删
+            _delete_unreferenced_ai_visual(task_dir, _old_local[0])
         # H3: ready/failed 态的预览就是「换图」——标 dirty 让「重新合成」增量带入成片。
         # draft 态不标（首渲走全量，无 segment 可增量；标了只会泄漏成无谓增量）。
         # getattr 容错：真实 Task 行必有 status；手搓 stub（SimpleNamespace）可能缺。
@@ -5039,6 +5112,8 @@ class VideoGenService(BaseTaskService):
         """删除该镜不被 storyboard 引用的 AI 本地化文件（img_NNNN_* / shot_NNNN_* / extended_NNNN_* / ext_NNNN_*）。
 
         版本化路径下，写回失败/放弃的新素材是孤儿；在该镜下次重生开始时与放弃时清理。
+        孤儿来源有两种（2026-12-03 分镜画面隔离起）：单镜重生的写回失败/放弃，以及单帧预览写回失败的产物
+        （预览也落 img_NNNN_<tag> 操作专属路径）；预览起点不新增清理调用。
         固定文件名（img_NNNN.png）与占位（placeholder_NNNN）不在匹配范围。
         """
         visuals_dir = task_dir / "visuals"

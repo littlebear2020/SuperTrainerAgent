@@ -47,8 +47,9 @@ def check_strict_targets(frames, frame_errors: dict[int, str], *, expected_type:
 def tagged_visual_name(prefix: str, frame_index: int, asset_tag: str | None, ext: str) -> str:
     """本地化文件名：``visuals/{prefix}_{index:04d}{_asset_tag}{ext}``。
 
-    单镜重生传 ``asset_tag``（本次操作 started_at 毫秒）→ 新素材先落到操作专属路径，
-    storyboard 写回成功才算提交；旧文件在提交前不被覆盖（写前覆盖 = 任何标志都保不住旧镜）。
+    单镜重生传 ``asset_tag``（本次操作 started_at 毫秒）、单帧预览传 ``uuid4().hex``（2026-12-03
+    分镜画面隔离）→ 新素材先落到操作专属路径，storyboard 写回成功才算提交；旧文件在提交前不被覆盖
+    （写前覆盖 = 任何标志都保不住旧镜；固定文件名会原地覆盖拆帧继承共享该文件的兄弟帧）。
     全量/批量渲染不传（没有旧镜要保护，维持固定文件名）。
     """
     tag = f"_{asset_tag}" if asset_tag else ""

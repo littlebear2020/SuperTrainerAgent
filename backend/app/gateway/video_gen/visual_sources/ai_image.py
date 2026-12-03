@@ -267,7 +267,8 @@ async def _localize_image(url: str, frame, task_dir: Path, *, asset_tag: str | N
     - data:image/*;base64, URI（seedream b64_json 形态）：直接解码落盘
     - http(s)：UA + 重试 + ≥512B 校验（对齐 ai_video D1 的 _localize_video）
     失败时调用方保留远程 url，由 Worker _download_asset 兜底（现状行为不变）。
-    asset_tag（单镜重生）：文件名带本次操作标记 ``img_NNNN_{tag}``，不先覆盖旧文件。
+    asset_tag（单镜重生 / 单帧预览，2026-12-03 起预览也走操作专属路径）：文件名带操作标记
+    ``img_NNNN_{tag}``，不先覆盖旧文件。
     """
     visuals_dir = task_dir / "visuals"
     visuals_dir.mkdir(parents=True, exist_ok=True)
