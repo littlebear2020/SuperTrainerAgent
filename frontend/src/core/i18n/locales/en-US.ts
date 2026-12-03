@@ -253,7 +253,6 @@ export const enUS: Translations = {
       "Real bills first, estimation otherwise; * marks estimates",
     priceFixBoundaryNote:
       "Media unit prices before 2026-08-27 were misaligned; trends crossing that date are not comparable (read-time recompute)",
-    emptyRunsInWindow: "No task records in the selected window",
     emptyNoData: "No data in window",
     emptyUnpricedOnly: "Calls present but none priced",
     usagePanelNote:

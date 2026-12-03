@@ -220,7 +220,6 @@ export interface Translations {
     compositionScopeNote: string;
     providerCostNote: string;
     priceFixBoundaryNote: string;
-    emptyRunsInWindow: string;
     emptyNoData: string;
     emptyUnpricedOnly: string;
     usagePanelNote: string;
