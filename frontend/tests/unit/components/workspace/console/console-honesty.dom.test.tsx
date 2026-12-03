@@ -252,13 +252,57 @@ describe("D1/D2 console honesty", () => {
       expect(page.textContent).toContain(rendered.console.costUnpriced);
     });
 
-    it("shows the cost figure, not the unpriced hint, when a cost exists", async () => {
+    it("shows the legacy label and cost figure when total_cost_all is omitted", async () => {
       const page = await renderPage();
+      const card = page.querySelector('[data-testid="stat-card-cost-all"]')!;
 
-      expect(page.textContent).not.toContain(rendered.console.costUnpriced);
-      // statsPayload has total_cost 12.5 (no total_cost_all → legacy
-      // fallback); the formatted figure must render.
-      expect(page.textContent).toContain("12.50");
+      expect(card.textContent).not.toContain(rendered.console.costUnpriced);
+      expect(card.textContent).toContain(rendered.console.totalCostLegacy);
+      expect(card.textContent).toContain("12.50");
+    });
+
+    it("never falls back to total_cost when total_cost_all is explicitly null (mixed currency)", async () => {
+      fetchConsoleStats.mockResolvedValue({
+        ...statsPayload,
+        total_cost: 12.5,
+        total_cost_all: null,
+        cost_breakdown: { llm: 12.5, media: 3.0 },
+        currency: "CNY",
+      });
+      const page = await renderPage();
+      const card = page.querySelector('[data-testid="stat-card-cost-all"]')!;
+
+      expect(card.textContent).toContain("—");
+      expect(card.textContent).toContain(rendered.console.costAllUnavailable);
+      expect(card.textContent).not.toContain("12.50");
+      expect(card.textContent).not.toContain("3.00");
+    });
+
+    it("does not treat missing unpriced_calls or cost_breakdown as zero", async () => {
+      fetchConsoleStats.mockResolvedValue({
+        ...statsPayload,
+        total_cost_all: 30.9,
+        cost_breakdown: undefined,
+        unpriced_calls: undefined,
+        currency: "CNY",
+      });
+      const page = await renderPage();
+      const costCard = page.querySelector(
+        '[data-testid="stat-card-cost-all"]',
+      )!;
+      const unpricedCard = page.querySelector(
+        '[data-testid="stat-card-unpriced"]',
+      )!;
+
+      expect(costCard.textContent).toContain("30.90");
+      expect(costCard.textContent).not.toContain("0.00");
+      expect(unpricedCard.textContent).toContain("—");
+      expect(unpricedCard.textContent).toContain(
+        rendered.console.unpricedCardUnknown,
+      );
+      expect(unpricedCard.textContent).not.toContain(
+        rendered.console.unpricedCardZero,
+      );
     });
   });
 });

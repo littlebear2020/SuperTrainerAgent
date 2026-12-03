@@ -15,6 +15,7 @@ import { ConsoleCostChart } from "./console-cost-chart";
 import { ConsoleRefreshBar } from "./console-refresh-bar";
 import { ConsoleStatCards } from "./console-stat-cards";
 import { ConsoleUsageChart } from "./console-usage-chart";
+import { ConsoleUsersTable } from "./console-users-table";
 
 type ChartTab = "usage" | "cost";
 
@@ -32,6 +33,9 @@ export interface ConsoleOverviewPanelProps {
 export function ConsoleOverviewPanel({
   days,
   userId,
+  onOpenRuns,
+  onOpenPricing,
+  onSelectUser,
 }: ConsoleOverviewPanelProps) {
   const { t } = useI18n();
   const c = t.console;
@@ -60,20 +64,60 @@ export function ConsoleOverviewPanel({
 
       <div
         data-testid="runs-panel-headline"
-        className="text-muted-foreground flex flex-wrap gap-3 text-[11px]"
+        className="bg-card/40 text-muted-foreground flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-[11px]"
       >
-        <span>
-          {c.runsPanelFailed.replace(
-            "{n}",
-            String(statsQuery.data?.failed_runs ?? 0),
-          )}
-        </span>
-        <span>
-          {c.runsPanelThreshold.replace(
-            "{n}",
-            String(statsQuery.data?.over_threshold_runs ?? 0),
-          )}
-        </span>
+        <div className="flex flex-wrap items-center gap-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <span>
+              {c.runsPanelFailed.replace(
+                "{n}",
+                String(statsQuery.data?.failed_runs ?? 0),
+              )}
+            </span>
+            {onOpenRuns && (
+              <button
+                type="button"
+                data-testid="overview-action-failed"
+                onClick={() => onOpenRuns()}
+                title={c.overviewFailedActionHint}
+                className="text-primary font-medium hover:underline"
+              >
+                {c.overviewGoAllTimeRuns}
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span>
+              {c.runsPanelThreshold.replace(
+                "{n}",
+                String(statsQuery.data?.over_threshold_runs ?? 0),
+              )}
+            </span>
+            {onOpenRuns && (
+              <button
+                type="button"
+                data-testid="overview-action-high-token"
+                onClick={() =>
+                  onOpenRuns({ sortBy: "total_tokens", sortDir: "desc" })
+                }
+                title={c.overviewHighTokenActionHint}
+                className="text-primary font-medium hover:underline"
+              >
+                {c.overviewGoAllTimeRuns}
+              </button>
+            )}
+          </div>
+        </div>
+        {onOpenPricing && (
+          <button
+            type="button"
+            data-testid="overview-action-unpriced"
+            onClick={() => onOpenPricing("media")}
+            className="text-primary font-medium hover:underline"
+          >
+            {c.overviewUnpricedAction}
+          </button>
+        )}
       </div>
 
       <div className="bg-card/60 rounded-xl border p-4">
@@ -110,13 +154,27 @@ export function ConsoleOverviewPanel({
           />
         ) : (
           <div className="flex flex-col gap-1">
-            <ConsoleCostChart data={dailyCost} currency={currency} />
+            <ConsoleCostChart
+              data={dailyCost}
+              currency={currency}
+              isLoading={externalCallsQuery.isLoading}
+              error={externalCallsQuery.error}
+              onRetry={() => externalCallsQuery.refetch()}
+            />
             <p className="text-muted-foreground text-[11px]">
               {c.priceFixBoundaryNote}
             </p>
           </div>
         )}
       </div>
+
+      <ConsoleUsersTable
+        users={usersQuery.data?.users}
+        isLoading={usersQuery.isLoading}
+        error={usersQuery.error}
+        onRetry={() => usersQuery.refetch()}
+        onSelectUser={onSelectUser}
+      />
     </div>
   );
 }

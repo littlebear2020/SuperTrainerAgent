@@ -1,29 +1,54 @@
 "use client";
 
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { consoleErrorMessage } from "@/core/console/errors";
 import { currencySymbol } from "@/core/console/format";
 import type { ConsoleExternalCallsDailyItem } from "@/core/console/types";
 import { useI18n } from "@/core/i18n/hooks";
 
 /**
- * C7: Simple stacked bar chart for daily media cost (real + estimated).
- * Deliberately NOT a generalization of console-usage-chart.tsx — that chart's
- * Props are bound to ConsoleUsageDay shape (chat_tokens/llm_tokens with
- * fallback logic). This chart only needs {date, cost_real, cost_estimated}.
- *
- * C6（2026-08-27 成本可信化）：币种来自后端字段（删 ¥ 硬编码）；双柱图例 +
- * 「单价修正分界」标注——C0 读时重算后跨修正点的历史趋势会出现 ~30 倍断崖，
- * 不标注会被误读为成本暴跌。
+ * Simple stacked bar chart for daily media cost (real + estimated).
+ * Never assumes CNY when currency is missing.
  */
 export function ConsoleCostChart({
   data,
   currency,
+  isLoading,
+  error,
+  onRetry,
 }: {
   data: ConsoleExternalCallsDailyItem[];
   currency: string | null | undefined;
+  isLoading?: boolean;
+  error?: unknown;
+  onRetry?: () => void;
 }) {
   const { t } = useI18n();
   const c = t.console;
-  const symbol = currencySymbol(currency ?? "CNY");
+  const symbol = currency ? currencySymbol(currency) : "";
+
+  if (isLoading && data.length === 0) {
+    return <Skeleton className="h-24 rounded-lg" />;
+  }
+
+  if (Boolean(error) && data.length === 0) {
+    return (
+      <div
+        data-testid="cost-chart-error"
+        className="flex h-24 items-center justify-center gap-2 rounded-lg border px-4 text-xs"
+      >
+        <span className="text-muted-foreground">
+          {consoleErrorMessage(error, c)}
+        </span>
+        {onRetry && (
+          <Button variant="outline" size="sm" onClick={onRetry}>
+            {c.retry}
+          </Button>
+        )}
+      </div>
+    );
+  }
 
   if (!data.length) {
     return (
@@ -38,7 +63,7 @@ export function ConsoleCostChart({
 
   const maxValue = Math.max(
     ...data.map((d) => d.cost_real + d.cost_estimated),
-    0.01, // avoid div-by-zero
+    0.01,
   );
 
   return (
@@ -66,9 +91,7 @@ export function ConsoleCostChart({
                   minHeight: total > 0 ? "2px" : "0",
                 }}
               >
-                {/* Real cost bar (bottom, solid) */}
                 <div className="bg-primary" style={{ height: `${realPct}%` }} />
-                {/* Estimated cost bar (top, translucent) */}
                 <div
                   className="bg-primary/30"
                   style={{ height: `${100 - realPct}%` }}
@@ -78,10 +101,9 @@ export function ConsoleCostChart({
           );
         })}
       </div>
-      {/* C6：双柱图例（实心=真账 · 半透明=估算） */}
       <p
         data-testid="cost-chart-legend"
-        className="text-muted-foreground flex items-center gap-3 text-[11px]"
+        className="text-muted-foreground flex flex-wrap items-center gap-3 text-[11px]"
       >
         <span className="flex items-center gap-1">
           <span className="bg-primary inline-block h-2 w-3 rounded-sm" />
@@ -91,6 +113,7 @@ export function ConsoleCostChart({
           <span className="bg-primary/30 inline-block h-2 w-3 rounded-sm" />
           {c.costChartEstimated}
         </span>
+        {!currency && <span>· {c.currencyUnknown}</span>}
       </p>
     </div>
   );

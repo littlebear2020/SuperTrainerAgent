@@ -65,22 +65,50 @@ export function ConsoleStatCards({ stats, isLoading, error, onRetry }: Props) {
     );
   }
 
-  // C3: prefer the full-chain figure; fall back to the legacy LLM-only field
-  // for old backends that predate total_cost_all.
-  const costAll = stats?.total_cost_all ?? stats?.total_cost ?? null;
+  // Three-state total_cost_all:
+  // 1) numeric -> full-chain accounted cost + breakdown
+  // 2) explicit null -> unavailable (e.g. mixed currency guard); never fall back to total_cost
+  // 3) omitted (undefined, legacy backend) -> switch card label to legacy chat LLM cost
+  const hasCostAllField = stats?.total_cost_all !== undefined;
   const breakdown = stats?.cost_breakdown;
-  const unpriced = stats?.unpriced_calls ?? 0;
+  const breakdownHint = `${c.costBreakdownLlm} ${formatCost(breakdown?.llm ?? null, stats?.currency)} · ${c.costBreakdownMedia} ${formatCost(breakdown?.media ?? null, stats?.currency)}`;
+
+  let costLabel = c.totalCostAll;
+  let costValue = "—";
+  let costHint = c.costAllUnavailable;
+
+  if (hasCostAllField) {
+    if (stats.total_cost_all === null) {
+      costValue = "—";
+      costHint = c.costAllUnavailable;
+    } else {
+      costValue = formatCost(stats.total_cost_all, stats.currency);
+      costHint = breakdownHint;
+    }
+  } else {
+    costLabel = c.totalCostLegacy;
+    const legacyCost = stats?.total_cost ?? null;
+    costValue = formatCost(legacyCost, stats?.currency);
+    costHint = legacyCost == null ? c.costUnpriced : breakdownHint;
+  }
+
+  // Three-state unpriced_calls: omitted != 0
+  const unpriced = stats?.unpriced_calls;
+  const unpricedValue =
+    unpriced === undefined ? "—" : formatInteger(unpriced);
+  const unpricedHint =
+    unpriced === undefined
+      ? c.unpricedCardUnknown
+      : unpriced > 0
+        ? c.unpricedCardHint.replace("{n}", String(unpriced))
+        : c.unpricedCardZero;
 
   const cards = [
     {
       key: "cost-all",
-      label: c.totalCostAll,
-      // null (no pricing configured) renders as "-", never as 0.00.
-      value: formatCost(costAll, stats?.currency),
-      hint:
-        costAll == null
-          ? c.costUnpriced
-          : `${c.costBreakdownLlm} ${formatCost(breakdown?.llm ?? null, stats?.currency)} · ${c.costBreakdownMedia} ${formatCost(breakdown?.media ?? 0, stats?.currency)}`,
+      label: costLabel,
+      value: costValue,
+      hint: costHint,
       icon: CoinsIcon,
       tone: "text-emerald-500",
     },
@@ -103,13 +131,13 @@ export function ConsoleStatCards({ stats, isLoading, error, onRetry }: Props) {
     {
       key: "unpriced",
       label: c.unpricedCard,
-      value: formatInteger(unpriced),
-      hint:
-        unpriced > 0
-          ? c.unpricedCardHint.replace("{n}", String(unpriced))
-          : c.unpricedCardZero,
+      value: unpricedValue,
+      hint: unpricedHint,
       icon: AlertCircleIcon,
-      tone: unpriced > 0 ? "text-amber-500" : "text-muted-foreground",
+      tone:
+        unpriced !== undefined && unpriced > 0
+          ? "text-amber-500"
+          : "text-muted-foreground",
     },
   ];
 

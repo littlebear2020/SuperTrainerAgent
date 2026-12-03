@@ -184,11 +184,24 @@ export interface Translations {
     /** From which date per-model attribution exists at all. */
     overThreshold: string;
     totalCostAll: string;
+    totalCostLegacy: string;
+    costAllUnavailable: string;
     costBreakdownLlm: string;
     costBreakdownMedia: string;
     unpricedCard: string;
     unpricedCardHint: string;
     unpricedCardZero: string;
+    unpricedCardUnknown: string;
+    currencyUnknown: string;
+    overviewGoAllTimeRuns: string;
+    overviewFailedActionHint: string;
+    overviewHighTokenActionHint: string;
+    overviewUnpricedAction: string;
+    usersTableTitle: string;
+    usersTableSubtitle: string;
+    usersTableColRole: string;
+    usersTableEmpty: string;
+    usersPickerError: string;
     runsPanelFailed: string;
     runsPanelThreshold: string;
     tabOverview: string;

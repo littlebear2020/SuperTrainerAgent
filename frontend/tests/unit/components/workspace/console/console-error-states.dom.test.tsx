@@ -273,6 +273,64 @@ describe("Batch A: console panel error states", () => {
     });
   });
 
+  describe("CostChart and Users error states", () => {
+    it("shows inline error with retry in CostChart when external-calls fails", async () => {
+      apiFns.fetchConsoleExternalCalls.mockRejectedValueOnce(
+        new ConsoleApiError(500, "boom"),
+      );
+
+      const page = await renderPage();
+      await act(async () => {
+        (
+          page.querySelector('[data-testid="chart-tab-cost"]') as HTMLElement
+        ).click();
+      });
+      for (let i = 0; i < 3; i++) {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+      }
+
+      expect(
+        page.querySelector('[data-testid="cost-chart-error"]'),
+      ).not.toBeNull();
+      expect(page.querySelector('[data-testid="cost-chart-empty"]')).toBeNull();
+    });
+
+    it("shows inline error and retry in both users table and user picker when users fails", async () => {
+      apiFns.fetchConsoleUsers
+        .mockRejectedValueOnce(new ConsoleApiError(500, "boom"))
+        .mockResolvedValueOnce({ users: [] });
+
+      const page = await renderPage();
+      expect(
+        page.querySelector('[data-testid="users-table-error"]'),
+      ).not.toBeNull();
+      expect(
+        page.querySelector('[data-testid="console-user-picker-error"]'),
+      ).not.toBeNull();
+
+      const retryBtn = page.querySelector(
+        '[data-testid="console-user-picker-retry"]',
+      ) as HTMLElement | null;
+      expect(retryBtn).not.toBeNull();
+      await act(async () => {
+        retryBtn!.click();
+      });
+      for (let i = 0; i < 5; i++) {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+      }
+      expect(
+        page.querySelector('[data-testid="console-user-picker-error"]'),
+      ).toBeNull();
+      expect(
+        page.querySelector('[data-testid="users-table-error"]'),
+      ).toBeNull();
+    });
+  });
+
   describe("CompositionPanel empty state (C6b-3 replaces ModelBreakdown)", () => {
     it("shows the empty text when usage has no models", async () => {
       const page = await renderPage();
