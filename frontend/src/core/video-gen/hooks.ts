@@ -603,7 +603,12 @@ export function useDismissFrameRegen(taskId: string) {
 
 export function usePreviewFrame(
   taskId: string,
-  opts?: { onMutate?: (i: number) => void },
+  opts?: {
+    onMutate?: (i: number) => void;
+    /** 同步校验错误（400/404/409）：立即释放 pending——不会有 storyboard 变化到来
+     * （2026-12-03 分镜画面隔离；与 useRegenerateFrame.onSyncError 同构）。 */
+    onSyncError?: (i: number) => void;
+  },
 ) {
   const qc = useQueryClient();
   return useMutation({
@@ -613,10 +618,15 @@ export function usePreviewFrame(
       void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
     },
     // 异步化后此处只剩 400/404/409 校验错误（生成失败改走帧上 preview_error 字段）
-    onError: (err) => {
+    onError: (err, i) => {
+      // 2026-12-03 分镜画面隔离：同步 409（如同帧画面重生在途）——onMutate 已把帧记进 pending 并
+      // 乐观清掉 preview 状态，不会有 storyboard 变化到来 → 立即释放，不等 5 分钟超时兜底
+      opts?.onSyncError?.(i);
       toast.error(
         `预览图生成失败：${err instanceof Error ? err.message : "未知错误"}`,
       );
+      // onMutate 乐观清掉的 preview 状态由服务端真值回读恢复（同步错误时服务端没改状态）
+      void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
     },
   });
 }
