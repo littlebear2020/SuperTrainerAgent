@@ -64,9 +64,12 @@ services:
   # LibreOffice + poppler in a separate container (~600MB-1GB). Gateway 镜像自带
   # 同一套 LibreOffice + 字体回退（backend/Dockerfile），PPT 转换本地优先，仅
   # 本地失败/超时 120s 才回退本 sidecar（ppt_extract.py）——所以默认不随
-  # `docker.sh start` 启动。本地联调（密钥经 shell 传入——本文件在 docker/ 下，compose 插值不读
-  # 仓库根 .env；仓库根 .env 再写同值供网关 env_file 用，缺一侧即全 401；留空则转换服务 401）：
-  #   PPT_CONVERTER_SECRET=$(openssl rand -hex 32) docker compose -f docker/docker-compose-dev.yaml --profile legacy up -d ppt-converter
+  # `docker.sh start` 启动。本地联调（密钥要给两个通道，缺一侧即全 401）：先 export 一个固定值并把
+  # 同值写进仓库根 .env（网关经 env_file 读取，已运行的网关须 recreate），再带 shell 变量启动
+  # （本文件在 docker/ 下，compose 插值不读仓库根 .env）；-p 必须与 docker.sh 一致，否则项目名回落
+  # 成目录名 docker、网络不同，网关解析不到本服务：
+  #   export PPT_CONVERTER_SECRET=$(openssl rand -hex 32)   # 同值写进仓库根 .env
+  #   docker compose -p deer-flow-dev -f docker/docker-compose-dev.yaml --profile legacy up -d ppt-converter
   ppt-converter:
     profiles: ["legacy"]
     build:
@@ -257,13 +260,14 @@ services:
       retries: 3
 
   # ── Remotion 渲染池（T3；legacy profile，默认不启动；dev/本机 32G 缩减档——生产 10g+2g shm 见 deploy）──
-  # 仅服务 remotion_course / remotion_still。本地联调：
-  #   docker compose -f docker/docker-compose-dev.yaml --profile legacy up -d remotion-worker
+  # 仅服务 remotion_course / remotion_still。本地联调（-p 与 docker.sh 一致，见上）：
+  #   docker compose -p deer-flow-dev -f docker/docker-compose-dev.yaml --profile legacy up -d remotion-worker
   remotion-worker:
     profiles: ["legacy"]
     # ⚠️ 池离线时网关只在 create 入口探测（ensure_remotion_pool_available）：/recompose、
     # /render、/still-preview 对存量 remotion_course 任务无守卫（Q10），会落无人认领的
-    # composing 任务——本地联调前先起本池；长期重新启用前必须先在网关侧补守卫。
+    # composing 任务；离线期间 still-preview 还会在库里积压 remotion_still 任务——启用前先
+    # 清理积压（否则起池后被一次性渲染）；长期重新启用前必须先在网关侧补守卫。
     # T-G1（R24）：init=true 收割孙进程——渲染超时 subprocess 只杀 npx，
     # Chrome headless 孤儿进程会耗尽内存
     init: true

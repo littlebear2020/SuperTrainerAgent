@@ -120,7 +120,7 @@
   worker.py`，DB/STORAGE 指向 backend/.deer-flow；容器 worker 混 host SQLite 会
   disk I/O error）。D16 探针 60s 缓存：起/停 worker 后需等缓存过期或重启 gateway。
   三份 compose（quickstart / dev / deploy）里该池为 legacy profile，默认不启动——
-  容器联调用 `docker compose -f docker/docker-compose-dev.yaml --profile legacy up -d remotion-worker`。
+  容器联调用 `docker compose -p deer-flow-dev -f docker/docker-compose-dev.yaml --profile legacy up -d remotion-worker`（`-p` 与 `docker.sh` 一致，否则项目名回落成目录名 `docker`、网络不同，网关探测不到该池）。
 - **2026-09-11 审查修复批**（3 blocker + 5 后端 major + 6 前端 major + 2 计划
   偏离补交付）：reparse 二次认领覆盖嵌入图（B1，认领仅 create 路径 + 端点 pop）；
   AI 帧误判嵌入/上传（B2，路径前缀判定）；visual_source 显式 null（B3）；视觉源

@@ -125,10 +125,14 @@ fi
 # 脚本在此生成/读取 `$DEER_FLOW_HOME/.ppt-converter-secret`（现已无任何组件读取，可直接删除）。
 # 现状（2026-12-03）：ppt-converter 转为 compose 的 legacy profile（默认不启动，compose 不再
 # `:?` 校验；下方 `up` 也从不启动它）。重新启用 sidecar 时密钥要给到两个通道（缺一侧即全 401）：
-#   ① 仓库根 .env 写 PPT_CONVERTER_SECRET（网关经 env_file: ../.env 读取）；
+#   ① 仓库根 .env 写 PPT_CONVERTER_SECRET（网关经 env_file: ../.env 读取；env_file 在容器创建时
+#      读取，已运行的网关要 `up -d --force-recreate gateway` 才能拿到新值）；
 #   ② 启动命令带 shell 环境变量——本脚本 compose 以 -f docker/docker-compose.yaml 调用，插值目录
 #      是 docker/，不读仓库根 .env（PR #80 OCR 实证）：
-#      PPT_CONVERTER_SECRET=<openssl rand -hex 32> docker compose -p deer-flow -f docker/docker-compose.yaml --profile legacy up -d ppt-converter
+#      export PPT_CONVERTER_SECRET=$(openssl rand -hex 32)   # 同值写进仓库根 .env
+#      docker compose -p deer-flow -f docker/docker-compose.yaml --profile legacy up -d ppt-converter
+#   之后常规部署要带 profile（COMPOSE_PROFILES=legacy ./scripts/deploy.sh）才会纳管该容器；
+#   不带 profile 的 `up --remove-orphans` 对它的处理随 compose 版本而异（v5.0.2 实测不清除）。
 
 # ── detect_sandbox_mode ───────────────────────────────────────────────────────
 
