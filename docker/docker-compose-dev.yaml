@@ -64,9 +64,9 @@ services:
   # LibreOffice + poppler in a separate container (~600MB-1GB). Gateway 镜像自带
   # 同一套 LibreOffice + 字体回退（backend/Dockerfile），PPT 转换本地优先，仅
   # 本地失败/超时 120s 才回退本 sidecar（ppt_extract.py）——所以默认不随
-  # `docker.sh start` 启动。本地联调：
-  #   docker compose -f docker/docker-compose-dev.yaml --profile legacy up -d ppt-converter
-  # 需 .env 提供 PPT_CONVERTER_SECRET（留空则转换服务 fail-closed 返回 401）。
+  # `docker.sh start` 启动。本地联调（密钥经 shell 传入——本文件在 docker/ 下，compose 插值不读
+  # 仓库根 .env；仓库根 .env 再写同值供网关 env_file 用，缺一侧即全 401；留空则转换服务 401）：
+  #   PPT_CONVERTER_SECRET=$(openssl rand -hex 32) docker compose -f docker/docker-compose-dev.yaml --profile legacy up -d ppt-converter
   ppt-converter:
     profiles: ["legacy"]
     build:

@@ -23,6 +23,12 @@
 - `python3 scripts/check_docs_convention.py` → `OK 仓库治理约定全过（docs 命名/位置/月度归档/根目录白名单/CLAUDE 指针/测试落位/plan 状态头/backend/docs 形态/二进制禁区门禁/禁区规则镜像一致性）`
 - `pre-commit run --files <13 个改动文件>` → ruff lint / ruff format / gitleaks / docs convention 全 `Passed`（eslint / prettier 无文件 Skipped）
 
+## PR 评审处置（OCR 第 1 轮，run 47101153994）
+
+- medium（maintainability，内联 ×2，`scripts/deploy.sh` L127 / `scripts/docker.sh` L191）：注释里的「重新启用 sidecar 时在 .env 手工提供密钥」对这两个脚本跑的 quickstart / dev compose 不成立——compose 以 `-f docker/…yaml` 调用时插值目录是 `docker/`，`${PPT_CONVERTER_SECRET:-}` 只读 shell 环境或 `docker/.env`，仓库根 `.env` 只经网关 `env_file: ../.env` 到达网关；按原注释只写仓库根 `.env` = 网关带密钥、转换服务空密钥 → 每个请求 401（SEC-H5 当初要防的问题换形式复现）。**采纳**。本机 `docker compose config` 实证（Compose v5.0.2）：只有仓库根 `.env` 时插值得 `unset`，`env_file` 侧得 `from-root`；shell 环境变量优先于 `docker/.env`。两个脚本的注释改为「两个通道」口径（仓库根 `.env` 给网关 + 启动命令带 shell 环境变量给转换服务插值）；同一不准确说法在 `docker/docker-compose.yaml`、`docker/docker-compose-dev.yaml` 注释与 `.env.example` 里各有一处，一并改正。服务器部署目录里 compose 与 `.env` 同目录，一个文件两处都到——deploy compose 与部署指南的写法不变。
+- low（security，路由到汇总，`scripts/deploy.sh` L125）：建议注明旧的 `$DEER_FLOW_HOME/.ppt-converter-secret` 已是无主密钥、升级后可直接删除。**采纳**（并入上述注释）。
+- low（maintainability，路由到汇总，`scripts/docker.sh` L190）：同上并建议清理 `.gitignore:107` 的忽略条目。**部分采纳**：注释补「现已无读取方，可直接删除」；`.gitignore` 条目**不改**——不在本批 allow 列表，且留着无害（历史部署的本地文件仍会被忽略，不会误入库），处置以 PR 评论留痕。
+
 ## 与计划的差异（以代码为准）
 
 - 计划 R1 写 `docker compose restart gateway` 让 `config.yaml` 的沙箱配置生效；部署 compose 把 `config.yaml` 作单文件只读挂载，编辑器换 inode 后 `restart` 读到的仍是旧文件（部署指南既有口径，`:204`、`:238`）——R1 操作卡改用 `docker compose up -d --force-recreate --no-deps gateway`，指南新节同步写这一口径。
