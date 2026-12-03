@@ -18,7 +18,7 @@
 |---|---|---|---|
 | **闪速** | `qwen3.8-flash`、`deepseek-v4.1-flash` | `qwen3.8-flash` | 关思考（`thinking: disabled` + `reasoning_effort: minimal`）、不规划、不调子代理 |
 | **标准** | `deepseek-v4.1-flash`、`claude-sonnet-5-5` | `claude-sonnet-5-5`（2026-11-20 修订） | 规划开、不调子代理；Claude 无思考、响应快；DeepSeek 手动选择时开思考（`thinking: enabled` + `reasoning_effort: high`） |
-| **Ultra** | `qwen4-max`、`kimi-k3.1-pro`、`claude-sonnet-5-5` | `qwen4-max` | 最大思考（`thinking: enabled` + `reasoning_effort: high`）、规划 + 子代理（2026-11-26 勘误：三档同受服务端 `max_recursion_limit: 2500`，不再承诺更长执行预算）；Kimi 标注长文档/慢，Claude 无思考 |
+| **Ultra** | `qwen4-max`、`kimi-k3.1-pro`、`claude-sonnet-5-5` | `qwen4-max` | 最大思考（`thinking: enabled` + `reasoning_effort: high`）、规划 + 子代理（2026-11-26 勘误：三档同受服务端 `max_recursion_limit: 2500`，不再承诺更长执行预算；2026-11-30：上限 2500 → 5000，三档仍同受该上限）；Kimi 标注长文档/慢，Claude 无思考 |
 
 ### 1.2 模式 → 请求参数
 

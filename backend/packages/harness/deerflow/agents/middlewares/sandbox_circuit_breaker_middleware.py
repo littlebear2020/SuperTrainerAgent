@@ -1,7 +1,7 @@
 """Sandbox-death circuit breaker middleware (DEF-04 C1, 2026-09-23 批 1).
 
 The probe loop: with no sandbox-level breaker, a dead container made the agent
-retry ``bash`` forever inside the only hard ceiling left (recursion_limit=2500)
+retry ``bash`` forever inside the only hard ceiling left (recursion_limit=5000)
 — each call returned the same transport error string and the run burned its
 step budget on a dead environment.
 

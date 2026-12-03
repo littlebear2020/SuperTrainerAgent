@@ -121,7 +121,7 @@ voice_twin/
 - `tools[]` / `tool_groups[]`；`skills.path`/`skills.container_path`。
 - `checkpoint_prune`（2026-09-02 A1）：`enabled`/`keep_per_thread`（null=可重生窗口，**调低它是行为变更**）/`daily_hour`/`batch_rows`；lifespan 后台任务（仅 sqlite），跳过在途 run 线程，分批事务删除，失败仅 warn；DELETE 不缩文件——回收靠单独的 `VACUUM INTO`；CLI：`uv run python -m deerflow.runtime.checkpointer.prune --db ... [--apply]`。
 - `title` / `summarization`（含反循环复用闸 `resummarize_min_new_messages`(20)/`resummarize_min_new_tokens`(30000)，双 0=每次重摘要；`trim_tokens_to_summarize` 30000；`summary_prompt` null=DeerFlow 默认带 WORKING STATE 节）。
-- `max_recursion_limit`：服务端钳制客户端 run recursion_limit（默认 2500；前端发 2500；客户端不发时服务端默认 100）。GraphRecursionError 在 run worker 转可续作错误（"回复「继续」"）。
+- `max_recursion_limit`：服务端钳制客户端 run recursion_limit（默认 5000；前端发 5000；客户端不发时服务端默认 100）。GraphRecursionError 在 run worker 转可续作错误（"回复「继续」"）。
 - `slow_llm_warn_seconds`（90；`llm_slow` 事件 + run 行计数）。
 - `empty_response_*`（2026-09-23 批 1）：`empty_response_max_retries`(3)/`empty_response_cooldown_base_seconds`(2.0)/`empty_response_cooldown_max_seconds`(8.0)/`empty_response_trim_on_retry`(true)。
 - `sandbox_failure_circuit_breaker_threshold`（5）：连续 `[SANDBOX_DEAD]` 命中熔断（`SandboxCircuitBreakerError` 为 GraphBubbleUp 子类）。
