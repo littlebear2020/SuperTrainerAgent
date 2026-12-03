@@ -996,6 +996,7 @@ describe("C6/C6b console redesign", () => {
       scope,
     });
     const page = await renderPage("admin");
+    const statsCallsAfterOverview = apiFns.fetchConsoleStats.mock.calls.length;
     await clickTab(page, "runs");
 
     const statsCalls = apiFns.fetchConsoleStats.mock.calls.length;
@@ -1003,5 +1004,11 @@ describe("C6/C6b console redesign", () => {
     expect(page.querySelector("table")?.textContent).toContain("¥1.50");
     expect(apiFns.fetchConsoleStats.mock.calls.length).toBe(statsCalls);
     expect(apiFns.fetchConsoleUsage.mock.calls.length).toBe(usageCalls);
+    // The currency subscription reuses the overview's windowed stats key
+    // (same userId/days) instead of firing an all-time stats request.
+    expect(statsCalls).toBe(statsCallsAfterOverview);
+    expect(apiFns.fetchConsoleRuns).toHaveBeenLastCalledWith(
+      expect.objectContaining({ offset: 0 }),
+    );
   });
 });

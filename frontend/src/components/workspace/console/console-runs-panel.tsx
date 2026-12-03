@@ -1,7 +1,5 @@
 "use client";
 
-import { useQueryClient } from "@tanstack/react-query";
-
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -10,7 +8,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { useConsoleRuns } from "@/core/console/hooks";
+import { useConsoleRuns, useConsoleStats } from "@/core/console/hooks";
 import type { ConsoleRunSortKey, SortDirection } from "@/core/console/types";
 import { useI18n } from "@/core/i18n/hooks";
 
@@ -31,6 +29,12 @@ const STATUS_OPTIONS = [
 
 export interface ConsoleRunsPanelProps {
   userId?: string;
+  /**
+   * Only used to subscribe to the overview module's windowed stats query for
+   * its currency (same key -> deduped). Never sent to /console/runs, which is
+   * all-time and has no `days` parameter.
+   */
+  days: number;
   status: string;
   sortBy: ConsoleRunSortKey;
   sortDir: SortDirection;
@@ -42,6 +46,7 @@ export interface ConsoleRunsPanelProps {
 
 export function ConsoleRunsPanel({
   userId,
+  days,
   status,
   sortBy,
   sortDir,
@@ -52,7 +57,6 @@ export function ConsoleRunsPanel({
 }: ConsoleRunsPanelProps) {
   const { t } = useI18n();
   const c = t.console;
-  const queryClient = useQueryClient();
   const statusFilter = status === ALL_STATUS_VALUE ? undefined : status;
 
   const runsQuery = useConsoleRuns({
@@ -63,16 +67,23 @@ export function ConsoleRunsPanel({
     sortDir,
     userId,
   });
+  // Same query key as the overview module's stats call: TanStack dedupes it,
+  // so this subscribes to the shared cache entry (re-rendering when it
+  // changes) without issuing an extra request. The runs endpoint itself has
+  // no currency field, and the cost column must not render bare numbers.
+  const currencyQuery = useConsoleStats(userId, days);
 
-  // Reuse currency from cached stats/usage without issuing extra queries in runs tab.
-  // Query keys are ["console", scope, "stats"|"usage", ...]; scan all console
-  // cache entries and take the first one carrying a currency.
-  const cachedCurrency = queryClient
-    .getQueriesData<{ currency?: string | null }>({ queryKey: ["console"] })
-    .find(([, data]) => Boolean(data?.currency))?.[1]?.currency;
-  const currency = cachedCurrency ?? null;
+  const currency = currencyQuery.data?.currency ?? null;
 
   const runsCount = runsQuery.data?.runs.length ?? 0;
+
+  const rangeLabel = (): string => {
+    if (runsQuery.error && !runsQuery.data) return "";
+    if (runsCount === 0) return c.noRuns;
+    return c.showingRange
+      .replace("{from}", String(offset + 1))
+      .replace("{to}", String(offset + runsCount));
+  };
 
   return (
     <section className="flex flex-col gap-3">
@@ -114,13 +125,7 @@ export function ConsoleRunsPanel({
 
       <div className="flex items-center justify-between gap-2">
         <span className="text-muted-foreground text-xs tabular-nums">
-          {runsQuery.error && !runsQuery.data
-            ? ""
-            : runsCount === 0
-              ? c.noRuns
-              : c.showingRange
-                  .replace("{from}", String(offset + 1))
-                  .replace("{to}", String(offset + runsCount))}
+          {rangeLabel()}
         </span>
         <div className="flex gap-2">
           <Button
