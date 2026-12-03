@@ -55,6 +55,12 @@ router = APIRouter(prefix="/api/video", tags=["Video Gen"])
 _preview_inflight: dict[tuple[str, int], asyncio.Task] = {}
 # H4: 单帧重生在途登记（202 异步化，与 _preview_inflight 同模式）。
 _regen_inflight: dict[tuple[str, int], asyncio.Task] = {}
+# D4（2026-12-03 分镜画面隔离）：画面模式重生（mode ∈ {all, visual_only}）的在途集合——与同帧画面预览
+# 双向互斥。只登记路由派发的画面模式：audio_only 与批量配音（regenerate_all_audio 把全部帧登记进
+# _regen_inflight）不写入，纯配音不被画面互斥误伤；独立集合也让只登记 _regen_inflight 的手工状态不受影响。
+# 与 _regen_inflight 占位同段登记/摘除（登记在 setdefault 成功后的同一同步段；摘除在 bg finally 身份比对
+# 通过的同一同步段）——set 无身份可比，靠同段保证摘不掉后来者的登记。进程内结构，单 Gateway 进程下成立。
+_regen_visual_inflight: set[tuple[str, int]] = set()
 # 在途 preview-all 循环（task_id → asyncio.Task），防同任务批量预览叠加。
 _preview_all_running: dict[str, asyncio.Task] = {}
 
@@ -2569,6 +2575,10 @@ async def preview_frame_visual(request: Request, task_id: str, frame_index: int)
     key = (task_id, frame_index)
     if key in _preview_inflight:
         return {"status": "already_running"}
+    # D4：同帧画面重生在途 → 409（检查与登记之间不得有 await）。只认画面在途集合：audio_only /
+    # 批量配音在途不拦。被拒的请求不登记——前端同步 409 即时释放 pending（onSyncError）。
+    if key in _regen_visual_inflight:
+        raise HTTPException(status_code=409, detail="该镜正在重新生成画面，请等待完成后再生成预览图")
     _preview_inflight[key] = asyncio.create_task(_preview_frame_bg(svc, task_id, frame_index, user_id))
     return {"status": "started"}
 
@@ -2625,6 +2635,13 @@ async def preview_all_frames(request: Request, task_id: str):
     pending = [f.index for f in storyboard.frames if not f.visual_url and not frame_has_user_visual(f)]
     if not pending:
         return {"status": "already_done", "count": 0}
+    # D8：待生成帧含画面重生在途帧 → 整个请求 409 并列出镜号（1 基、升序），不启动循环——否则该帧被
+    # _one 跳过后既无图也无 preview_error，前端结案计数要等 5 分钟无进展兜底。只认画面在途集合：
+    # audio_only 与批量配音在途不触发。入口检查之后、派发之前才启动的重生由 _one 重查跳过（窄竞态，
+    # 仍走既有兜底）。前端零改动：usePreviewAll.onError 已直接 toast 后端 detail。
+    _blocked = sorted(i for i in pending if (task_id, i) in _regen_visual_inflight)
+    if _blocked:
+        raise HTTPException(status_code=409, detail=f"第 {'、'.join(str(i + 1) for i in _blocked)} 镜正在重新生成画面，请等待完成后再批量生成预览")
     _preview_all_running[task_id] = asyncio.create_task(_preview_all_bg(svc, task_id, pending, user_id))
     return {"status": "started", "count": len(pending)}
 
@@ -2676,6 +2693,10 @@ async def _preview_all_bg(svc, task_id: str, frame_indices: list[int], user_id: 
         async def _one(idx: int) -> None:
             key = (task_id, idx)
             if key in _preview_inflight:
+                return
+            if key in _regen_visual_inflight:
+                # D4 派发前重查：入口检查通过后才启动的画面重生 → 跳过，不调 Provider、不写 preview_error
+                logger.info("preview-all frame %d skipped: visual regen in flight (task %s)", idx, task_id)
                 return
             frame = frames_by_index.get(idx)
             if frame is None or frame.get("visual_url") or frame_has_user_visual(frame):
@@ -2945,6 +2966,15 @@ async def regenerate_frame(
     placeholder = _RegenStarting()
     if _regen_inflight.setdefault(key, placeholder) is not placeholder:
         raise HTTPException(status_code=409, detail="该镜正在重新生成，请等待完成后再操作")
+    # D4（2026-12-03 分镜画面隔离）：画面模式与同帧画面预览互斥——占位登记成功后的同一同步段内检查并
+    # 登记画面在途集合（中间无 await）。冲突时摘占位（等待占位的并发请求改走正常路径）并 409，不留登记。
+    if mode in ("all", "visual_only"):
+        if key in _preview_inflight:
+            _regen_inflight.pop(key, None)
+            if not placeholder.done():
+                placeholder.set_result(None)
+            raise HTTPException(status_code=409, detail="该镜正在生成预览图，请等待完成后再重新生成")
+        _regen_visual_inflight.add(key)
     try:
         # 条目 35（2026-09-12）：写入口失效重置（regen_state 同 preview 机制）——只对不在途的帧做。
         await svc._expire_stale_running_state(task_id, frame_index, user_id, state_key="regen_state", error_key="regen_error", message=STALE_REGEN_RESET_MESSAGE)
@@ -2971,6 +3001,7 @@ async def regenerate_frame(
     except BaseException:
         if _regen_inflight.get(key) is placeholder:
             _regen_inflight.pop(key, None)
+            _regen_visual_inflight.discard(key)  # 与摘占位同一同步段
         if not placeholder.done():
             placeholder.set_result(None)
         raise
@@ -3119,20 +3150,22 @@ async def _regenerate_frame_bg(svc, task_id: str, frame_index: int, user_id: str
         # 阶段由 _regenerate_frame 按段标记；未经它（桩/未知）按模式推断
         stage = getattr(e, "regen_stage", None) or ("tts" if mode == "audio_only" else "visual")
         try:
-            # 新画面已提交到 storyboard 之后的任何失败（复用镜更新/后置验收/配音）：新画面已在盘，
+            # 新画面已提交到 storyboard 之后的任何失败（后置验收/配音/字幕/pending 清理写回）：新画面已在盘，
             # 必须保留真实 dirty 让用户能重试或先合成，不得静默吞掉（add_dirty_frame 去重）。
             committed = _frame_visual_committed(task_dir, frame_index)
             if committed:
                 await svc.repo.add_dirty_frame(task_id, frame_index)
-            # 已提交 + 画面段失败（如复用镜写回）：阶段字段与 _relax_committed_visual_stage 同口径落 tts——
+            # 已提交 + 画面段失败（如后置验收）：阶段字段与 _relax_committed_visual_stage 同口径落 tts——
             # 否则放弃（已提交）与 audio_only（不覆盖 visual）都不可用，用户只剩付费重试画面；文案仍按真实失败段。
             await svc._set_regen_state(task_dir, frame_index, "error", error=_regen_error_text(frame_index, stage, e), stage="tts" if (committed and stage == "visual") else stage)
         except Exception:
             logger.warning("write regen_error failed (task %s frame %d)", task_id, frame_index, exc_info=True)
     finally:
-        # 按身份比对再摘：finally 不能把并发请求重新登记的条目弹掉
+        # 按身份比对再摘：finally 不能把并发请求重新登记的条目弹掉；画面在途集合与摘占位同一同步段
+        # （audio_only / 批量配音 / 直接调用的 bg 未登记过，discard 为空操作）
         if _regen_inflight.get((task_id, frame_index)) is asyncio.current_task():
             _regen_inflight.pop((task_id, frame_index), None)
+            _regen_visual_inflight.discard((task_id, frame_index))
 
 
 # ---------------------------------------------------------------------------
