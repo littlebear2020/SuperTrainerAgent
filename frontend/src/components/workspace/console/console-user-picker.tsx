@@ -2,6 +2,7 @@
 
 import { UsersIcon } from "lucide-react";
 
+import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
@@ -35,7 +36,7 @@ interface Props {
 export function ConsoleUserPicker({ enabled, value, onChange }: Props) {
   const { t } = useI18n();
   const c = t.console;
-  const { data, isLoading } = useConsoleUsers(enabled);
+  const { data, isLoading, error, refetch } = useConsoleUsers(enabled);
 
   if (!enabled) return null;
 
@@ -71,6 +72,23 @@ export function ConsoleUserPicker({ enabled, value, onChange }: Props) {
           )}
         </SelectContent>
       </Select>
+      {Boolean(error) && !data && (
+        <span
+          data-testid="console-user-picker-error"
+          className="text-destructive flex items-center gap-1 text-[11px]"
+        >
+          <span>{c.usersPickerError}</span>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-6 px-2 text-[11px]"
+            data-testid="console-user-picker-retry"
+            onClick={() => void refetch()}
+          >
+            {c.retry}
+          </Button>
+        </span>
+      )}
     </div>
   );
 }

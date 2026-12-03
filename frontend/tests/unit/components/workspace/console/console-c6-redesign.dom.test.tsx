@@ -678,4 +678,115 @@ describe("C6/C6b console redesign", () => {
     expect(card.textContent).toContain("¥25.00");
     expect(card.textContent).toContain("¥5.90");
   });
+
+  it("overview anomaly actions navigate to all-time runs or pricing media", async () => {
+    const page = await renderPage("admin");
+    const highTokenBtn = page.querySelector(
+      '[data-testid="overview-action-high-token"]',
+    ) as HTMLElement | null;
+    expect(highTokenBtn).not.toBeNull();
+    await act(async () => {
+      highTokenBtn!.click();
+    });
+    for (let i = 0; i < 5; i++) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    }
+    expect(apiFns.fetchConsoleRuns).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        offset: 0,
+        status: undefined,
+        sortBy: "total_tokens",
+        sortDir: "desc",
+      }),
+    );
+
+    // Go back to overview and click failed action: no status preset
+    await clickTab(page, "overview");
+    const failedBtn = page.querySelector(
+      '[data-testid="overview-action-failed"]',
+    ) as HTMLElement | null;
+    expect(failedBtn).not.toBeNull();
+    await act(async () => {
+      failedBtn!.click();
+    });
+    for (let i = 0; i < 5; i++) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    }
+    expect(apiFns.fetchConsoleRuns).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        offset: 0,
+        status: undefined,
+      }),
+    );
+
+    // Go back to overview and click unpriced action -> pricing module
+    await clickTab(page, "overview");
+    const unpricedBtn = page.querySelector(
+      '[data-testid="overview-action-unpriced"]',
+    ) as HTMLElement | null;
+    expect(unpricedBtn).not.toBeNull();
+    await act(async () => {
+      unpricedBtn!.click();
+    });
+    for (let i = 0; i < 5; i++) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    }
+    expect(
+      page.querySelector('[data-testid="console-user-picker"]'),
+    ).toBeNull();
+  });
+
+  it("renders all-time users table and drill-down clears status and resets offset", async () => {
+    apiFns.fetchConsoleUsers.mockResolvedValue({
+      users: [
+        {
+          user_id: "u-2",
+          email: "bob@example.com",
+          system_role: "user",
+          total_runs: 12,
+          total_tokens: 450_000,
+        },
+        {
+          user_id: "u-3",
+          email: null,
+          system_role: "admin",
+          total_runs: 0,
+          total_tokens: 0,
+        },
+      ],
+    });
+    const page = await renderPage("admin");
+    const usersTable = page.querySelector(
+      '[data-testid="console-users-table"]',
+    );
+    expect(usersTable).not.toBeNull();
+    expect(usersTable!.textContent).toContain("bob@example.com");
+    expect(usersTable!.textContent).toContain("u-3");
+
+    const drillBtn = usersTable!.querySelector(
+      '[data-testid="console-user-row-u-2"]',
+    ) as HTMLElement | null;
+    expect(drillBtn).not.toBeNull();
+    await act(async () => {
+      drillBtn!.click();
+    });
+    for (let i = 0; i < 5; i++) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    }
+    expect(apiFns.fetchConsoleRuns).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        offset: 0,
+        status: undefined,
+        userId: "u-2",
+      }),
+    );
+  });
 });
