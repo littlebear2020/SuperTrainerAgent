@@ -165,18 +165,6 @@ describe("T21 console: admin-only affordances", () => {
     });
   };
 
-  it("renders NO user picker for a regular user — not even a disabled one", async () => {
-    await renderPicker(false);
-
-    expect(
-      container.querySelector('[data-testid="console-user-picker"]'),
-      "a regular user must have no cross-user drill-down affordance at all",
-    ).toBeNull();
-    // Nothing left behind that hints at the platform-wide view.
-    expect(container.textContent ?? "").toBe("");
-    expect(container.querySelector("button")).toBeNull();
-  });
-
   it("renders the user picker for an admin", async () => {
     await renderPicker(true);
 

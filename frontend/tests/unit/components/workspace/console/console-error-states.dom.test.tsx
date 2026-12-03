@@ -148,7 +148,7 @@ describe("Batch A: console panel error states", () => {
   const rendered = enUS;
 
   const renderPage = async (
-    systemRole: "user" | "admin" = "user",
+    systemRole: "user" | "admin" = "admin",
   ): Promise<HTMLElement> => {
     await act(async () => {
       root.render(
@@ -276,6 +276,16 @@ describe("Batch A: console panel error states", () => {
   describe("CompositionPanel empty state (C6b-3 replaces ModelBreakdown)", () => {
     it("shows the empty text when usage has no models", async () => {
       const page = await renderPage();
+      await act(async () => {
+        (
+          page.querySelector('[data-testid="console-tab-cost"]') as HTMLElement
+        ).click();
+      });
+      for (let i = 0; i < 5; i++) {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+      }
 
       // Composition panel's model tab renders the dual-cause empty text
       // (C6/A17②) when the window has no data.
@@ -293,6 +303,16 @@ describe("Batch A: console panel error states", () => {
       );
 
       const page = await renderPage();
+      await act(async () => {
+        (
+          page.querySelector('[data-testid="console-tab-cost"]') as HTMLElement
+        ).click();
+      });
+      for (let i = 0; i < 5; i++) {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+      }
 
       expect(
         page.querySelector('[data-testid="llm-usage-error"]'),
@@ -302,11 +322,21 @@ describe("Batch A: console panel error states", () => {
 
   describe("ExternalCallsPanel error state", () => {
     it("shows inline error on failure", async () => {
-      apiFns.fetchConsoleExternalCalls.mockRejectedValueOnce(
+      apiFns.fetchConsoleExternalCalls.mockRejectedValue(
         new ConsoleApiError(500, "boom"),
       );
 
       const page = await renderPage();
+      await act(async () => {
+        (
+          page.querySelector('[data-testid="console-tab-cost"]') as HTMLElement
+        ).click();
+      });
+      for (let i = 0; i < 5; i++) {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+      }
 
       expect(
         page.querySelector('[data-testid="external-calls-error"]'),
@@ -321,6 +351,16 @@ describe("Batch A: console panel error states", () => {
       );
 
       const page = await renderPage();
+      await act(async () => {
+        (
+          page.querySelector('[data-testid="console-tab-runs"]') as HTMLElement
+        ).click();
+      });
+      for (let i = 0; i < 5; i++) {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+      }
 
       expect(
         page.querySelector('[data-testid="runs-table-error"]'),
@@ -333,6 +373,16 @@ describe("Batch A: console panel error states", () => {
 
     it("shows empty table on 200 with no data (regression)", async () => {
       const page = await renderPage();
+      await act(async () => {
+        (
+          page.querySelector('[data-testid="console-tab-runs"]') as HTMLElement
+        ).click();
+      });
+      for (let i = 0; i < 5; i++) {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+      }
 
       expect(page.querySelector('[data-testid="runs-table-error"]')).toBeNull();
       expect(page.textContent).toContain(rendered.console.noRuns);

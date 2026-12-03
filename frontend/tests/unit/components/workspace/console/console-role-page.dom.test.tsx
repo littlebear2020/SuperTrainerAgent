@@ -72,26 +72,17 @@ vi.mock("@/components/workspace/console/console-pricing-panel", () => ({
     return <div data-testid="pricing-panel">定价管理</div>;
   },
 }));
-vi.mock("@/components/workspace/console/console-stat-cards", () => ({
-  ConsoleStatCards: () => <div data-testid="admin-analysis">管理员运营台</div>,
+vi.mock("@/components/workspace/console/console-overview-panel", () => ({
+  ConsoleOverviewPanel: () => (
+    <div data-testid="admin-analysis">管理员运营台</div>
+  ),
 }));
-vi.mock("@/components/workspace/console/console-composition-panel", () => ({
-  ConsoleCompositionPanel: () => null,
+vi.mock("@/components/workspace/console/console-runs-panel", () => ({
+  ALL_STATUS_VALUE: "__all__",
+  ConsoleRunsPanel: () => null,
 }));
-vi.mock("@/components/workspace/console/console-cost-chart", () => ({
-  ConsoleCostChart: () => null,
-}));
-vi.mock("@/components/workspace/console/console-external-calls-panel", () => ({
-  ConsoleExternalCallsPanel: () => null,
-}));
-vi.mock("@/components/workspace/console/console-llm-usage-panel", () => ({
-  ConsoleLlmUsagePanel: () => null,
-}));
-vi.mock("@/components/workspace/console/console-runs-table", () => ({
-  ConsoleRunsTable: () => null,
-}));
-vi.mock("@/components/workspace/console/console-usage-chart", () => ({
-  ConsoleUsageChart: () => null,
+vi.mock("@/components/workspace/console/console-cost-panel", () => ({
+  ConsoleCostPanel: () => null,
 }));
 vi.mock("@/components/workspace/console/console-user-picker", () => ({
   ALL_USERS_VALUE: "all",
@@ -182,26 +173,16 @@ describe("ConsoleRolePage", () => {
       container.querySelector("[data-testid='admin-analysis']"),
     ).not.toBeNull();
     expect(usePersonalUsage).not.toHaveBeenCalled();
-    expect(useConsoleStats).toHaveBeenCalledTimes(1);
-    expect(useConsoleUsage).toHaveBeenCalledTimes(1);
-    expect(useConsoleExternalCalls).toHaveBeenCalledTimes(1);
-    expect(useConsoleRuns).toHaveBeenCalledTimes(1);
 
     await act(async () => {
       container
-        .querySelector("[data-testid='top-tab-pricing']")!
+        .querySelector("[data-testid='console-tab-pricing']")!
         .dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     expect(
       container.querySelector("[data-testid='pricing-panel']"),
     ).not.toBeNull();
     expect(h.pricingMounts).toBe(1);
-    const legacyCallCounts = [
-      vi.mocked(useConsoleStats).mock.calls.length,
-      vi.mocked(useConsoleUsage).mock.calls.length,
-      vi.mocked(useConsoleExternalCalls).mock.calls.length,
-      vi.mocked(useConsoleRuns).mock.calls.length,
-    ];
 
     h.isAdmin = false;
     await renderPage();
@@ -213,10 +194,6 @@ describe("ConsoleRolePage", () => {
       container.querySelector("[data-testid='admin-analysis']"),
     ).toBeNull();
     expect(h.pricingMounts).toBe(1);
-    expect(useConsoleStats).toHaveBeenCalledTimes(legacyCallCounts[0]!);
-    expect(useConsoleUsage).toHaveBeenCalledTimes(legacyCallCounts[1]!);
-    expect(useConsoleExternalCalls).toHaveBeenCalledTimes(legacyCallCounts[2]!);
-    expect(useConsoleRuns).toHaveBeenCalledTimes(legacyCallCounts[3]!);
     expect(usePersonalUsage).not.toHaveBeenCalled();
   });
 });
