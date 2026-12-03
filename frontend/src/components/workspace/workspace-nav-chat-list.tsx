@@ -13,10 +13,7 @@ import {
 import { BetaBadge } from "@/components/workspace/beta-badge";
 import { useIsConsoleAdmin } from "@/core/console/hooks";
 import { useI18n } from "@/core/i18n/hooks";
-import {
-  isNavItemActive,
-  navItemsForRole,
-} from "@/core/workspace/nav-routes";
+import { isNavItemActive, navItemsForRole } from "@/core/workspace/nav-routes";
 
 export function WorkspaceNavChatList() {
   const { t } = useI18n();

@@ -193,9 +193,9 @@ describe("D1/D2 console honesty", () => {
 
     it("discloses the date from which per-model attribution exists", async () => {
       const page = await renderPage();
-      const costTab = page.querySelector(
+      const costTab = page.querySelector<HTMLElement>(
         '[data-testid="console-tab-cost"]',
-      ) as HTMLElement | null;
+      );
       expect(costTab).not.toBeNull();
       await act(async () => {
         costTab!.click();
@@ -254,7 +254,9 @@ describe("D1/D2 console honesty", () => {
 
     it("shows the legacy label and cost figure when total_cost_all is omitted", async () => {
       const page = await renderPage();
-      const card = page.querySelector('[data-testid="stat-card-cost-all"]')!;
+      const card = page.querySelector<HTMLElement>(
+        '[data-testid="stat-card-cost-all"]',
+      )!;
 
       expect(card.textContent).not.toContain(rendered.console.costUnpriced);
       expect(card.textContent).toContain(rendered.console.totalCostLegacy);
@@ -270,7 +272,9 @@ describe("D1/D2 console honesty", () => {
         currency: "CNY",
       });
       const page = await renderPage();
-      const card = page.querySelector('[data-testid="stat-card-cost-all"]')!;
+      const card = page.querySelector<HTMLElement>(
+        '[data-testid="stat-card-cost-all"]',
+      )!;
 
       expect(card.textContent).toContain("—");
       expect(card.textContent).toContain(rendered.console.costAllUnavailable);
@@ -287,10 +291,10 @@ describe("D1/D2 console honesty", () => {
         currency: "CNY",
       });
       const page = await renderPage();
-      const costCard = page.querySelector(
+      const costCard = page.querySelector<HTMLElement>(
         '[data-testid="stat-card-cost-all"]',
       )!;
-      const unpricedCard = page.querySelector(
+      const unpricedCard = page.querySelector<HTMLElement>(
         '[data-testid="stat-card-unpriced"]',
       )!;
 

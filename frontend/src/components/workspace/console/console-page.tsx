@@ -42,8 +42,7 @@ export function ConsolePage() {
   const [sortBy, setSortBy] = useState<ConsoleRunSortKey>("created_at");
   const [sortDir, setSortDir] = useState<SortDirection>("desc");
   const [offset, setOffset] = useState(0);
-  const [pricingSection, setPricingSection] =
-    useState<PricingSection>("model");
+  const [pricingSection, setPricingSection] = useState<PricingSection>("model");
 
   const userId = selectedUser !== ALL_USERS_VALUE ? selectedUser : undefined;
   const showUserPicker = activeTab !== "pricing";

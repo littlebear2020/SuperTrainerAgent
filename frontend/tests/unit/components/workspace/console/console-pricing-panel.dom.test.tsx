@@ -973,7 +973,9 @@ describe("A3 console-pricing-panel", () => {
       container.querySelector('[data-testid="model-pricing-error"]'),
     ).not.toBeNull();
     expect(
-      container.querySelector('[data-testid="media-pricing-row-seedream:image"]'),
+      container.querySelector(
+        '[data-testid="media-pricing-row-seedream:image"]',
+      ),
     ).not.toBeNull();
   });
 });

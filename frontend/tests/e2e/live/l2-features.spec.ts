@@ -101,7 +101,7 @@ test.describe("L2 轻功能", () => {
   });
 
   test("控制台:普通用户个人用量页渲染", async ({ page }) => {
-    await page.goto("/workspace/console");
+    await page.goto("/workspace/usage");
     await expect(page.getByTestId("personal-usage-page")).toBeVisible({
       timeout: 30_000,
     });

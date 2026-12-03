@@ -152,7 +152,7 @@ async function openPersonalUsage(
       url: APP_URL,
     },
   ]);
-  const response = await page.goto("/workspace/console");
+  const response = await page.goto("/workspace/usage");
   expect(response?.status()).toBe(200);
   await expect(page.getByTestId("personal-usage-page")).toBeVisible();
   return response;
@@ -802,7 +802,7 @@ test("pagination, statuses, keyboard, unknown media, and narrow-screen containme
     );
   });
   await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(/\/workspace\/console$/);
+  await expect(page).toHaveURL(/\/workspace\/usage$/);
   await expect(page.getByTestId("task-details-task-00")).toBeVisible();
   await Promise.all([
     page.waitForURL("**/workspace/agents/course-video/chats/task-00"),
@@ -832,4 +832,40 @@ test("keeps numeric columns contained with the sidebar expanded", async ({
     }).toPass({ timeout: LAYOUT_TIMEOUT_MS });
     await expectTableLayout(page);
   }
+});
+
+test("legacy /workspace/console redirects regular users to /workspace/usage with zero console/admin requests", async ({
+  page,
+}) => {
+  const forbidden: string[] = [];
+  await page.route("**/api/console/**", async (route) => {
+    forbidden.push(route.request().url());
+    await route.abort();
+  });
+  await page.route("**/api/admin/**", async (route) => {
+    forbidden.push(route.request().url());
+    await route.abort();
+  });
+  await page.route("**/api/usage**", async (route) => {
+    await route.fulfill({
+      json: {
+        window: { days: 7, start_date: "2026-11-15", end_date: "2026-11-21" },
+        summary: summary(1, 10, "real"),
+        tasks: [task("t1", "course-video")],
+        total_tasks: 1,
+        has_more: false,
+      },
+    });
+  });
+
+  await page.context().addCookies([
+    { name: "access_token", value: "personal-usage-e2e-session", url: APP_URL },
+    { name: "locale", value: "zh-CN", url: APP_URL },
+  ]);
+  await page.goto("/workspace/console");
+  await expect(page).toHaveURL(/\/workspace\/usage$/);
+  await expect(page.getByTestId("personal-usage-page")).toBeVisible({
+    timeout: 15_000,
+  });
+  expect(forbidden).toEqual([]);
 });

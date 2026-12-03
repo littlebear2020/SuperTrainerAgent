@@ -189,7 +189,7 @@ describe("Batch A: console panel error states", () => {
       const page = await renderPage();
 
       expect(
-        page.querySelector('[data-testid="usage-chart-error"]'),
+        page.querySelector<HTMLElement>('[data-testid="usage-chart-error"]'),
       ).not.toBeNull();
       // The empty-state text must not appear when there is an error.
       expect(page.textContent).not.toContain(rendered.console.noUsageInWindow);
@@ -203,7 +203,7 @@ describe("Batch A: console panel error states", () => {
       const page = await renderPage();
 
       expect(
-        page.querySelector('[data-testid="usage-chart-error"]'),
+        page.querySelector<HTMLElement>('[data-testid="usage-chart-error"]'),
       ).not.toBeNull();
       expect(page.textContent).toContain(rendered.console.errorNoDatabase);
     });
@@ -225,10 +225,12 @@ describe("Batch A: console panel error states", () => {
 
       const page = await renderPage();
 
-      const errorEl = page.querySelector('[data-testid="usage-chart-error"]');
+      const errorEl = page.querySelector<HTMLElement>(
+        '[data-testid="usage-chart-error"]',
+      );
       expect(errorEl).not.toBeNull();
 
-      const retryButton = errorEl!.querySelector("button");
+      const retryButton = errorEl!.querySelector<HTMLElement>("button");
       expect(retryButton).not.toBeNull();
       expect(retryButton!.textContent).toContain(rendered.console.retry);
 
@@ -243,7 +245,7 @@ describe("Batch A: console panel error states", () => {
 
       // After retry, the error state should be gone.
       expect(
-        page.querySelector('[data-testid="usage-chart-error"]'),
+        page.querySelector<HTMLElement>('[data-testid="usage-chart-error"]'),
       ).toBeNull();
     });
 
@@ -251,7 +253,7 @@ describe("Batch A: console panel error states", () => {
       const page = await renderPage();
 
       expect(
-        page.querySelector('[data-testid="usage-chart-error"]'),
+        page.querySelector<HTMLElement>('[data-testid="usage-chart-error"]'),
       ).toBeNull();
       // The chart replaces {n} with the actual day count — assert the
       // settled text, not the raw template.
@@ -268,7 +270,7 @@ describe("Batch A: console panel error states", () => {
       const page = await renderPage();
 
       expect(
-        page.querySelector('[data-testid="stat-cards-error"]'),
+        page.querySelector<HTMLElement>('[data-testid="stat-cards-error"]'),
       ).not.toBeNull();
     });
   });
@@ -281,9 +283,9 @@ describe("Batch A: console panel error states", () => {
 
       const page = await renderPage();
       await act(async () => {
-        (
-          page.querySelector('[data-testid="chart-tab-cost"]') as HTMLElement
-        ).click();
+        page
+          .querySelector<HTMLElement>('[data-testid="chart-tab-cost"]')!
+          .click();
       });
       for (let i = 0; i < 3; i++) {
         await act(async () => {
@@ -292,9 +294,11 @@ describe("Batch A: console panel error states", () => {
       }
 
       expect(
-        page.querySelector('[data-testid="cost-chart-error"]'),
+        page.querySelector<HTMLElement>('[data-testid="cost-chart-error"]'),
       ).not.toBeNull();
-      expect(page.querySelector('[data-testid="cost-chart-empty"]')).toBeNull();
+      expect(
+        page.querySelector<HTMLElement>('[data-testid="cost-chart-empty"]'),
+      ).toBeNull();
     });
 
     it("shows inline error and retry in both users table and user picker when users fails", async () => {
@@ -304,15 +308,17 @@ describe("Batch A: console panel error states", () => {
 
       const page = await renderPage();
       expect(
-        page.querySelector('[data-testid="users-table-error"]'),
+        page.querySelector<HTMLElement>('[data-testid="users-table-error"]'),
       ).not.toBeNull();
       expect(
-        page.querySelector('[data-testid="console-user-picker-error"]'),
+        page.querySelector<HTMLElement>(
+          '[data-testid="console-user-picker-error"]',
+        ),
       ).not.toBeNull();
 
-      const retryBtn = page.querySelector(
+      const retryBtn = page.querySelector<HTMLElement>(
         '[data-testid="console-user-picker-retry"]',
-      ) as HTMLElement | null;
+      );
       expect(retryBtn).not.toBeNull();
       await act(async () => {
         retryBtn!.click();
@@ -323,10 +329,12 @@ describe("Batch A: console panel error states", () => {
         });
       }
       expect(
-        page.querySelector('[data-testid="console-user-picker-error"]'),
+        page.querySelector<HTMLElement>(
+          '[data-testid="console-user-picker-error"]',
+        ),
       ).toBeNull();
       expect(
-        page.querySelector('[data-testid="users-table-error"]'),
+        page.querySelector<HTMLElement>('[data-testid="users-table-error"]'),
       ).toBeNull();
     });
   });
@@ -335,9 +343,9 @@ describe("Batch A: console panel error states", () => {
     it("shows the empty text when usage has no models", async () => {
       const page = await renderPage();
       await act(async () => {
-        (
-          page.querySelector('[data-testid="console-tab-cost"]') as HTMLElement
-        ).click();
+        page
+          .querySelector<HTMLElement>('[data-testid="console-tab-cost"]')!
+          .click();
       });
       for (let i = 0; i < 5; i++) {
         await act(async () => {
@@ -348,7 +356,7 @@ describe("Batch A: console panel error states", () => {
       // Composition panel's model tab renders the dual-cause empty text
       // (C6/A17②) when the window has no data.
       expect(
-        page.querySelector('[data-testid="composition-model"]'),
+        page.querySelector<HTMLElement>('[data-testid="composition-model"]'),
       ).not.toBeNull();
       expect(page.textContent).toContain(rendered.console.emptyNoData);
     });
@@ -362,9 +370,9 @@ describe("Batch A: console panel error states", () => {
 
       const page = await renderPage();
       await act(async () => {
-        (
-          page.querySelector('[data-testid="console-tab-cost"]') as HTMLElement
-        ).click();
+        page
+          .querySelector<HTMLElement>('[data-testid="console-tab-cost"]')!
+          .click();
       });
       for (let i = 0; i < 5; i++) {
         await act(async () => {
@@ -373,7 +381,7 @@ describe("Batch A: console panel error states", () => {
       }
 
       expect(
-        page.querySelector('[data-testid="llm-usage-error"]'),
+        page.querySelector<HTMLElement>('[data-testid="llm-usage-error"]'),
       ).not.toBeNull();
     });
   });
@@ -386,9 +394,9 @@ describe("Batch A: console panel error states", () => {
 
       const page = await renderPage();
       await act(async () => {
-        (
-          page.querySelector('[data-testid="console-tab-cost"]') as HTMLElement
-        ).click();
+        page
+          .querySelector<HTMLElement>('[data-testid="console-tab-cost"]')!
+          .click();
       });
       for (let i = 0; i < 5; i++) {
         await act(async () => {
@@ -396,11 +404,11 @@ describe("Batch A: console panel error states", () => {
         });
       }
       await act(async () => {
-        (
-          page.querySelector(
+        page
+          .querySelector<HTMLElement>(
             '[data-testid="composition-tab-provider"]',
-          ) as HTMLElement
-        ).click();
+          )!
+          .click();
       });
       for (let i = 0; i < 5; i++) {
         await act(async () => {
@@ -408,9 +416,11 @@ describe("Batch A: console panel error states", () => {
         });
       }
 
-      const errEl = page.querySelector('[data-testid="external-calls-error"]');
+      const errEl = page.querySelector<HTMLElement>(
+        '[data-testid="external-calls-error"]',
+      );
       expect(errEl).not.toBeNull();
-      const retryBtn = errEl!.querySelector("button");
+      const retryBtn = errEl!.querySelector<HTMLElement>("button");
       expect(retryBtn).not.toBeNull();
 
       apiFns.fetchConsoleExternalCalls.mockResolvedValue({
@@ -429,7 +439,7 @@ describe("Batch A: console panel error states", () => {
         });
       }
       expect(
-        page.querySelector('[data-testid="external-calls-error"]'),
+        page.querySelector<HTMLElement>('[data-testid="external-calls-error"]'),
       ).toBeNull();
     });
   });
@@ -442,9 +452,9 @@ describe("Batch A: console panel error states", () => {
 
       const page = await renderPage();
       await act(async () => {
-        (
-          page.querySelector('[data-testid="console-tab-runs"]') as HTMLElement
-        ).click();
+        page
+          .querySelector<HTMLElement>('[data-testid="console-tab-runs"]')!
+          .click();
       });
       for (let i = 0; i < 5; i++) {
         await act(async () => {
@@ -453,7 +463,7 @@ describe("Batch A: console panel error states", () => {
       }
 
       expect(
-        page.querySelector('[data-testid="runs-table-error"]'),
+        page.querySelector<HTMLElement>('[data-testid="runs-table-error"]'),
       ).not.toBeNull();
       // The "no runs" empty-state text must not appear when there is an error
       // -- otherwise a failed fetch is indistinguishable from a truly empty
@@ -464,9 +474,9 @@ describe("Batch A: console panel error states", () => {
     it("shows empty table on 200 with no data (regression)", async () => {
       const page = await renderPage();
       await act(async () => {
-        (
-          page.querySelector('[data-testid="console-tab-runs"]') as HTMLElement
-        ).click();
+        page
+          .querySelector<HTMLElement>('[data-testid="console-tab-runs"]')!
+          .click();
       });
       for (let i = 0; i < 5; i++) {
         await act(async () => {
@@ -474,7 +484,9 @@ describe("Batch A: console panel error states", () => {
         });
       }
 
-      expect(page.querySelector('[data-testid="runs-table-error"]')).toBeNull();
+      expect(
+        page.querySelector<HTMLElement>('[data-testid="runs-table-error"]'),
+      ).toBeNull();
       expect(page.textContent).toContain(rendered.console.noRuns);
     });
   });
@@ -489,7 +501,9 @@ describe("Batch A: console panel error states", () => {
 
       const page = await renderPage();
 
-      expect(page.querySelector('[data-testid="console-error"]')).toBeNull();
+      expect(
+        page.querySelector<HTMLElement>('[data-testid="console-error"]'),
+      ).toBeNull();
     });
   });
 });

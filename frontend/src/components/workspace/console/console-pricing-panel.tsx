@@ -360,6 +360,7 @@ export function ConsolePricingPanel({
   };
 
   const handleSave = async () => {
+    if (!editing) return;
     // Build payload: only include models with at least one non-zero price.
     // Empty/unpriced rows are omitted entirely — they won't be written to DB,
     // and if a DB row existed it gets removed via full-table replacement.
@@ -563,101 +564,105 @@ export function ConsolePricingPanel({
                           <td className="px-3 py-2 font-mono">{name}</td>
                           <td className="text-muted-foreground px-3 py-2 font-mono text-xs">
                             {row.currency}
-                    </td>
-                    <td className="px-3 py-2 text-right tabular-nums">
-                      <Input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        className="h-7 w-24 text-xs tabular-nums"
-                        value={row.input_per_million}
-                        onChange={(e) =>
-                          updateField(name, "input_per_million", e.target.value)
-                        }
-                      />
-                    </td>
-                    <td className="px-3 py-2 text-right tabular-nums">
-                      <Input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        className="h-7 w-24 text-xs tabular-nums"
-                        value={row.output_per_million}
-                        onChange={(e) =>
-                          updateField(
-                            name,
-                            "output_per_million",
-                            e.target.value,
-                          )
-                        }
-                      />
-                    </td>
-                    <td className="px-3 py-2 text-right tabular-nums">
-                      <Input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        className="h-7 w-24 text-xs tabular-nums"
-                        placeholder={c.pricingCacheHitPlaceholder}
-                        value={row.cache_hit}
-                        onChange={(e) =>
-                          updateField(name, "cache_hit", e.target.value)
-                        }
-                      />
-                    </td>
-                    <td className="px-3 py-2 text-center">
-                      {row.source === "yaml" && isUnpriced(row) ? (
-                        <span className="inline-block rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
-                          {c.pricingSourceUnpriced}
-                        </span>
-                      ) : (
-                        <span
-                          className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                            row.source === "db"
-                              ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                              : "bg-muted text-muted-foreground"
-                          }`}
-                        >
-                          {row.source === "db"
-                            ? c.pricingSourceDb
-                            : c.pricingSourceYaml}
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </div>
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums">
+                            <Input
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              className="h-7 w-24 text-xs tabular-nums"
+                              value={row.input_per_million}
+                              onChange={(e) =>
+                                updateField(
+                                  name,
+                                  "input_per_million",
+                                  e.target.value,
+                                )
+                              }
+                            />
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums">
+                            <Input
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              className="h-7 w-24 text-xs tabular-nums"
+                              value={row.output_per_million}
+                              onChange={(e) =>
+                                updateField(
+                                  name,
+                                  "output_per_million",
+                                  e.target.value,
+                                )
+                              }
+                            />
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums">
+                            <Input
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              className="h-7 w-24 text-xs tabular-nums"
+                              placeholder={c.pricingCacheHitPlaceholder}
+                              value={row.cache_hit}
+                              onChange={(e) =>
+                                updateField(name, "cache_hit", e.target.value)
+                              }
+                            />
+                          </td>
+                          <td className="px-3 py-2 text-center">
+                            {row.source === "yaml" && isUnpriced(row) ? (
+                              <span className="inline-block rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                                {c.pricingSourceUnpriced}
+                              </span>
+                            ) : (
+                              <span
+                                className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                  row.source === "db"
+                                    ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                                    : "bg-muted text-muted-foreground"
+                                }`}
+                              >
+                                {row.source === "db"
+                                  ? c.pricingSourceDb
+                                  : c.pricingSourceYaml}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
 
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-muted-foreground text-xs">
-          {c.pricingReplaceWarning}
-        </p>
-        <div className="flex items-center gap-2">
-          {/* C7：全表唯一的币种控制（显式作用域，不再行内覆盖全部） */}
-          <label className="text-muted-foreground flex items-center gap-1 text-xs">
-            {c.pricingCurrency}
-            <Input
-              className="h-7 w-20 text-xs"
-              value={globalCurrency}
-              onChange={(e) => updateCurrency(e.target.value)}
-              data-testid="pricing-currency-global"
-            />
-          </label>
-          <Button
-            size="sm"
-            className="h-7 text-xs"
-            disabled={updateMutation.isPending}
-            onClick={handleSave}
-            data-testid="pricing-save"
-          >
-            {updateMutation.isPending ? c.pricingSaving : c.pricingSave}
-          </Button>
-        </div>
-      </div>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-muted-foreground text-xs">
+                {c.pricingReplaceWarning}
+              </p>
+              <div className="flex items-center gap-2">
+                {/* C7：全表唯一的币种控制（显式作用域，不再行内覆盖全部） */}
+                <label className="text-muted-foreground flex items-center gap-1 text-xs">
+                  {c.pricingCurrency}
+                  <Input
+                    className="h-7 w-20 text-xs"
+                    value={globalCurrency}
+                    onChange={(e) => updateCurrency(e.target.value)}
+                    data-testid="pricing-currency-global"
+                  />
+                </label>
+                <Button
+                  size="sm"
+                  className="h-7 text-xs"
+                  disabled={updateMutation.isPending}
+                  onClick={handleSave}
+                  data-testid="pricing-save"
+                >
+                  {updateMutation.isPending ? c.pricingSaving : c.pricingSave}
+                </Button>
+              </div>
+            </div>
           </>
         ) : null}
       </div>
@@ -705,137 +710,137 @@ export function ConsolePricingPanel({
         ) : (
           <>
             <div className="bg-card/60 overflow-hidden rounded-xl border">
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead className="text-muted-foreground border-b">
-                  <tr>
-                    <th className="px-3 py-2.5 text-left font-medium">
-                      {c.mediaPricingProvider}
-                    </th>
-                    <th className="px-3 py-2.5 text-left font-medium">
-                      {c.mediaPricingModelId}
-                    </th>
-                    <th className="px-3 py-2.5 text-left font-medium">
-                      {c.mediaPricingType}
-                    </th>
-                    <th className="px-3 py-2.5 text-left font-medium">
-                      {c.mediaPricingUnit}
-                    </th>
-                    <th className="px-3 py-2.5 text-right font-medium">
-                      {c.mediaPricingPrice}
-                    </th>
-                    <th className="px-3 py-2.5 text-center font-medium">
-                      {c.mediaPricingSourceLabel}
-                    </th>
-                    <th className="px-3 py-2.5 text-center font-medium" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {mediaEntries.map((e) => {
-                    const key = mediaKey(e);
-                    const edited = mediaEdits[key];
-                    const modelEdited = mediaModelEdits[key];
-                    return (
-                      <tr
-                        key={key}
-                        className="border-b last:border-0"
-                        data-testid={`media-pricing-row-${key}`}
-                      >
-                        <td className="px-3 py-2">
-                          {providerLabel(e.provider, c)}
-                        </td>
-                        <td className="px-3 py-2">
-                          <Input
-                            className="h-7 w-44 font-mono text-xs"
-                            placeholder={c.mediaPricingModelPlaceholder}
-                            value={modelEdited ?? e.model_id ?? ""}
-                            onChange={(ev) =>
-                              setMediaModelEdits((prev) => ({
-                                ...prev,
-                                [key]: ev.target.value,
-                              }))
-                            }
-                            data-testid={`media-pricing-model-${key}`}
-                          />
-                        </td>
-                        <td className="px-3 py-2">
-                          {e.media_type === "image"
-                            ? c.externalCallsTabImage
-                            : e.media_type === "video"
-                              ? c.externalCallsTabVideo
-                              : e.media_type === "tts"
-                                ? c.externalCallsTabTts
-                                : e.media_type}
-                        </td>
-                        <td className="text-muted-foreground px-3 py-2 font-mono">
-                          {e.unit}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums">
-                          <Input
-                            type="number"
-                            min={0}
-                            step="0.001"
-                            className="h-7 w-24 text-xs tabular-nums"
-                            value={edited ?? String(e.unit_price)}
-                            onChange={(ev) =>
-                              setMediaEdits((prev) => ({
-                                ...prev,
-                                [key]: ev.target.value,
-                              }))
-                            }
-                          />
-                        </td>
-                        <td className="px-3 py-2 text-center">
-                          <span
-                            className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                              e.source === "db"
-                                ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                                : "bg-muted text-muted-foreground"
-                            }`}
-                          >
-                            {e.source === "db"
-                              ? c.pricingSourceDb
-                              : c.mediaPricingSourceDefault}
-                          </span>
-                        </td>
-                        {/* C7（A20）：行级操作——有编辑时出现「保存此行」；
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="text-muted-foreground border-b">
+                    <tr>
+                      <th className="px-3 py-2.5 text-left font-medium">
+                        {c.mediaPricingProvider}
+                      </th>
+                      <th className="px-3 py-2.5 text-left font-medium">
+                        {c.mediaPricingModelId}
+                      </th>
+                      <th className="px-3 py-2.5 text-left font-medium">
+                        {c.mediaPricingType}
+                      </th>
+                      <th className="px-3 py-2.5 text-left font-medium">
+                        {c.mediaPricingUnit}
+                      </th>
+                      <th className="px-3 py-2.5 text-right font-medium">
+                        {c.mediaPricingPrice}
+                      </th>
+                      <th className="px-3 py-2.5 text-center font-medium">
+                        {c.mediaPricingSourceLabel}
+                      </th>
+                      <th className="px-3 py-2.5 text-center font-medium" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {mediaEntries.map((e) => {
+                      const key = mediaKey(e);
+                      const edited = mediaEdits[key];
+                      const modelEdited = mediaModelEdits[key];
+                      return (
+                        <tr
+                          key={key}
+                          className="border-b last:border-0"
+                          data-testid={`media-pricing-row-${key}`}
+                        >
+                          <td className="px-3 py-2">
+                            {providerLabel(e.provider, c)}
+                          </td>
+                          <td className="px-3 py-2">
+                            <Input
+                              className="h-7 w-44 font-mono text-xs"
+                              placeholder={c.mediaPricingModelPlaceholder}
+                              value={modelEdited ?? e.model_id ?? ""}
+                              onChange={(ev) =>
+                                setMediaModelEdits((prev) => ({
+                                  ...prev,
+                                  [key]: ev.target.value,
+                                }))
+                              }
+                              data-testid={`media-pricing-model-${key}`}
+                            />
+                          </td>
+                          <td className="px-3 py-2">
+                            {e.media_type === "image"
+                              ? c.externalCallsTabImage
+                              : e.media_type === "video"
+                                ? c.externalCallsTabVideo
+                                : e.media_type === "tts"
+                                  ? c.externalCallsTabTts
+                                  : e.media_type}
+                          </td>
+                          <td className="text-muted-foreground px-3 py-2 font-mono">
+                            {e.unit}
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums">
+                            <Input
+                              type="number"
+                              min={0}
+                              step="0.001"
+                              className="h-7 w-24 text-xs tabular-nums"
+                              value={edited ?? String(e.unit_price)}
+                              onChange={(ev) =>
+                                setMediaEdits((prev) => ({
+                                  ...prev,
+                                  [key]: ev.target.value,
+                                }))
+                              }
+                            />
+                          </td>
+                          <td className="px-3 py-2 text-center">
+                            <span
+                              className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                e.source === "db"
+                                  ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                                  : "bg-muted text-muted-foreground"
+                              }`}
+                            >
+                              {e.source === "db"
+                                ? c.pricingSourceDb
+                                : c.mediaPricingSourceDefault}
+                            </span>
+                          </td>
+                          {/* C7（A20）：行级操作——有编辑时出现「保存此行」；
                             DB 行可出现「删除」。种子行不可删（不在 DB）。 */}
-                        <td className="px-3 py-2 text-center">
-                          <div className="flex items-center justify-center gap-1">
-                            {(edited !== undefined ||
-                              modelEdited !== undefined) && (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="h-6 px-2 text-[11px]"
-                                disabled={mediaPatchMutation.isPending}
-                                onClick={() => handleMediaRowSave(e)}
-                                data-testid={`media-pricing-row-save-${key}`}
-                              >
-                                {c.mediaPricingRowSave}
-                              </Button>
-                            )}
-                            {e.source === "db" && (
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-6 px-2 text-[11px] text-red-600 dark:text-red-400"
-                                disabled={mediaDeleteMutation.isPending}
-                                onClick={() => handleMediaRowDelete(e)}
-                                data-testid={`media-pricing-row-delete-${key}`}
-                              >
-                                {c.mediaPricingRowDelete}
-                              </Button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                          <td className="px-3 py-2 text-center">
+                            <div className="flex items-center justify-center gap-1">
+                              {(edited !== undefined ||
+                                modelEdited !== undefined) && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-6 px-2 text-[11px]"
+                                  disabled={mediaPatchMutation.isPending}
+                                  onClick={() => handleMediaRowSave(e)}
+                                  data-testid={`media-pricing-row-save-${key}`}
+                                >
+                                  {c.mediaPricingRowSave}
+                                </Button>
+                              )}
+                              {e.source === "db" && (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-6 px-2 text-[11px] text-red-600 dark:text-red-400"
+                                  disabled={mediaDeleteMutation.isPending}
+                                  onClick={() => handleMediaRowDelete(e)}
+                                  data-testid={`media-pricing-row-delete-${key}`}
+                                >
+                                  {c.mediaPricingRowDelete}
+                                </Button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
-          </div>
             <div className="flex items-center justify-end gap-2">
               <Button
                 size="sm"
