@@ -120,27 +120,11 @@ fi
 # AUTH_JWT_SECRET），僵尸基建已删——历史部署若曾写 .better-auth-secret 文件，
 # 清理时可直接删除（无任何组件读取）。
 
-# ── PPT_CONVERTER_SECRET ─────────────────────────────────────────────────────
-# SEC-H5 (2026-09-04): ppt-converter sidecar is fail-closed (empty secret →
-# 401 on every non-health request) and compose now requires the var (`:?`).
-# Gateway and converter containers must share ONE value — generated here once
-# and persisted, so both services see the same secret across deploys.
-# Never generate inside the containers (two different values → all 401).
-
-_ppt_secret_file="$DEER_FLOW_HOME/.ppt-converter-secret"
-if [ -z "$PPT_CONVERTER_SECRET" ]; then
-    if [ -f "$_ppt_secret_file" ]; then
-        export PPT_CONVERTER_SECRET
-        PPT_CONVERTER_SECRET="$(cat "$_ppt_secret_file")"
-        echo -e "${GREEN}✓ PPT_CONVERTER_SECRET loaded from $_ppt_secret_file${NC}"
-    else
-        export PPT_CONVERTER_SECRET
-        PPT_CONVERTER_SECRET="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
-        echo "$PPT_CONVERTER_SECRET" > "$_ppt_secret_file"
-        chmod 600 "$_ppt_secret_file"
-        echo -e "${GREEN}✓ PPT_CONVERTER_SECRET generated → $_ppt_secret_file${NC}"
-    fi
-fi
+# ── PPT_CONVERTER_SECRET（脚本不再生成/读取）──────────────────────────────────
+# 历史（SEC-H5，2026-09-04）：ppt-converter sidecar fail-closed，compose 曾以 `:?` 强制该变量，
+# 脚本在此生成/读取 `$DEER_FLOW_HOME/.ppt-converter-secret`。现状（2026-12-03）：ppt-converter
+# 转为 compose 的 legacy profile（默认不启动，compose 不再 `:?` 校验；下方 `up` 也从不启动它），
+# 重新启用 sidecar 时在 .env 手工提供密钥（openssl rand -hex 32）后 `--profile legacy up -d ppt-converter`。
 
 # ── detect_sandbox_mode ───────────────────────────────────────────────────────
 
