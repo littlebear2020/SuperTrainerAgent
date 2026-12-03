@@ -31,6 +31,7 @@
 ## 评审轮次（CI OCR）
 
 - OCR 第 1 轮（run 47132749773）4 条：**medium**（成立，已修 commit `1bf6314f`）——`usePreviewFrame.onError` 对所有失败都调 `onSyncError` 释放 pending，但 `previewFrame` 抛无 status 的 `Error`，分不清「同步 4xx（服务端未启动）」与「网络层失败 / 5xx（可能已 create_task 启动）」；后者释放会让 `previewPending` 归零停轮询、真实出图不被结案 → `previewFrame` 改抛 `VideoApiError`，hook 只对 4xx 释放，网络失败保留原有数据驱动 / 5 分钟兜底（新增 dom 用例：`TypeError` 失败后 spinner 仍在）。**low ×3**：① 组件侧 `untrackPreview` 与 hook `onError` 对同一 query 重复 invalidate → 去掉组件侧，由 hook 统一回读（与 `useRegenerateFrame` 同构）——已修；② 「删起始时间/基线 + 释放」三连在 release effect 内重复三次又新增第四份 → 抽 `settlePreview` 收口——已修；③ 建议在取提交指纹前补 `frame is None` 守卫——**婉拒**：闸内 raw 读盘、两道守卫、取指纹全是同步调用，协程内没有让出点（asyncio 只在 await 处切换），单进程下不存在「读盘之间帧被删」的窗口；他进程写入本就在保证边界之外，加守卫等于为范围外场景写无法在本进程内触达的代码。`useRegenerateFrame.onSyncError` 的同型问题按范围不扩改（它自 2026-11-30 PR3 起即如此，本批只动预览）。
+- OCR 第 2 轮（run 47135973926）2 条 low：① 让位文案经 `_write_preview_error` 落盘时带 `PreviewSupersededError: ` 类名前缀、前端原样展示——成立，已修 commit `18fc5de8`：该异常只写 `str(exc)`（文案本身是完整用户可读句子），其余异常沿用「类名: 原文」；让位用例断言收紧为精确匹配（修前 RED `4 failed`）。② 建议 `_one` 在窄竞态跳过帧时写一条 `preview_error` 终态——**婉拒**：其前提「重生成功提交时本就会清掉旧 preview_error」不成立（`_make_on_frame_done` 的 updater 只写四个视觉字段，不清 `preview_error`），写了会让重生成功后的有图帧留下「上次预览失败」红点——这正是计划 D8 明确拒绝「后端写跳过终态」的原因；窄竞态只在跨页面操作出现，走既有 5 分钟无进展兜底为计划风险表已接受边界。
 
 ## 部署顺序（默认不部署）
 
@@ -45,7 +46,7 @@ PR2 先发布前端、再发布 Gateway：新 Gateway 对同帧画面重生在�
 - 前端定向 `vitest run`（`preview-sync-409-release.dom` / `usePreviewTracker` / `previewAll` / `visual-version` / `legacy-preview-backend-wiring.dom` / `storyboard-no-auto-preview.dom`）→ `6 files, 40 passed`；`pnpm typecheck` → 无错误
 - 评审修复后（`1bf6314f`）：`preview-sync-409-release.dom.test.tsx` 新增「网络层失败（`TypeError`）→ pending 保留、按钮仍禁用」用例（修前 RED：`expected +0 to be 1`）→ `2 passed`；前端定向 5 文件 → `35 passed`；`tests/unit/core/video-gen` → `35 files, 312 passed`；`cd frontend && pnpm check` → `0 errors`（120 warnings，均存量）；`pnpm test` → `Test Files 325 passed, Tests 2581 passed`（backend 未动，不重跑）
 - 变异验证（每个变异点各自 RED，`git checkout --` 还原后 GREEN）：(a) 预览恢复 `asset_tag=None` → Task 3A Step 1 组 `4 failed`；(b) 移除提交点复核（`if False and now != fingerprint`）→ 四个让位用例 `4 failed`；(c) 读盘移回排队之前 → `test_queued_preview_uses_prompt_changed_while_queued` 红（`1 failed, 3 passed`——其余三例由闸内重跑的守卫独立兜住）；(d) 同时移除单帧双向互斥与 `/preview-all` 入口 409 及 `_one` 重查 → `5 failed, 2 passed`；(e) 版本去掉本地路径 → `1 failed | 5 passed`。还原后 `test_frame_preview_writeback_isolation.py` + `test_frame_visual_operation_conflicts.py` → `19 passed`，`visual-version.test.ts` → `6 passed`
-- `cd backend && uv run pytest tests/ -q`（全量，后台 514s，`85c53171`）→ `11112 passed, 105 skipped, 555 warnings`
+- `cd backend && uv run pytest tests/ -q`（全量，后台 514s，`85c53171`）→ `11112 passed, 105 skipped, 555 warnings`；第 2 轮评审修复后（`18fc5de8`，后台 443s）→ `11112 passed, 105 skipped, 554 warnings`
 - `cd frontend && pnpm check` → `0 errors`（122 warnings 均为存量；本批文件的 warning 已清）；`pnpm test` → `Test Files 325 passed, Tests 2580 passed`
 - `pre-commit run --files <改动文件>`（本机未装 hooks，手动）→ `ruff lint / ruff format / eslint / prettier / gitleaks 全 Passed`
 - `python3 scripts/check_docs_convention.py` → `OK 仓库治理约定全过`
