@@ -534,10 +534,17 @@ describe("C6/C6b console redesign", () => {
   it("external-calls filters by backend media_type and syncs totals (C6)", async () => {
     const page = await renderPage();
     await clickTab(page, "cost");
+    await act(async () => {
+      (
+        page.querySelector(
+          '[data-testid="composition-tab-provider"]',
+        ) as HTMLElement
+      ).click();
+    });
     // Unfiltered: totals = 30 calls
     const panel = page.querySelector('[data-testid="external-calls-panel"]')!;
     const tfootCalls = () =>
-      panel.querySelector("tfoot td:nth-child(2)")!.textContent;
+      panel.querySelector("tfoot td:nth-child(3)")!.textContent;
 
     expect(tfootCalls()).toContain("30");
 
@@ -547,11 +554,8 @@ describe("C6/C6b console redesign", () => {
     await act(async () => {
       (imageTab as HTMLElement).click();
     });
-    // image = gpt-image-2 only (backend media_type, not a frontend Set)
     expect(tfootCalls()).toContain("20");
 
-    // B1（2026-08-27 评审修复）后双类型 provider 出两行、各归各 tab——
-    // 这里的两个 mock provider 均为单类型，验证精确过滤与过滤集合计。
     const videoTab = page.querySelector(
       '[data-testid="external-calls-tab-video"]',
     )!;
@@ -564,20 +568,22 @@ describe("C6/C6b console redesign", () => {
   it("estimated values carry the * marker and the legend names it (C4/C6)", async () => {
     const page = await renderPage();
     await clickTab(page, "cost");
+    await act(async () => {
+      (
+        page.querySelector(
+          '[data-testid="composition-tab-provider"]',
+        ) as HTMLElement
+      ).click();
+    });
     const panel = page.querySelector('[data-testid="external-calls-panel"]')!;
-    // gpt-image-2 (estimate-only row) renders the * marker; providerLabel
-    // localizes the name, so locate rows by the marker + unpriced text.
     const markerCells = Array.from(
-      panel.querySelectorAll("tbody tr td:nth-child(3)"),
+      panel.querySelectorAll("tbody tr td:nth-child(6)"),
     );
     expect(markerCells.some((td) => td.textContent?.includes("*"))).toBe(true);
     expect(panel.textContent).toContain(rendered.console.providerCostNote);
   });
 
   it("double-type provider yields per-type rows with correct per-tab totals (B1)", async () => {
-    // B1（2026-08-27 评审修复）：qihu 同名双类型（image+video）→ by_provider
-    // 两行；各 tab 只见本类型行，合计只含本类型——修前折叠单值导致一边整行
-    // 消失且合计漏算。
     apiFns.fetchConsoleExternalCalls.mockResolvedValue({
       total_calls: 3,
       by_provider: [
@@ -614,18 +620,23 @@ describe("C6/C6b console redesign", () => {
     });
     const page = await renderPage();
     await clickTab(page, "cost");
+    await act(async () => {
+      (
+        page.querySelector(
+          '[data-testid="composition-tab-provider"]',
+        ) as HTMLElement
+      ).click();
+    });
     const panel = page.querySelector('[data-testid="external-calls-panel"]')!;
     const tfootCalls = () =>
-      panel.querySelector("tfoot td:nth-child(2)")!.textContent;
-    const tfootCost = () =>
       panel.querySelector("tfoot td:nth-child(3)")!.textContent;
+    const tfootCost = () =>
+      panel.querySelector("tfoot td:nth-child(6)")!.textContent;
 
-    // all tab：两行都可见（同名两行各带类型后缀），合计 3 次 / ¥3.50
     expect(panel.querySelectorAll("tbody tr").length).toBe(2);
     expect(tfootCalls()).toContain("3");
     expect(tfootCost()).toContain("3.50");
 
-    // video tab：只 video 行，合计 2 次 / ¥3.00
     const videoTab = page.querySelector(
       '[data-testid="external-calls-tab-video"]',
     )!;
@@ -636,7 +647,6 @@ describe("C6/C6b console redesign", () => {
     expect(tfootCalls()).toContain("2");
     expect(tfootCost()).toContain("3.00");
 
-    // image tab：只 image 行，合计 1 次 / ¥0.50（修前此处 qihu 整行消失、合计漏算）
     const imageTab = page.querySelector(
       '[data-testid="external-calls-tab-image"]',
     )!;
@@ -646,6 +656,101 @@ describe("C6/C6b console redesign", () => {
     expect(panel.querySelectorAll("tbody tr").length).toBe(1);
     expect(tfootCalls()).toContain("1");
     expect(tfootCost()).toContain("0.50");
+  });
+
+  it("renders per-column subtotals, excludes null rows honestly, and distinguishes type-filter empty state", async () => {
+    apiFns.fetchConsoleExternalCalls.mockResolvedValue({
+      total_calls: 5,
+      by_provider: [
+        {
+          provider: "seedance",
+          calls: 2,
+          cost_real: 5.0,
+          cost_estimated: null,
+          cost: 5.0,
+          priced: true,
+          unit: "per_kilo_token",
+          media_type: "video",
+        },
+        {
+          provider: "hailuo",
+          calls: 3,
+          cost_real: null,
+          cost_estimated: null,
+          cost: null,
+          priced: false,
+          unit: "per_video",
+          media_type: "video",
+        },
+      ],
+      by_date: [],
+      by_type: [{ media_type: "video", calls: 5, cost: 5.0 }],
+      unpriced_calls: 3,
+      scope,
+    });
+    const page = await renderPage();
+    await clickTab(page, "cost");
+    await act(async () => {
+      (
+        page.querySelector(
+          '[data-testid="composition-tab-provider"]',
+        ) as HTMLElement
+      ).click();
+    });
+    const panel = page.querySelector('[data-testid="external-calls-panel"]')!;
+    // Row 2 has null cost -> renders "—", never "Unpriced"
+    expect(panel.textContent).not.toContain(
+      rendered.console.pricingSourceUnpriced,
+    );
+    // Estimated column subtotal is "—" when all rows are null
+    expect(panel.querySelector("tfoot td:nth-child(5)")!.textContent).toBe("—");
+    // Accounted subtotal is ¥5.00 and notes 1 excluded row
+    const costFoot = panel.querySelector("tfoot td:nth-child(6)")!.textContent;
+    expect(costFoot).toContain("5.00");
+    expect(costFoot).toContain("1");
+
+    // Switching to image tab shows emptyTypeNoCalls (not emptyUnpricedOnly)
+    await act(async () => {
+      (
+        page.querySelector(
+          '[data-testid="external-calls-tab-image"]',
+        ) as HTMLElement
+      ).click();
+    });
+    expect(
+      page.querySelector('[data-testid="external-calls-empty"]')?.textContent,
+    ).toBe(rendered.console.emptyTypeNoCalls);
+  });
+
+  it("preserves unknown non-chat LLM domain names verbatim and maps 'unknown' to localized label", async () => {
+    apiFns.fetchConsoleLlmUsage.mockResolvedValue({
+      domains: [
+        {
+          domain: "new_pipeline",
+          calls: 4,
+          failed_calls: 0,
+          tokens: 1200,
+          cost: 0.2,
+        },
+        {
+          domain: "unknown",
+          calls: 1,
+          failed_calls: 0,
+          tokens: 100,
+          cost: null,
+        },
+      ],
+      total_cost: 0.2,
+      currency: "CNY",
+      scope,
+    });
+    const page = await renderPage();
+    await clickTab(page, "cost");
+    const llmPanel = page.querySelector('[data-testid="llm-usage-panel"]')!;
+    expect(llmPanel.textContent).toContain("new_pipeline");
+    expect(llmPanel.textContent).toContain(
+      rendered.console.llmUsageDomainUnknown,
+    );
   });
 
   it("trend card note follows the chart tab (F1)", async () => {

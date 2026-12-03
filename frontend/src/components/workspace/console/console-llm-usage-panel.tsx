@@ -20,7 +20,7 @@ function domainLabel(
     suggestions: c.llmUsageDomainSuggestions,
     unknown: c.llmUsageDomainUnknown,
   };
-  return map[domain] ?? c.llmUsageDomainUnknown;
+  return map[domain] ?? domain;
 }
 
 interface Props {

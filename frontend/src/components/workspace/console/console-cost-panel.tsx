@@ -7,7 +7,6 @@ import {
 } from "@/core/console/hooks";
 
 import { ConsoleCompositionPanel } from "./console-composition-panel";
-import { ConsoleExternalCallsPanel } from "./console-external-calls-panel";
 import { ConsoleLlmUsagePanel } from "./console-llm-usage-panel";
 import { ConsoleRefreshBar } from "./console-refresh-bar";
 
@@ -22,8 +21,6 @@ export function ConsoleCostPanel({ days, userId }: ConsoleCostPanelProps) {
   const externalCallsQuery = useConsoleExternalCalls({ days, userId });
   const llmUsageQuery = useConsoleLlmUsage({ days, userId });
 
-  const currency = usageQuery.data?.currency;
-
   return (
     <div className="flex flex-col gap-4">
       <ConsoleRefreshBar
@@ -31,18 +28,19 @@ export function ConsoleCostPanel({ days, userId }: ConsoleCostPanelProps) {
       />
 
       <ConsoleCompositionPanel
+        days={days}
+        userId={userId}
         usage={usageQuery.data}
+        usageLoading={usageQuery.isLoading}
+        usageError={usageQuery.error}
+        onRetryUsage={() => usageQuery.refetch()}
         externalCalls={externalCallsQuery.data}
-        isLoading={usageQuery.isLoading || externalCallsQuery.isLoading}
+        externalLoading={externalCallsQuery.isLoading}
+        externalError={externalCallsQuery.error}
+        onRetryExternal={() => externalCallsQuery.refetch()}
       />
 
       <ConsoleLlmUsagePanel days={days} userId={userId} />
-
-      <ConsoleExternalCallsPanel
-        days={days}
-        userId={userId}
-        currency={currency}
-      />
     </div>
   );
 }
