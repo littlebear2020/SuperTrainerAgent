@@ -187,8 +187,11 @@ start() {
 
     # PPT_CONVERTER_SECRET 不再由脚本生成（2026-12-03）：ppt-converter 已转 compose 的
     # legacy profile（默认不启动，compose 不再 `:?` 校验）。历史（SEC-H5，2026-09-04）：
-    # 此处曾自动生成到 docker/.ppt-converter-secret。需要 sidecar 时在 .env 手工提供密钥
-    # （openssl rand -hex 32）后 `docker compose -f docker/docker-compose-dev.yaml --profile legacy up -d ppt-converter`。
+    # 此处曾自动生成到 docker/.ppt-converter-secret（现已无读取方，可直接删除）。
+    # 需要 sidecar 时密钥要给到两个通道（缺一侧即全 401）：仓库根 .env 写
+    # PPT_CONVERTER_SECRET（网关经 env_file: ../.env 读取）；启动命令带 shell 环境变量
+    # （本 compose 的插值目录是 docker/，不读仓库根 .env——PR #80 OCR 实证）：
+    #   PPT_CONVERTER_SECRET=<openssl rand -hex 32> docker compose -f docker/docker-compose-dev.yaml --profile legacy up -d ppt-converter
 
     # Ensure config.yaml exists before starting.
     if [ ! -f "$PROJECT_ROOT/config.yaml" ]; then

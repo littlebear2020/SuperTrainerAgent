@@ -11,8 +11,10 @@
 #   DEER_FLOW_EXTENSIONS_CONFIG_PATH — path to extensions_config.json
 #   DEER_FLOW_DOCKER_SOCKET          — Docker socket path, default /var/run/docker.sock
 #   DEER_FLOW_REPO_ROOT              — repo root (used for skills host path in DooD)
-#   PPT_CONVERTER_SECRET             — 仅 `--profile legacy` 启用 ppt-converter 时相关（可选；
-#                                      留空则转换服务 fail-closed 返回 401），生成：openssl rand -hex 32
+#   PPT_CONVERTER_SECRET             — 仅 `--profile legacy` 启用 ppt-converter 时相关（可选；留空则转换服务
+#                                      fail-closed 返回 401）。注意通道：仓库根 .env 只经网关 env_file 到达网关，
+#                                      转换服务的插值读 shell 环境或 docker/.env——启用时经 shell 传同值。
+#                                      生成：openssl rand -hex 32
 #
 # Tracing 默认 Langfuse（compose.langfuse.yaml，端口仅绑 127.0.0.1）；
 # 历史 LangSmith 环境变量已无消费（LANGSMITH_* 为遗留命名，见 .env.example 注记）。
@@ -143,7 +145,8 @@ services:
   # ── PPT Converter Sidecar（legacy profile；生产 4 副本见 deploy compose）──────
   # LibreOffice + poppler 独立容器，Gateway 按需调用（ppt_extract.py）：本地
   # LibreOffice 优先，失败/超时 120s 才回退本服务。默认不启动；启用 =
-  # `docker compose --profile legacy up -d ppt-converter`（需 .env 提供 PPT_CONVERTER_SECRET）。
+  # `PPT_CONVERTER_SECRET=<值> docker compose --profile legacy up -d ppt-converter`——密钥须经 shell
+  # 环境传入（本文件在 docker/ 下，compose 插值不读仓库根 .env），仓库根 .env 再写同值供网关 env_file 用。
   ppt-converter:
     profiles: ["legacy"]
     build:
