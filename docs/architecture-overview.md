@@ -38,7 +38,7 @@
 
 ## 4. remotion 管线在拓扑中的位置
 
-`video_type="remotion_course"` 是异步任务链上的一个任务类型：gateway 完成解析/分镜/素材后置 `composing`，由 `WORKER_POOL=remotion` 的独立池认领（认领谓词固定二元组），用 `video-templates/course-standard/` 模板渲染。模板改动必须重建 remotion-worker 镜像（TEMPLATE_VERSION 防漂移）。全部业务口径见 `remotion-course-pipeline.md`。
+`video_type="remotion_course"` 是异步任务链上的一个任务类型：gateway 完成解析/分镜/素材后置 `composing`，由 `WORKER_POOL=remotion` 的独立池认领（认领谓词固定二元组），用 `video-templates/course-standard/` 模板渲染。模板改动必须重建 remotion-worker 镜像（TEMPLATE_VERSION 防漂移）。部署形态：remotion 池默认**不**随部署启动（三份 compose 均 `profiles: [legacy]`，2026-12-03 起），需要时 `docker compose --profile legacy up -d remotion-worker`；池不在时创建请求直接 503。启用与下线口径见 `remotion-course-pipeline.md`「部署形态」。全部业务口径见 `remotion-course-pipeline.md`。
 
 ## 5. 规模演进注记（为什么是单机多进程而非微服务）
 

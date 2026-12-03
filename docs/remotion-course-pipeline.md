@@ -7,6 +7,16 @@
   内容全链路为独立管线**（不套用 ai_image/ai_video 口径），合成交棒**独立
   remotion-worker 池**（`WORKER_POOL=remotion`，认领谓词
   `task_type IN ('remotion_course','remotion_still')`；ffmpeg 池白名单=registry 派生）。
+  **部署形态（2026-12-03）**：三份 compose 里 remotion-worker 均带 `profiles: [legacy]`，
+  **默认不随部署启动**（线上无存量任务后下线；定义与镜像保留）；需要时
+  `docker compose --profile legacy up -d remotion-worker`（最长 60s 后恢复受理，
+  `restart gateway` 可立即清探测缓存），下线须显式 `--profile legacy stop/rm`（`up -d`
+  不会停已在跑的 legacy 容器）。池不在时 `POST /api/video/create`（remotion_course）
+  直接 503。⚠️ **重新启用前必须先给非 create 入口补池探测**：`/recompose`（重新合成）、
+  `/render`（草稿渲染）、`/still-preview` 与帧重生后的自动重合成都没有池探测保护，
+  未认领的 composing 行永不被收尸——池再次不可用时存量作品会永久卡在「合成中」
+  （`routers/video_gen.py` 的 `ensure_remotion_pool_available` 只挂在 create 上；
+  详见 `docs/plans/2026-11-30-deployment-capacity-and-image-cleanup-plan.md` D1/Q10）。
 - 既有 ai_image/ai_video 代码的边界口径：**逐行等价（缩进变化）**——remotion_course
   分支均为新增；存量 draft 重渲染时非槽位版式的 ai_image/graphic 帧不再生图
   （收窄方向，独立管线计划风险 8 已认可）。
@@ -109,6 +119,8 @@
   worker（`WORKER_POOL=remotion HEALTH_PORT=8041 REMOTION_CHROME_PATH="" python3
   worker.py`，DB/STORAGE 指向 backend/.deer-flow；容器 worker 混 host SQLite 会
   disk I/O error）。D16 探针 60s 缓存：起/停 worker 后需等缓存过期或重启 gateway。
+  三份 compose（quickstart / dev / deploy）里该池为 legacy profile，默认不启动——
+  容器联调用 `docker compose -f docker/docker-compose-dev.yaml --profile legacy up -d remotion-worker`。
 - **2026-09-11 审查修复批**（3 blocker + 5 后端 major + 6 前端 major + 2 计划
   偏离补交付）：reparse 二次认领覆盖嵌入图（B1，认领仅 create 路径 + 端点 pop）；
   AI 帧误判嵌入/上传（B2，路径前缀判定）；visual_source 显式 null（B3）；视觉源

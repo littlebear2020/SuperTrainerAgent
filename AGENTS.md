@@ -102,6 +102,7 @@ AI 评审规则镜像见 `.opencodereview/rule.json`，改禁区时同步。
 ## Remotion 课程视频管线（remotion_course）
 
 - `video_type="remotion_course"` 走后端任务管线，**全链路独立**（解析/分镜/素材/版式不套用 ai_image/ai_video 口径）；合成走独立 remotion-worker 池（`WORKER_POOL=remotion`）。
+- **默认部署不启动 remotion-worker**（三份 compose 均 `profiles: [legacy]`，2026-12-03 起；`ppt-converter` 同）：需要时 `docker compose --profile legacy up -d remotion-worker`，下线须显式 `--profile legacy stop/rm`（`up -d` 不会停已在跑的 legacy 容器）；池不在时 create 直接 503，**重新长期启用前必须先给非 create 入口补池探测**（`/recompose`、`/render`、`/still-preview` 无保护）。启用与下线口径见 `docs/remotion-course-pipeline.md`「部署形态」与 `docs/personal-server-deployment-guide.md`「legacy 服务启用 / 下线」。
 - 模板 = `video-templates/course-standard/`；**改模板必须重建 remotion-worker 镜像**（TEMPLATE_VERSION hash 防漂移；公司服务器走部署手册 K16）。
 - 素材来源按路径前缀判定：`visuals/embedded/`、`visuals/frame_` = 用户素材（只替换，拒绝视觉重生）；`visuals/img_`、`shot_` = AI 产物（可重新生成）。
 - 旧 `video_type="remotion"` 是 chat-handoff 链路（agent 现写代码），与 `remotion_course` 语义不同，门控不得合并。

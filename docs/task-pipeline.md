@@ -71,7 +71,7 @@ worker 侧（docker/production-worker/worker.py）：
 | gateway | `logs/gateway.log` | 卷挂载同落 `logs/` | stdout → `docker compose logs -f gateway` |
 | frontend | `logs/frontend.log` | 同上 | stdout |
 | ffmpeg worker | `logs/worker.log` | 同上 | `docker logs -f deerflow-deploy-production-worker-1` |
-| remotion worker | `logs/remotion-worker.log`（起池方式见 remotion-course-pipeline.md） | — | stdout |
+| remotion worker | `logs/remotion-worker.log`（起池方式见 remotion-course-pipeline.md） | — | stdout（legacy profile，默认不启动） |
 | nginx | `logs/nginx.log`（+access/error 分离） | — | stdout |
 
 补充可观测面：worker 失败落 `task_dir/_failure_context.txt`；gateway `/metrics` + worker `:8040/metrics` 双 Prometheus 端点。

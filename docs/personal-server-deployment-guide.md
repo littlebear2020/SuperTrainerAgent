@@ -1,7 +1,7 @@
 # 火山云个人服务器部署指南
 
 > 适用场景：无堡垒机、可 SSH 直连、有外网的火山云 ECS 实例
-> **最后更新**：2026-10-05（审计整改批 E5 整份刷新：五服务拓扑/.env 必填清单/模型示例换现行花名册/prune 红线接入）；2026-10-12 计数修正（六服务：remotion-worker 已入列）；2026-11-11 补充 Aio 自建镜像与完整 Agent 执行前提
+> **最后更新**：2026-10-05（审计整改批 E5 整份刷新：五服务拓扑/.env 必填清单/模型示例换现行花名册/prune 红线接入）；2026-10-12 计数修正（六服务：remotion-worker 已入列）；2026-11-11 补充 Aio 自建镜像与完整 Agent 执行前提；2026-12-03 legacy profile 门控（ppt-converter / remotion-worker 默认不构建不启动，拓扑改「默认四服务 + 两个 legacy 服务」）并补「legacy 服务启用 / 下线」「沙箱内存与暖池调整」两节
 > 部署文档选型见 `company-server-deployment-guide.md` 开头的对照表；离线/仅国内环境**不要用本文**。
 
 ---
@@ -12,7 +12,7 @@
 |------|------|
 | 服务器 | 火山云 ECS，已有公网 IP，可 SSH 登录 |
 | 操作系统 | Ubuntu 20.04+ 或 CentOS 7+ |
-| 内存 | 最低 8 GB（六服务全量）；4-8G 可减 worker/ppt 副本、且不要起 remotion-worker（见二） |
+| 内存 | 最低 8 GB（默认四服务 + worker 3 副本）；4-8G 可减 worker 副本；legacy profile 的两个服务（ppt-converter / remotion-worker）默认不启动，小内存机器也不要启用（见二） |
 | 磁盘 | 最低 40 GB 可用空间（镜像 ~10G + 运行数据） |
 | 网络 | 能访问外网（Docker Hub / pip / npm 源） |
 | 本地电脑 | 已安装 ssh、scp、git（方式乙另需 Docker） |
@@ -78,20 +78,22 @@ firewall-cmd --permanent --add-port=2026/tcp && firewall-cmd --reload
 
 ---
 
-## 二、服务拓扑（六服务）
+## 二、服务拓扑（默认四服务 + 两个 legacy profile 服务）
 
-`docker/docker-compose-deploy.yaml` 现行拓扑（2026-10-05 实况）：
+`docker/docker-compose-deploy.yaml` 现行拓扑（2026-10-12 起六服务；2026-12-03 起 ppt-converter 与 remotion-worker 转 `profiles: [legacy]`，默认不构建不启动）：
 
 | 服务 | 容器 | 作用 | 默认副本 |
 |------|------|------|----------|
 | nginx | deer-flow-nginx | 2026 端口入口反代 | 1 |
 | frontend | deer-flow-frontend | Next.js 生产服务 | 1 |
 | gateway | deer-flow-gateway | FastAPI 网关 + agent 运行时 | 1（**多 worker 会破坏会话粘性，勿加**） |
-| ppt-converter | deerflow-deploy-ppt-converter-1..4 | LibreOffice PPT 转换 sidecar | 4 |
-| production-worker | deerflow-deploy-production-worker-1..3 | ffmpeg 视频合成池 | 3 |
-| remotion-worker | deerflow-deploy-remotion-worker-1 | 课程视频 Remotion 渲染池 | 1 |
+| production-worker | deerflow-deploy-production-worker-1..3 | ffmpeg 视频合成池 | 3（扩到 4 的触发条件见 `docs/plans/pending/2026-12-03-production-worker-scale-out-plan.md`） |
+| ppt-converter（legacy profile） | deerflow-deploy-ppt-converter-1..4 | LibreOffice PPT 转换 sidecar——网关镜像自带同一套 LibreOffice，转换本地优先、失败/超时 120s 才回退本服务 | **0（legacy profile）**，`--profile legacy` 启用后 4 |
+| remotion-worker（legacy profile） | deerflow-deploy-remotion-worker-1 | 课程视频 Remotion 渲染池，仅服务 `remotion_course` / `remotion_still` | **0（legacy profile）**，`--profile legacy` 启用后 1 |
 
-> 小内存机器（4-8G）：把 `docker-compose.yaml` 里 ppt-converter `deploy.replicas` 4→1、production-worker 3→1 后再 `up -d`（compose 改动须随部署同步、只换镜像不生效——口径见 docs/production-server-ops-manual.md）。remotion-worker 在 compose 里带 128G 档硬前置警告（mem_limit 10g + shm 2g）——**4-8G 小内存档不要起 remotion-worker 副本**（确需功能验证可按测试机降级 override：mem 3500m / shm 1g，口径见 docs/company-server-deployment-guide.md L 节）。
+> **legacy profile 口径（2026-12-03）**：两个服务的定义与镜像全部保留，回滚 = 一条命令 `docker compose --profile legacy up -d <服务>`；`.env` 里的 `PPT_CONVERTER_SECRET` 保留不删（回滚后两个容器都靠它）。**合并不等于下线**：同步新 compose 后 `up -d` **不会停掉**已在跑的 legacy 容器，须显式 `docker compose --profile legacy stop <服务> && docker compose --profile legacy rm -f <服务>`（不带 profile 的 `down` 也不清它们）；镜像 `deerflow-ppt-converter`、`deerflow-remotion-worker` 留在服务器上勿 `docker rmi`。remotion 池默认下线后 `POST /api/video/create`（`video_type=remotion_course`）直接返回 503；重新长期启用前必须先给非 create 入口补池探测（见 `docs/remotion-course-pipeline.md`「部署形态」）。操作步骤见「六、日常运维 → legacy 服务启用 / 下线」。
+
+> 小内存机器（4-8G）：把 `docker-compose.yaml` 里 production-worker `deploy.replicas` 3→1 后再 `up -d`（compose 改动须随部署同步、只换镜像不生效——口径见 docs/production-server-ops-manual.md）。remotion-worker 在 compose 里带 128G 档硬前置警告（mem_limit 10g + shm 2g）——**4-8G 小内存档不要启用 remotion-worker**（确需功能验证可按测试机降级 override：mem 3500m / shm 1g，口径见 docs/company-server-deployment-guide.md L 节）。
 
 ---
 
@@ -104,11 +106,12 @@ firewall-cmd --permanent --add-port=2026/tcp && firewall-cmd --reload
 mkdir -p ~/deerflow && cd ~/deerflow
 git clone <你的仓库地址> .
 
-# 五镜像全量构建（⚠️ 全部在仓库根执行；worker/remotion 上下文见注释）
+# 默认三镜像构建（⚠️ 全部在仓库根执行；worker 上下文见注释）
 docker build -t littlebear2016/deerflow-gateway:latest -f backend/Dockerfile .
 docker build -t littlebear2016/deerflow-frontend:latest -f frontend/Dockerfile .
-docker build -t littlebear2016/deerflow-ppt-converter:latest -f docker/ppt-converter/Dockerfile .
 docker build -t littlebear2016/deerflow-production-worker:latest -f docker/production-worker/Dockerfile docker/production-worker
+# 可选：legacy profile 的两个镜像（默认不启动；已有部署建议照常构建以保留回滚能力，旧镜像勿删）
+docker build -t littlebear2016/deerflow-ppt-converter:latest -f docker/ppt-converter/Dockerfile .
 # remotion 的 FROM 是 trainer-ai-worker:latest 基座——先给 worker 打基座 tag 再建：
 docker tag littlebear2016/deerflow-production-worker:latest trainer-ai-worker:latest
 docker build -t littlebear2016/deerflow-remotion-worker:latest -f docker/production-worker/Dockerfile.remotion .
@@ -119,8 +122,9 @@ docker build -t littlebear2016/deerflow-remotion-worker:latest -f docker/product
 ### 方式乙：本地构建再传服务器（服务器配置一般时）
 
 ```bash
-# 本地电脑：构建（同方式甲的 5 条 build 命令，Mac 需加 --platform linux/amd64）
-# 导出 + 上传
+# 本地电脑：构建（同方式甲的 build 命令，Mac 需加 --platform linux/amd64）
+# 导出 + 上传（ppt-converter / remotion-worker 是 legacy profile 的可选镜像：全新部署可从
+# 列表去掉；已有部署保留——回滚依赖它们，服务器上的旧镜像勿 docker rmi）
 docker save littlebear2016/deerflow-{gateway,frontend,ppt-converter,production-worker,remotion-worker}:latest \
   | gzip > /tmp/deerflow-images.tar.gz
 scp /tmp/deerflow-images.tar.gz root@<服务器IP>:~/
@@ -157,7 +161,10 @@ ssh root@<服务器IP> && cd ~/deerflow-deploy
 # 部署目录绝对路径（用 pwd 实测输出填，勿照抄示例、勿用 ${PWD}；根因与排障见 docs/company-server-deployment-guide.md）
 DEER_FLOW_HOST_BASE_DIR=/root/deerflow-deploy/.deer-flow
 DEER_FLOW_HOST_SKILLS_PATH=/root/deerflow-deploy/skills
-# PPT 转换 sidecar 共享密钥（生成：openssl rand -hex 32）
+
+# ========== legacy 可选（仅 --profile legacy 启用 ppt-converter 时需要；已有部署保留——回滚依赖，勿删） ==========
+# PPT 转换 sidecar 共享密钥（生成：openssl rand -hex 32）。2026-12-03 起 ppt-converter 转 legacy profile，
+# compose 不再 `:?` 强制该变量；默认部署走网关本地 LibreOffice，不读它。
 PPT_CONVERTER_SECRET=<openssl rand -hex 32 的输出>
 
 # ========== 生产强烈建议（不属 compose `:?` 硬校验） ==========
@@ -218,7 +225,7 @@ EOF
 ```bash
 cd ~/deerflow-deploy
 docker compose up -d
-docker compose ps          # 应见 nginx/frontend/gateway + 4×ppt + 3×production-worker + 1×remotion-worker
+docker compose ps          # 应见 nginx/frontend/gateway + 3×production-worker；默认无 legacy 容器（已有部署首次同步新 compose 后旧 legacy 容器不会自动停，见二）
 docker compose logs -f --tail=50
 ```
 
@@ -248,6 +255,46 @@ cp docker/nginx/nginx.conf ~/deerflow-deploy/nginx/
 cd ~/deerflow-deploy && docker compose up -d
 ```
 
+### legacy 服务启用 / 下线（ppt-converter / remotion-worker）
+
+两个服务带 `profiles: [legacy]`，默认 `up -d` 不构建不启动。下线时已在跑的容器**不会被 `up -d` 停掉**（带不带 `--remove-orphans` 都一样），必须显式 stop/rm；`--profile` 是 compose 的全局 flag，放在子命令之前。
+
+```bash
+cd ~/deerflow-deploy
+# 预检 compose 能否解析——必须用 --env-file 指向空文件：compose 总会从部署目录的 .env 取值，
+# 只在命令前 env -u 摘不掉它，残留的 :? 会被 .env 里的密钥掩盖、预检假绿。
+: > /tmp/zc-empty.env
+DEER_FLOW_HOST_BASE_DIR="$PWD/.deer-flow" DEER_FLOW_HOST_SKILLS_PATH="$PWD/skills" docker compose --env-file /tmp/zc-empty.env config --services            # 四行、exit 0
+docker compose --profile legacy --env-file /tmp/zc-empty.env config --services                                                                          # 六行
+rm -f /tmp/zc-empty.env
+
+# 启用（ppt-converter 需 .env 里的 PPT_CONVERTER_SECRET；remotion 启用前先读 docs/remotion-course-pipeline.md「部署形态」）
+docker compose --profile legacy up -d ppt-converter
+docker compose --profile legacy up -d remotion-worker
+
+# 下线（显式 stop + rm；不带 --profile 的 down 也不会清它们）
+docker compose --profile legacy stop ppt-converter && docker compose --profile legacy rm -f ppt-converter
+docker compose --profile legacy stop remotion-worker && docker compose --profile legacy rm -f remotion-worker
+```
+
+### 沙箱内存与暖池调整（AioSandboxProvider）
+
+沙箱容器的 `mem_limit` / `shm_size` / `replicas` 在网关启动时从 `config.yaml` 的 `sandbox:` 段加载一次。`mem_limit` 是每个容器的硬顶不是预留，`shm` 用量计入同一 cgroup；`replicas` 是暖池**软上限**——活跃 + 暖容器总数达到该值时只驱逐最老的暖容器，活跃容器不会被强制停止，全活跃时只告警并照常创建。
+
+1. 改 `config.yaml` 生效的 `sandbox:` 段（`AioSandboxProvider` 那段，不是注释示例）：设 `mem_limit`、`replicas`（生产档 2026-12-03 起 `6g` / `6`）；`shm_size` 保持默认 2g。
+2. **先确认 `.env` 没有覆盖**：`grep -nE '^(SANDBOX_MEM_LIMIT|SANDBOX_SHM_SIZE)=' .env || echo 无覆盖`——env 优先级高于 `config.yaml`（空串 = 显式关闭上限），有则删除或对齐，保证 `config.yaml` 是唯一事实源。
+3. 让网关重新加载：`config.yaml` 是单文件只读挂载，编辑器换 inode 后 `restart` 读到的仍是旧文件，用 `docker compose up -d --force-recreate --no-deps gateway`；随后 `docker compose restart nginx`（nginx 启动时解析网关 IP，网关重建后可能变化，不重启会 502）。两步都会中断在飞的对话 run（重启后被标为 error、不自动续跑），先确认静默窗口（`runs` 表无 pending/running）。
+4. 重建旧沙箱容器：旧容器保留创建时的 `--memory`，且会被网关重新发现并复用，须删掉让它按新上限重建。只删上限仍是旧值的容器（示例按旧值 3 GiB = `3221225472` 过滤；线程数据在宿主 bind mount 上不丢，容器内未落盘的进程态会丢，所以同样要在无活跃 run 的窗口做）：
+
+```bash
+PREFIX=$(awk '/^[[:space:]]*sandbox:[[:space:]]*$/ { in_sandbox=1; next } in_sandbox && /^[^[:space:]#]/ { in_sandbox=0 } in_sandbox && /^[[:space:]]*container_prefix:[[:space:]]*/ { line=$0; sub(/^[[:space:]]*container_prefix:[[:space:]]*/, "", line); print line; exit }' config.yaml)
+PREFIX=${PREFIX:-deer-flow-sandbox}   # config.yaml 未设 container_prefix 时的代码默认
+docker ps -aq --filter "name=${PREFIX}-" | xargs -r docker inspect --format '{{.Id}} {{.HostConfig.Memory}}' \
+  | awk '$2==3221225472{print $1}' | xargs -r docker rm -f
+```
+
+5. 探针：发起一次对话后 `docker ps --filter "name=${PREFIX}-" -q | head -1 | xargs -r docker inspect --format '{{.Name}} {{.HostConfig.Memory}}'` → `6442450944`（= 6 GiB）。
+
 ### 备份 / 恢复数据
 
 ```bash
@@ -272,5 +319,5 @@ docker rmi <具体旧版本镜像名>   # 按名逐个删，保留当前版与�
 
 - **访问不了页面**：`docker compose ps` + `ss -tlnp | grep 2026` 正常 → 查火山云安全组 2026/TCP 放行。
 - **gateway 起不来**：`docker compose logs gateway | tail -100`；常见为 config.yaml 缩进错误、`.env` 必填项缺失（compose `:?` 会直接拒绝启动并点名变量）。
-- **视频任务一直排队**：查 production-worker/remotion-worker 容器是否在跑、`.deer-flow/data/deerflow.db` 所在盘是否满。
-- **PPT 导出 401**：`.env` 的 `PPT_CONVERTER_SECRET` 与 ppt-converter 容器内值不一致（compose 单源注入通常不会；手动改过单侧才会）。
+- **视频任务一直排队**：查 production-worker 容器是否在跑、`.deer-flow/data/deerflow.db` 所在盘是否满。remotion-worker 默认不启动（legacy profile）：池不在时 `remotion_course` 的创建请求直接 503、不会入队排队；确需该能力按「六 → legacy 服务启用 / 下线」拉起。
+- **PPT 导出 401**：仅 `--profile legacy` 启用 ppt-converter 后相关——`.env` 的 `PPT_CONVERTER_SECRET` 与 ppt-converter 容器内值不一致（compose 单源注入通常不会；手动改过单侧才会）。默认部署走网关本地 LibreOffice，不经 sidecar，不会出现此错。

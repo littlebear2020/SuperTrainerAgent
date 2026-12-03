@@ -1,6 +1,6 @@
 # 部署容量与镜像清理实施计划（沙箱内存/暖池 · legacy 服务门控 · recursion_limit）
 
-> **状态**：未执行（定稿 2026-11-30；调研基准 commit `08393158`；两个串行 PR + 四份服务器 runbook（R0–R2、R4）；2026-12-03 服务器取证后六个决策门全部回填——部署走 deploy compose（Compose v2.6.0）、沙箱实际 3g、线上无 remotion 任务、撞步数墙的 run 约 1.3% 且续作后都能完成、PPT 备用服务 7 天零请求、worker 槽位不饱和；因此 worker 扩容不在本批执行，已拆出到 `docs/plans/pending/2026-12-03-production-worker-scale-out-plan.md`；2026-12-03 用户拍板：先做 PR 2、再做 PR 1，loop 检测公式不改，PR 开发由 agent 执行、服务器部署与操作由用户执行——计划已确认，可以开工；2026-12-03 执行进展：PR 2（recursion_limit 5000）已完成开发、门禁全绿并提交 PR（待合入），PR 1 待开工；本计划不含部署动作，部署由用户按 runbook 另行下达）。
+> **状态**：未执行（定稿 2026-11-30；调研基准 commit `08393158`；两个串行 PR + 四份服务器 runbook（R0–R2、R4）；2026-12-03 服务器取证后六个决策门全部回填——部署走 deploy compose（Compose v2.6.0）、沙箱实际 3g、线上无 remotion 任务、撞步数墙的 run 约 1.3% 且续作后都能完成、PPT 备用服务 7 天零请求、worker 槽位不饱和；因此 worker 扩容不在本批执行，已拆出到 `docs/plans/pending/2026-12-03-production-worker-scale-out-plan.md`；2026-12-03 用户拍板：先做 PR 2、再做 PR 1，loop 检测公式不改，PR 开发由 agent 执行、服务器部署与操作由用户执行——计划已确认，可以开工；2026-12-03 执行进展：PR 2（recursion_limit 5000）已合入 main（PR #79，`99f06433`）；PR 1（legacy 服务门控）已完成开发、门禁全绿并提交 PR（待合入）；本计划不含部署动作，部署由用户按 runbook 另行下达）。
 > **TL;DR**：本批做三件事——沙箱 `mem_limit: 6g` / `replicas: 6`（服务器 config + 示例/文档）、`ppt-converter` 与 `remotion-worker` 改 `profiles: [legacy]` 默认不构建不启动（定义与镜像全保留，一条命令回滚）、Web 端 `recursion_limit` 2500→5000（前后端成对）。关键决策 = legacy 服务门控而非删除；`:?` 硬校验必须连同 legacy 服务**自身**一起摘除（实证：未激活 profile 的服务照样参与插值）；remotion 可干净下线（用户确认线上无存量任务；若日后重新启用该池，须先补上非 create 入口的池探测，否则存量作品点「重新合成」会永久卡死——未认领的 composing 行**永不收尸**）；recursion 提升已由取证证实（被截断的 run 续作后都能完成，是正常长任务）；worker 扩容经取证不触发（约 3 天仅 5 个合成任务），已拆出到 `docs/plans/pending/2026-12-03-production-worker-scale-out-plan.md`。影响面 = PR 1 零业务代码（`docker/`、`scripts/`、`.env.example`、`config.example.yaml`、`backend/tests/`、部署文档、根 `AGENTS.md`），PR 2 是唯一业务代码改动（`frontend/src/core/threads/hooks.ts` + 网关钳制常量/schema 默认）；不递增 `config_version`（仅值变化，无 schema 字段增减）。
 
 **Goal:** 在不动业务链路的前提下完成四项部署形态调整，并为每项给出可审计的验证与回滚路径：① 沙箱容器内存上限 6g、暖池软上限 6；② 默认部署不再构建/启动 `ppt-converter` 与 `remotion-worker`，功能保留（PPT 走网关本地 LibreOffice；remotion 池可一条命令拉回）；③ worker 扩容——取证后判定不触发，拆出为 pending 计划（保留编号以便与任务书对照）；④ Web 端单次 run 的步数预算提升到 5000。
@@ -71,7 +71,7 @@
 **changelog 约定（每个实际执行的 PR 一份，放 `docs/changelog/`，日期 = 执行日；批次字母沿用本计划的编号）**
 
 - [x] PR 2 → `changelog-<执行日>-deployment-capacity-and-image-cleanup-batch-b.md`（2026-12-03）
-- [ ] PR 1 → `changelog-<执行日>-deployment-capacity-and-image-cleanup-batch-a.md`
+- [x] PR 1 → `changelog-<执行日>-deployment-capacity-and-image-cleanup-batch-a.md`（2026-12-03）
 
 每份都要有：状态头之后的 TL;DR（≤5 行）、改动清单的勾选、以及「验收记录」节（每行 = `命令 → 实际输出关键行`，只贴关键行）；新增后跑 `python3 scripts/check_docs_convention.py`。PR 的执行结果回填到本计划对应任务的勾选与状态头（改原行，不新增状态行）。
 - 命中核心路径（`docker/`、`config*.yaml`、`AGENTS.md`、`**/middleware*`），**两个 PR 一律走分支 + PR + OCR，不得直推 main**。
@@ -90,13 +90,13 @@
 **共享基座触达:** 否。
 
 **T1.1 三个 compose：legacy 服务门控 + 网关 env 清理**
-- [ ] `docker/docker-compose-deploy.yaml`
+- [x] `docker/docker-compose-deploy.yaml`
   - `ppt-converter`（`:41-53`）与 `remotion-worker`（`:230-264`）各加一行 `profiles: ["legacy"]`；两段的其余定义（镜像、`mem_limit`、`replicas`、`stop_grace_period`、`shm_size`、`init`）**原样保留**。`ppt-converter` 自身的 `PPT_CONVERTER_SECRET=${PPT_CONVERTER_SECRET:?…}` 改为 `${PPT_CONVERTER_SECRET:-}`（实证 D2；空值时转换服务自身 fail-closed 返回 401）。
   - 网关 env（`:142-143`）删除 `PPT_CONVERTER_URL=http://ppt-converter:8030` 与 `PPT_CONVERTER_SECRET=${PPT_CONVERTER_SECRET:?…}` 两行，原位留注释：sidecar 已转 legacy profile，代码默认 URL 仍为 `http://ppt-converter:8030`，回滚只需 `--profile legacy` + `.env` 里的密钥。
   - 文件头服务清单（`:24-30`）改为「默认四服务 + 两个 legacy profile 服务」。
-- [ ] `docker/docker-compose.yaml`（quickstart）
+- [x] `docker/docker-compose.yaml`（quickstart）
   - `ppt-converter`（`:142-159`）与 `remotion-worker`（`:197-230`）同样加 `profiles`；网关 env（`:123-125`）删除 `REMOTION_WORKER_HEALTH_URL`、`PPT_CONVERTER_URL`、`PPT_CONVERTER_SECRET:?` 三行（代码默认值与被删值完全相同，行为不变）；文件头 `:2-3`、`:13` 的服务计数与密钥说明同步。
-- [ ] `docker/docker-compose-dev.yaml`
+- [x] `docker/docker-compose-dev.yaml`
   - `ppt-converter`（`:67-82`）与 `remotion-worker`（`:253-295`）加 `profiles`、`:?` 改 `:-`；网关 env（`:195-196`）删除两行；`:63-66` 注释订正，并写明本地联调 remotion 池的命令 `docker compose -f docker-compose-dev.yaml --profile legacy up -d remotion-worker`。
 - 测试命令：`env -u PPT_CONVERTER_SECRET DEER_FLOW_HOST_BASE_DIR=/tmp/x/.deer-flow DEER_FLOW_HOST_SKILLS_PATH=/tmp/x/skills docker compose -f docker/docker-compose-deploy.yaml config --services`（期望 exit 0，恰好 `gateway`/`frontend`/`nginx`/`production-worker` 四行）；同法对 quickstart（`-p deer-flow`）与 dev（`-p deer-flow-dev`，另设 `DEER_FLOW_ROOT=/tmp/x`）各跑一次。
 - 验证：实现级 = T1.3 的新测试；行为级 = 上面的 `config --services` 三文件 exit 0（当前基线：三文件在无密钥时全部 exit 1，已实测），加 `docker compose --profile legacy config --services` 输出含两个 legacy 服务。
@@ -104,18 +104,18 @@
 - 风险：**中**。摘不干净 `:?` = 全部 compose 命令失败（有测试守卫）；执行当天若出现存量 remotion 任务而没有停手 = 作品卡死（见 D1，R2 设了停手点）。
 
 **T1.2 脚本与 env 示例**
-- [ ] `scripts/deploy.sh:123-143`：整体删除 `PPT_CONVERTER_SECRET` 生成/读取块，留两行注释说明历史（SEC-H5）与现状（legacy profile；重新启用时在 `.env` 手工提供密钥）。
-- [ ] `scripts/docker.sh:188-205`：同上。
-- [ ] `.env.example:9-16`：删除 `PPT_CONVERTER_SECRET` 三行；`REMOTION_WORKER_HEALTH_URL` 注释改为「仅 `--profile legacy` 启用 remotion 池时相关」；补一段注释说明 `SANDBOX_MEM_LIMIT` / `SANDBOX_SHM_SIZE` 会压过 `config.yaml`（D10，可选但建议）。
+- [x] `scripts/deploy.sh:123-143`：整体删除 `PPT_CONVERTER_SECRET` 生成/读取块，留两行注释说明历史（SEC-H5）与现状（legacy profile；重新启用时在 `.env` 手工提供密钥）。
+- [x] `scripts/docker.sh:188-205`：同上。
+- [x] `.env.example:9-16`：删除 `PPT_CONVERTER_SECRET` 三行；`REMOTION_WORKER_HEALTH_URL` 注释改为「仅 `--profile legacy` 启用 remotion 池时相关」；补一段注释说明 `SANDBOX_MEM_LIMIT` / `SANDBOX_SHM_SIZE` 会压过 `config.yaml`（D10，可选但建议）。
 - 测试命令：`cd backend && PYTHONPATH=. uv run pytest tests/test_gateway_runtime_cleanup.py tests/test_local_deploy_package_index.py -q`（这两个文件对脚本内容有断言）。
 - 验证：实现级 = 上述测试绿；行为级 = 本机 `./scripts/docker.sh start` 在没有 `PPT_CONVERTER_SECRET` 的环境下能走到 `up`（不再打印密钥生成行）。
 - 回滚：`git revert`。
 - 风险：低。遗留的 `docker/.ppt-converter-secret`、`$DEER_FLOW_HOME/.ppt-converter-secret` 文件不再被读取，已在 `.gitignore:107`，无需清理。
 
 **T1.3 测试同步（`backend/tests/test_metrics.py`）**
-- [ ] `test_docker_compose_has_replicas`（`:433-436`）**本批不改**：worker 仍是 `replicas: 3`，现有断言继续成立。改成段内断言随扩容一起放进拆出计划（届时 ppt-converter 段保留的 `replicas: 4` 会让全文子串匹配假绿）。
-- [ ] `test_docker_compose_ppt_converter_replicas`（`:438-446`）替换为两个参数化用例，覆盖三个 compose 文件：① `test_legacy_services_are_profile_gated`——`ppt-converter` 与 `remotion-worker` 段内含 `profiles:` 与 `legacy`；② `test_no_required_converter_secret`——全文不含 `PPT_CONVERTER_SECRET:?`（D2 的回归守卫）。原用例的 `content.index("ppt-converter:")` 实际先命中的是文件头注释 `:28`，本身已脆弱。
-- [ ] `test_docker_compose_grace_covers_drain_budget`（`:483-495`）**不改**（3 槽 × 120 + 60 = 420s 仍成立），列入回归。
+- [x] `test_docker_compose_has_replicas`（`:433-436`）**本批不改**：worker 仍是 `replicas: 3`，现有断言继续成立。改成段内断言随扩容一起放进拆出计划（届时 ppt-converter 段保留的 `replicas: 4` 会让全文子串匹配假绿）。
+- [x] `test_docker_compose_ppt_converter_replicas`（`:438-446`）替换为两个参数化用例，覆盖三个 compose 文件：① `test_legacy_services_are_profile_gated`——`ppt-converter` 与 `remotion-worker` 段内含 `profiles:` 与 `legacy`；② `test_no_required_converter_secret`——全文不含 `PPT_CONVERTER_SECRET:?`（D2 的回归守卫）。原用例的 `content.index("ppt-converter:")` 实际先命中的是文件头注释 `:28`，本身已脆弱。
+- [x] `test_docker_compose_grace_covers_drain_budget`（`:483-495`）**不改**（3 槽 × 120 + 60 = 420s 仍成立），列入回归。
 - 测试命令：`cd backend && PYTHONPATH=. uv run pytest tests/test_metrics.py tests/test_worker_probe_url.py -q`
 - 验证：实现级 = 上述测试绿；变异验证——临时把任一 compose 的 `profiles` 行删掉、或把 `:-` 改回 `:?`，对应用例必须红。
 - 回滚：随 PR revert。
@@ -124,34 +124,34 @@
 **T1.4 worker 容量注释订正（扩容本身未触发，已拆出）**
 
 G3 已回填「不饱和」，`deploy.replicas`、`MAX_CONCURRENT_TASKS`、`mem_limit`、`stop_grace_period` 本批一律不动；扩到 4 副本 × 3 槽的做法与服务器步骤整体搬到 `docs/plans/pending/2026-12-03-production-worker-scale-out-plan.md`，触发条件写在那边。
-- [ ] 仅订正 `docker/docker-compose-deploy.yaml` 的容量注释块（`:175-184`）：按取证的实际机器（48 核 / 188G）与下线后的拓扑重写——compose 上限账 = worker 3×8g + 网关 20g = 44g（下线前 66g）；沙箱每个 6g 硬顶且不是预留，`shm` 用量计入同一 cgroup；注明「扩容触发条件见拆出计划」。
+- [x] 仅订正 `docker/docker-compose-deploy.yaml` 的容量注释块（`:175-184`）：按取证的实际机器（48 核 / 188G）与下线后的拓扑重写——compose 上限账 = worker 3×8g + 网关 20g = 44g（下线前 66g）；沙箱每个 6g 硬顶且不是预留，`shm` 用量计入同一 cgroup；注明「扩容触发条件见拆出计划」。
 - 测试命令：同 T1.3（现有 `replicas: 3` 断言保持绿）。
 - 验证：实现级 = `test_metrics.py` 不变且绿；行为级 = 不适用（纯注释）。
 - 回滚：随 PR revert。
 - 风险：低。
 
 **T1.5 沙箱示例与说明（`config.example.yaml`，改动 1 仓库侧）**
-- [ ] AIO 注释示例（`:959-976`）：`mem_limit: 6g` 保持；`replicas: 3` → `6`；把「Maximum number of concurrent sandbox containers … least-recently-used sandbox is evicted」改写为软上限语义——总数（活跃 + 暖）达到该值时只驱逐最老的**暖**容器，活跃容器不会被强制停止，超过时仅打印告警并照常创建；补一句「改后须重启网关，旧容器保留旧上限，需重建」。
+- [x] AIO 注释示例（`:959-976`）：`mem_limit: 6g` 保持；`replicas: 3` → `6`；把「Maximum number of concurrent sandbox containers … least-recently-used sandbox is evicted」改写为软上限语义——总数（活跃 + 暖）达到该值时只驱逐最老的**暖**容器，活跃容器不会被强制停止，超过时仅打印告警并照常创建；补一句「改后须重启网关，旧容器保留旧上限，需重建」。
 - 测试命令：`make check`（含 `config.example.yaml` 的形态检查）。
 - 验证：实现级 = `make check` 过；行为级 = 服务器 `docker inspect` 新建沙箱 `Memory=6442450944`（R1）。
 - 回滚：`git revert`。
 - 风险：低（注释示例，未启用）。
 
 **T1.6 文档**
-- [ ] `docs/personal-server-deployment-guide.md`：`:4`、`:15`、`:81-94`（服务拓扑表：两个 legacy 服务单列，默认副本标「0（legacy profile）」；worker 保持 3，扩容计划执行后才改 4）、`:105-125`（构建/导出清单：两个 legacy 镜像标「可选，回滚依赖，勿删」）、`:153-161`（`.env` 必填项移除 `PPT_CONVERTER_SECRET`，改列「legacy 可选」）、`:221`（`docker compose ps` 期望输出）、`:275-276`（排障条目）；新增小节「沙箱内存与暖池调整」（步骤 = 改 `config.yaml` → 重启网关 → 旧沙箱容器重建 → env 覆盖优先级 → 探针命令）；写明「legacy 容器不会被 `up -d` 自动停掉，需显式 stop/rm」（D4）。
-- [ ] `docs/architecture-overview.md:41`：补一句 remotion 池默认不随部署启动（`profiles: [legacy]`）。
-- [ ] `docs/remotion-course-pipeline.md`（`:8-15` 及 `:107` 附近）：补「部署形态」小节——默认不启动、启用命令，以及「重新启用前必须先给非 create 入口补池探测」（D1）。
-- [ ] `docs/task-pipeline.md:74`：日志表行注明「legacy profile，默认不启动」。
-- [ ] `AGENTS.md`「Remotion 课程视频管线」节：加一条「默认部署不启动 remotion-worker（`profiles: [legacy]`），启用与下线口径见本计划」。
+- [x] `docs/personal-server-deployment-guide.md`：`:4`、`:15`、`:81-94`（服务拓扑表：两个 legacy 服务单列，默认副本标「0（legacy profile）」；worker 保持 3，扩容计划执行后才改 4）、`:105-125`（构建/导出清单：两个 legacy 镜像标「可选，回滚依赖，勿删」）、`:153-161`（`.env` 必填项移除 `PPT_CONVERTER_SECRET`，改列「legacy 可选」）、`:221`（`docker compose ps` 期望输出）、`:275-276`（排障条目）；新增小节「沙箱内存与暖池调整」（步骤 = 改 `config.yaml` → 重启网关 → 旧沙箱容器重建 → env 覆盖优先级 → 探针命令）；写明「legacy 容器不会被 `up -d` 自动停掉，需显式 stop/rm」（D4）。
+- [x] `docs/architecture-overview.md:41`：补一句 remotion 池默认不随部署启动（`profiles: [legacy]`）。
+- [x] `docs/remotion-course-pipeline.md`（`:8-15` 及 `:107` 附近）：补「部署形态」小节——默认不启动、启用命令，以及「重新启用前必须先给非 create 入口补池探测」（D1）。
+- [x] `docs/task-pipeline.md:74`：日志表行注明「legacy profile，默认不启动」。
+- [x] `AGENTS.md`「Remotion 课程视频管线」节：加一条「默认部署不启动 remotion-worker（`profiles: [legacy]`），启用与下线口径见本计划」。
 - 测试命令：`python3 scripts/check_docs_convention.py`。
 - 验证：实现级 = 门禁过；行为级 = 不适用（纯文档）。
 - 回滚：随 PR revert。
 - 风险：低。`AGENTS.md` 是核心路径，注释性改动也走 PR。
 
 **T1.7 PR 流程**
-- [ ] 前置：PR 2 已合入 main（两 PR 共享 `config.example.yaml`）。从最新 main 开分支 `deploy-legacy-services-gating`；提交粒度：`chore(deploy): …`（compose）、`chore(scripts): …`（脚本与 env 示例）、`test(metrics): …`、`docs(deploy): …`。
+- [x] 前置：PR 2 已合入 main（两 PR 共享 `config.example.yaml`）。从最新 main 开分支 `deploy-legacy-services-gating`；提交粒度：`chore(deploy): …`（compose）、`chore(scripts): …`（脚本与 env 示例）、`test(metrics): …`、`docs(deploy): …`。
 - [x] 月度归档：2026-12-03 复核，11 月的 dated 文档已归档，`check_docs_convention.py` 全过，PR 1 无需再处理。
-- [ ] 推送前门禁：`make check`、`cd backend && uv run pytest tests/ -q` 全绿。
+- [x] 推送前门禁：`make check`、`cd backend && uv run pytest tests/ -q` 全绿。（2026-12-03：`make check exit=0`；`11081 passed, 108 skipped`）
 - [ ] `gh pr create`（`GH_REPO=littlebear2020/SuperTrainerAgent`），标题 `chore(deploy): ppt-converter/remotion-worker 改 legacy profile 默认不启动`，正文带本计划链接、G3/G5 的回填结论、changelog 链接，并写明「合并不等于下线：legacy 容器需按 R2 显式停止」。
 - [ ] 等 OCR 与 PR 侧 CI（完成通知驱动）；无 Critical/Important 且 CI 绿 → `gh pr merge --rebase`；有发现 → 修复后重推。
 
@@ -260,12 +260,12 @@ G3 判定不饱和，扩容及其服务器步骤整体随 `docs/plans/pending/20
 ## 五、验证清单汇总
 
 **实现级（进 pytest，拦回归）**
-- [ ] `test_metrics.py`：legacy 服务 `profiles` 断言（三文件 × 两服务）；全文无 `PPT_CONVERTER_SECRET:?`（三文件）；现有 `replicas: 3` 与 grace 公式断言保持绿。
-- [ ] `test_worker_probe_url.py`：不改且保持绿（网关 `WORKER_HEALTH_URL` 行未动）。
+- [x] `test_metrics.py`：legacy 服务 `profiles` 断言（三文件 × 两服务）；全文无 `PPT_CONVERTER_SECRET:?`（三文件）；现有 `replicas: 3` 与 grace 公式断言保持绿。
+- [x] `test_worker_probe_url.py`：不改且保持绿（网关 `WORKER_HEALTH_URL` 行未动）。（2026-12-03：随 T1.3 定向运行 63 passed）
 - [x] `test_gateway_services.py`：两个默认值用例改 5000；成对守卫（前端字面量 = schema 默认 = 示例配置 = 网关兜底常量）；上限为 schema 默认值时 5000 通过、5001 被钳。
 
 **行为级（用户/运维可感知）**
-- [ ] `docker compose -f docker/docker-compose-deploy.yaml config --services` 在无 `PPT_CONVERTER_SECRET` 环境下 exit 0 且只有四个服务。
+- [x] `docker compose -f docker/docker-compose-deploy.yaml config --services` 在无 `PPT_CONVERTER_SECRET` 环境下 exit 0 且只有四个服务。（2026-12-03 本机 Compose v5.0.2 实测：三文件 exit 0；quickstart 4 行、dev 5 行——provisioner 在 dev 里本就无门控）
 - [ ] 服务器 `docker compose ps`：3 个 production-worker（定义未变）；无 legacy 容器。
 - [ ] `docker inspect` 新建沙箱 `Memory=6442450944`。
 - [ ] PPT 转视频全流程出片，且无 sidecar 回退日志。
