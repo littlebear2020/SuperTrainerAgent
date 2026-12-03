@@ -16,6 +16,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DialogProvider } from "@/components/workspace/dialog-provider";
+import { VideoApiError, previewFrame } from "@/core/video-gen/api";
 import type * as VideoGenApi from "@/core/video-gen/api";
 import type * as VideoGenHooks from "@/core/video-gen/hooks";
 
@@ -42,12 +43,12 @@ vi.mock("@/core/config", () => ({
 
 vi.mock("@/core/api/fetcher", () => ({ fetch: vi.fn() }));
 
-// 只桩 previewFrame：POST 同步 409，后端 detail 原样抛出（与 readFastApiErrorDetail 形态一致）
+// 只桩 previewFrame：默认 POST 同步 409（VideoApiError 带 status），用例可按次覆盖为网络层失败
 vi.mock("@/core/video-gen/api", async (importOriginal) => {
   const actual = await importOriginal<typeof VideoGenApi>();
   return {
     ...actual,
-    previewFrame: vi.fn().mockRejectedValue(new Error(CONFLICT_DETAIL)),
+    previewFrame: vi.fn(),
   };
 });
 
@@ -141,6 +142,10 @@ describe("预览同步 409：pending 立即释放（2026-12-03 分镜画面隔�
       },
     });
     h.qc = qc;
+    vi.mocked(previewFrame).mockReset();
+    vi.mocked(previewFrame).mockRejectedValue(
+      new VideoApiError(CONFLICT_DETAIL, 409),
+    );
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -176,7 +181,7 @@ describe("预览同步 409：pending 立即释放（2026-12-03 分镜画面隔�
     );
   }
 
-  it("POST 409 → 目标帧 pending 立即释放、toast 显示后端 detail、storyboard 查询 invalidate、不回写旧 preview 状态", async () => {
+  function seedTwoFrames() {
     qc.setQueryData<Board>(QUERY_KEY, () =>
       board([
         {
@@ -197,6 +202,10 @@ describe("预览同步 409：pending 立即释放（2026-12-03 分镜画面隔�
         },
       ]),
     );
+  }
+
+  it("POST 409 → 目标帧 pending 立即释放、toast 显示后端 detail、storyboard 查询 invalidate、不回写旧 preview 状态", async () => {
+    seedTwoFrames();
     await rerender();
     const buttons = previewButtons();
     expect(buttons.length).toBe(2);
@@ -222,5 +231,29 @@ describe("预览同步 409：pending 立即释放（2026-12-03 分镜画面隔�
     expect(qc.getQueryState(QUERY_KEY)?.isInvalidated).toBe(true);
     // 帧 1 从未被跟踪
     expect(frames[1]?.preview_state).toBe("done");
+  });
+
+  it("网络层失败（非 4xx）→ pending 保留、不停轮询：服务端可能已启动预览，交给数据驱动结案 / 5 分钟兜底", async () => {
+    seedTwoFrames();
+    await rerender();
+    vi.mocked(previewFrame).mockRejectedValueOnce(
+      new TypeError("Failed to fetch"),
+    );
+    const buttons = previewButtons();
+    expect(buttons.length).toBe(2);
+
+    await act(async () => {
+      buttons[0]?.click();
+    });
+    await vi.waitFor(() => {
+      expect(h.toastError).toHaveBeenCalledWith(
+        "预览图生成失败：Failed to fetch",
+      );
+    });
+    await rerender();
+
+    // pending 保留：帧 0 仍转圈、按钮仍禁用（不释放——真实出图要靠后续轮询结案）
+    expect(container.querySelectorAll("svg.animate-spin").length).toBe(1);
+    expect(previewButtons()[0]?.disabled).toBe(true);
   });
 });

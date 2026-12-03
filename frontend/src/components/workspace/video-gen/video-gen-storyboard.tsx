@@ -792,21 +792,23 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
     },
     [trackPreviewRaw, qc, taskId],
   );
-  // 2026-12-03 分镜画面隔离：POST 同步 409（如同帧画面重生在途）时立即解除跟踪——onMutate 已记
-  // pending 并乐观清掉 preview_state/preview_error，不会有 storyboard 变化到来；invalidate 回读服务端真值。
-  // already_running（202）、数据驱动释放、批量计数与轮询、5 分钟超时兜底都不变；不新增自动重试。
-  const untrackPreview = useCallback(
+  // 预览结案的统一收口：删起始时间 / 指纹基线 + 释放 pending——release effect 内三处与同步 4xx 的
+  // onSyncError 共用（给结案路径补清理时只改这一处）。
+  const settlePreview = useCallback(
     (i: number) => {
       previewStartedAtRef.current.delete(i);
       previewBaselineRef.current.delete(i);
       releasePreview(i);
-      void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
     },
-    [releasePreview, qc, taskId],
+    [releasePreview],
   );
+  // 2026-12-03 分镜画面隔离：POST 同步 4xx（如同帧画面重生在途的 409）时立即解除跟踪——服务端确未启动、
+  // onMutate 已记 pending 并乐观清掉 preview_state/preview_error，不会有 storyboard 变化到来。回读服务端
+  // 真值由 usePreviewFrame.onError 统一 invalidate（与 useRegenerateFrame.onSyncError 同构），此处不重复。
+  // already_running（202）、数据驱动释放、批量计数与轮询、5 分钟超时兜底都不变；不新增自动重试。
   const sharedPreviewMut = usePreviewFrame(taskId, {
     onMutate: trackPreview,
-    onSyncError: untrackPreview,
+    onSyncError: settlePreview,
   });
   // M1-2: 一键批量生成全部未预览帧（Task 21: 已移除「草稿加载自动触发一次」）。
   // 批量激活态：在途期间保持 storyboard 3s 轮询（帧逐一出图），全部结案后停。
@@ -939,9 +941,7 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
       for (const idx of Array.from(previewPending)) {
         const f = frames.find((fr) => fr.index === idx);
         if (isPreviewResolved(f)) {
-          previewStartedAtRef.current.delete(idx);
-          previewBaselineRef.current.delete(idx);
-          releasePreview(idx);
+          settlePreview(idx);
           if (f?.preview_error) {
             toast.error(`分镜 ${idx + 1} 预览失败：${f.preview_error}`);
           } else {
@@ -957,9 +957,7 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
         if (
           isLegacyBackendPreviewUpdate(previewBaselineRef.current.get(idx), f)
         ) {
-          previewStartedAtRef.current.delete(idx);
-          previewBaselineRef.current.delete(idx);
-          releasePreview(idx);
+          settlePreview(idx);
           if (!legacyBackendHintShownRef.current) {
             legacyBackendHintShownRef.current = true;
             toast.error("后端需升级以获得预览状态跟踪");
@@ -968,9 +966,7 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
         }
         const startedAt = previewStartedAtRef.current.get(idx) ?? Date.now();
         if (isPreviewTimedOut(startedAt, Date.now())) {
-          previewStartedAtRef.current.delete(idx);
-          previewBaselineRef.current.delete(idx);
-          releasePreview(idx);
+          settlePreview(idx);
           toast.error(`分镜 ${idx + 1} 预览超时，请重试`);
         }
       }
@@ -1000,7 +996,7 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
   }, [
     storyboardQuery.data,
     previewPending,
-    releasePreview,
+    settlePreview,
     bulkPreviewActive,
     pendingPreviewCount,
   ]);
