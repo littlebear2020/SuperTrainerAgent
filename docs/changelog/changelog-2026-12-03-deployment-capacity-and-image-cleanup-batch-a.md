@@ -34,6 +34,13 @@
 - low（bug，路由到汇总，`docker/docker-compose-dev.yaml` L262 / `docker/docker-compose.yaml` L209 ×2）：指出 remotion 池默认关闭后 `/recompose`、`/still-preview` 对存量 remotion_course 任务无池探测（网关只在 create 入口探测），并建议「把非 create 入口补池探测提前到本批」。**部分采纳**：两份 compose 的 remotion 段各补一段 Q10 注释（与 deploy compose、`remotion-course-pipeline.md`「部署形态」一致）；「提前到本批做」**不采纳**——这是计划 Q4/Q10 与决策门 G2=a 的既定决策（线上无存量任务、池下线后 create 即 503 不产生新任务；做它要解除「不改 remotion_course 业务代码」的约束，属于 `backend/app/gateway/routers/video_gen.py` 禁改路径），保持「重新启用前必须先修」。
 - low（maintainability，路由到汇总，`docker/docker-compose-deploy.yaml` L33）：建议 `scripts/deploy.sh` 的 `up -d` 前自动 `--profile legacy stop` 或打印提示。**婉拒**：自动停掉 legacy 容器是行为变更兼设计取舍（会停掉刻意以 `--profile legacy` 起的服务）；服务器走 deploy compose + R2 runbook 的显式 stop/rm，不经该脚本；注释已明示「`up -d` 不会停掉已在跑的 legacy 容器」。
 
+## PR 评审处置（OCR 第 3 轮，run 47111549659；封顶轮）
+
+- medium（maintainability，内联 ×2，`scripts/deploy.sh` L131 / `scripts/docker.sh` L194）：指出注释的「重新启用 sidecar」流程有缺口——两脚本的 `up -d --remove-orphans $services` 不带 profile，按注释手工起的 sidecar 不被纳管；且网关须 recreate 才能经 `env_file` 读到 `.env` 里的新密钥。**采纳两点、不采信一点**：注释补「常规部署/启动要带 `COMPOSE_PROFILES=legacy` 才会纳管该容器」与「已运行的网关须 recreate」；OCR 断言「不带 profile 的 `up --remove-orphans` 会把它当孤儿静默删除」与计划附录 A 的实测矛盾（T3/T5、T10/T11：Compose v5.0.2 上 legacy 容器继续运行、不被清除），本机无 daemon 无法复测，注释按实测写成「处理随 compose 版本而异（v5.0.2 实测不清除）」，不断言任一版本的行为。
+- low（documentation，路由到汇总，`docker.sh` L194）：dev 联调命令缺 `-p deer-flow-dev`——从仓库根 `-f docker/…` 跑时项目名回落成目录名 `docker`，网络不同、网关解析不到 sidecar。**采纳**。计划 T1.1 原文给的命令同样漏了 `-p`，照抄进 dev compose、`docker.sh`、`remotion-course-pipeline.md` 的几处一并改为 `-p deer-flow-dev`（quickstart 侧对应 `-p deer-flow`）。
+- low（maintainability，路由到汇总，dev compose L69）：`PPT_CONVERTER_SECRET=$(openssl rand …)` 一次性随机值只进 sidecar，用户拿不到明文写不进 `.env` → 必 401。**采纳**，改为两步（`export` 固定值 → 同值写 `.env` → 带环境变量启动）。
+- low（bug，路由到汇总 ×2，dev / quickstart compose remotion 段）：池离线期间 still-preview 会在库里积压 `remotion_still` 任务，重新启用时被一次性渲染；建议加守卫或注明「启用前先清理」。**采纳注释**（两份 compose 的 Q10 注释各补一句「启用前先清理积压」）；网关侧守卫仍是 Q10 既定不做（ban 路径）。
+
 ## 与计划的差异（以代码为准）
 
 - 计划 R1 写 `docker compose restart gateway` 让 `config.yaml` 的沙箱配置生效；部署 compose 把 `config.yaml` 作单文件只读挂载，编辑器换 inode 后 `restart` 读到的仍是旧文件（部署指南既有口径，`:204`、`:238`）——R1 操作卡改用 `docker compose up -d --force-recreate --no-deps gateway`，指南新节同步写这一口径。
