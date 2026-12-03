@@ -9,6 +9,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { useConsoleStats } from "@/core/console/hooks";
 import type { ConsoleRunSortKey, SortDirection } from "@/core/console/types";
 import { useI18n } from "@/core/i18n/hooks";
 
@@ -47,6 +48,16 @@ export function ConsolePage() {
   const userId = selectedUser !== ALL_USERS_VALUE ? selectedUser : undefined;
   const showUserPicker = activeTab !== "pricing";
   const showWindowPicker = activeTab === "overview" || activeTab === "cost";
+
+  // Currency for the runs cost column. /console/runs has no currency field, so
+  // the page (always mounted while on this route) subscribes to the same
+  // windowed stats key the overview uses. That keeps one shared cache entry:
+  // switching tabs never re-subscribes, and pricing (which needs no currency)
+  // disables the subscription entirely.
+  const currencyQuery = useConsoleStats(userId, days, {
+    enabled: activeTab !== "pricing",
+  });
+  const currency = currencyQuery.data?.currency ?? null;
 
   const handleSort = (key: ConsoleRunSortKey) => {
     if (key === sortBy) {
@@ -168,7 +179,7 @@ export function ConsolePage() {
       {activeTab === "runs" && (
         <ConsoleRunsPanel
           userId={userId}
-          days={days}
+          currency={currency}
           status={status}
           sortBy={sortBy}
           sortDir={sortDir}

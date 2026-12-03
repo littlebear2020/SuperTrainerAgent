@@ -8,7 +8,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { useConsoleRuns, useConsoleStats } from "@/core/console/hooks";
+import { useConsoleRuns } from "@/core/console/hooks";
 import type { ConsoleRunSortKey, SortDirection } from "@/core/console/types";
 import { useI18n } from "@/core/i18n/hooks";
 
@@ -30,11 +30,10 @@ const STATUS_OPTIONS = [
 export interface ConsoleRunsPanelProps {
   userId?: string;
   /**
-   * Only used to subscribe to the overview module's windowed stats query for
-   * its currency (same key -> deduped). Never sent to /console/runs, which is
-   * all-time and has no `days` parameter.
+   * Currency for the cost column, owned by the page (which subscribes to the
+   * windowed stats query once). /console/runs itself has no currency field.
    */
-  days: number;
+  currency: string | null;
   status: string;
   sortBy: ConsoleRunSortKey;
   sortDir: SortDirection;
@@ -46,7 +45,7 @@ export interface ConsoleRunsPanelProps {
 
 export function ConsoleRunsPanel({
   userId,
-  days,
+  currency,
   status,
   sortBy,
   sortDir,
@@ -67,13 +66,6 @@ export function ConsoleRunsPanel({
     sortDir,
     userId,
   });
-  // Same query key as the overview module's stats call: TanStack dedupes it,
-  // so this subscribes to the shared cache entry (re-rendering when it
-  // changes) without issuing an extra request. The runs endpoint itself has
-  // no currency field, and the cost column must not render bare numbers.
-  const currencyQuery = useConsoleStats(userId, days);
-
-  const currency = currencyQuery.data?.currency ?? null;
 
   const runsCount = runsQuery.data?.runs.length ?? 0;
 
