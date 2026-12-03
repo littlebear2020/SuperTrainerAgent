@@ -315,7 +315,7 @@ r5（按第三轮外部评审意见逐条核实，全部成立）：
 - [x] **Step 1：PR2 推送前全量门禁。** 后台串行执行 `cd backend && uv run pytest tests/ -q`、`cd frontend && pnpm check && pnpm test`、`python3 scripts/check_docs_convention.py`，全绿。
 - [x] **Step 2：变异验证。** 四个变异点各自必须让对应用例 RED，还原后重跑 GREEN：(a) 预览恢复固定文件名 → Task 3A Step 1；(b) 移除提交点复核 → Task 3A Step 2；(c) 把读盘移回排队之前 → Task 3A Step 3；(d) 移除交叉互斥或批量入口 409（任一方向）→ Task 3B 矩阵。另对草稿页版本做一次变异：版本去掉本地路径 → Task 3A Step 9 必须 RED。
 - [x] **Step 3：changelog 与 docs 提交。** 写 `docs/changelog/changelog-<执行日>-video-gen-frame-visual-isolation-pr2.md`，一份覆盖 3A 与 3B，「验收记录」列出冲突矩阵、并发保持、文件哈希、提交点复核（含真实上传路由与排队用例）、草稿页版本五组证据；保证边界原样写入，不加码；收尾说明写明部署顺序约束（前端先于 Gateway；草稿页版本一项无顺序约束）与未验证边界。对批量撞帧只能写“入口已存在的冲突立即 409；入口检查之后、派发之前才启动的画面重生仍可能走 5 分钟无进展兜底”，不得写成“批量撞车不再白等”。勾选本计划对应步骤；提交 `docs(video-gen): 预览写回安全批 changelog 与计划勾选`。
-- [ ] **Step 4：推送、PR、合入。** 同 Task 2 Step 9。PR 正文额外写明：PR2 改了 `frontend/`，会触发全量 Playwright；D6 的保证边界以计划 Global Constraints 为准。
+- [x] **Step 4：推送、PR、合入。** 同 Task 2 Step 9。PR 正文额外写明：PR2 改了 `frontend/`，会触发全量 Playwright；D6 的保证边界以计划 Global Constraints 为准。
 
 ### Task 4（PR3）：按帧刷新 AI 缩略图
 
@@ -331,11 +331,11 @@ r5（按第三轮外部评审意见逐条核实，全部成立）：
 - `FrameStrip` 改收 `thumbVersions` 与 `defaultThumbVersion`，内部对每帧算出 number 传给 `ThumbClip`；`ThumbClip`、`frameThumbSrc`、`getFrameVisualUrl` 签名不变。`FrameOpsPanel` 仍收选中帧的单个 number，无需改动。
 - 三处 bump 改为带帧号：`:477`/`:485` 用释放效应里的 `idx`；`:1117` 用闭包里的 `f.index`——`FrameOpsPanel` 以 `key={f.index}` 挂载，闭包绑定的是上传时的那一帧，没有选帧漂移。
 
-- [ ] **Step 1：写多帧刷新失败测试。** 详情页 harness：三帧任务，目标帧 done 且 committed 后，`stripProps.thumbVersions` 只含目标键；上传替换同样只含目标。帧条 dom 测试：给定两键映射，只有这两帧的 `<img src>` 带 bump 版本，其余帧仍是默认版本；regen tracker 不变。
-- [ ] **Step 2：运行并确认 RED。** 当前全局 `thumbVersion` 应导致映射无法表达按帧版本、非目标 src 同时变化。
-- [ ] **Step 3：实现按帧版本映射。** 保留初次加载版本与加载失败重试（`imgFailed` 随 src 复位）；后端的 `Cache-Control: no-cache` 不动；不得通过 React key 重挂载整个帧条（`ThumbClip` 仍以 `frame.index` 为 key）。
-- [ ] **Step 4：运行并确认 GREEN。** 重跑 Step 2 与三个 frame-ops 相关回归，执行 `cd frontend && pnpm typecheck`。
-- [ ] **Step 5：本地提交。** `fix(video-gen): 缩略图破缓存按目标分镜隔离`。
+- [x] **Step 1：写多帧刷新失败测试。** 详情页 harness：三帧任务，目标帧 done 且 committed 后，`stripProps.thumbVersions` 只含目标键；上传替换同样只含目标。帧条 dom 测试：给定两键映射，只有这两帧的 `<img src>` 带 bump 版本，其余帧仍是默认版本；regen tracker 不变。
+- [x] **Step 2：运行并确认 RED。** 当前全局 `thumbVersion` 应导致映射无法表达按帧版本、非目标 src 同时变化。
+- [x] **Step 3：实现按帧版本映射。** 保留初次加载版本与加载失败重试（`imgFailed` 随 src 复位）；后端的 `Cache-Control: no-cache` 不动；不得通过 React key 重挂载整个帧条（`ThumbClip` 仍以 `frame.index` 为 key）。
+- [x] **Step 4：运行并确认 GREEN。** 重跑 Step 2 与三个 frame-ops 相关回归，执行 `cd frontend && pnpm typecheck`。
+- [x] **Step 5：本地提交。** `fix(video-gen): 缩略图破缓存按目标分镜隔离`。
 
 ### Task 5A（PR3，可独立裁剪）：Remotion 静帧按已提交素材刷新
 
@@ -371,13 +371,13 @@ r5（按第三轮外部评审意见逐条核实，全部成立）：
 - 证据边界：该 E2E 走 mock，验证的是前端不串帧、不误刷以及 mock 契约；后端隔离由 Task 1 的真实 service 测试证明。
 - 懒加载处理：帧条缩略图是 `loading="lazy"`，选帧滚动会让画面外的图首次进入视口并首次加载，这不是错误刷新。必须先预热再记基线。
 
-- [ ] **Step 1：扩展 mock 并先自证。** 验证不同帧、不同代的响应体确实不同，deferred 可控制，非目标字段不被 mock 改写；若夹具自身同图，先修夹具再写页面测试。
-- [ ] **Step 2：写 Playwright 用户序列。** 20 帧 ai_image 任务，初始 9/19 共享 `local_visual_path`。先把帧条横向滚到两端（或经 `page.evaluate` 把帧条 `img` 的 `loading` 置为 eager），等待全部缩略图 `complete`，再记录基线：每帧 `<img src>` 字符串与请求计数。然后依次重生帧 10、13、15、20，每次等待本轮真实终态。断言：帧 9 与 19 的 visual 响应体不同；四轮后帧 9 的响应体相对第一轮完成时不变；帧 19 为第四轮新字节；全程非目标帧的 `<img src>` 字符串不变、预热之后没有新增 visual GET、没有新增 regenerate POST。静帧请求不在本用例断言（ai_image 任务不发静帧），由 Task 5A 的 dom 测试覆盖。
-- [ ] **Step 3：运行行为门禁。** Playwright 的 webServer 会先执行 `pnpm build`（分钟级），按长命令规范后台运行：`cd frontend && pnpm exec playwright test tests/e2e/video-gen-frame-visual-isolation.spec.ts --workers=1`，随后 `--repeat-each=3 --workers=1`；不得使用 `networkidle` 充当完成条件。
-- [ ] **Step 4：PR3 推送前全量门禁。** 后台执行 `cd frontend && pnpm check && pnpm test` 全绿、`python3 scripts/check_docs_convention.py` 为 `OK`。
-- [ ] **Step 5：变异验证。** 恢复全局 `thumbVersion` → Task 4 必须 RED；若保留 Task 5A，把 `materialKey` 从 effect 依赖移除 → Task 5A Step 1 必须 RED。还原后重跑 GREEN。
-- [ ] **Step 6：本地提交。** `test(video-gen): 验证连续分镜重生保持画面独立`。
-- [ ] **Step 7：changelog 与 docs 提交。** 写 `docs/changelog/changelog-<执行日>-video-gen-frame-visual-isolation-pr3.md`，「验收记录」记录 DOM 请求计数、E2E 响应字节证据与变异验证；勾选本计划对应步骤；提交 `docs(video-gen): 精确回显批 changelog 与计划勾选`。
+- [x] **Step 1：扩展 mock 并先自证。** 验证不同帧、不同代的响应体确实不同，deferred 可控制，非目标字段不被 mock 改写；若夹具自身同图，先修夹具再写页面测试。
+- [x] **Step 2：写 Playwright 用户序列。** 20 帧 ai_image 任务，初始 9/19 共享 `local_visual_path`。先把帧条横向滚到两端（或经 `page.evaluate` 把帧条 `img` 的 `loading` 置为 eager），等待全部缩略图 `complete`，再记录基线：每帧 `<img src>` 字符串与请求计数。然后依次重生帧 10、13、15、20，每次等待本轮真实终态。断言：帧 9 与 19 的 visual 响应体不同；四轮后帧 9 的响应体相对第一轮完成时不变；帧 19 为第四轮新字节；全程非目标帧的 `<img src>` 字符串不变、预热之后没有新增 visual GET、没有新增 regenerate POST。静帧请求不在本用例断言（ai_image 任务不发静帧），由 Task 5A 的 dom 测试覆盖。
+- [x] **Step 3：运行行为门禁。** Playwright 的 webServer 会先执行 `pnpm build`（分钟级），按长命令规范后台运行：`cd frontend && pnpm exec playwright test tests/e2e/video-gen-frame-visual-isolation.spec.ts --workers=1`，随后 `--repeat-each=3 --workers=1`；不得使用 `networkidle` 充当完成条件。
+- [x] **Step 4：PR3 推送前全量门禁。** 后台执行 `cd frontend && pnpm check && pnpm test` 全绿、`python3 scripts/check_docs_convention.py` 为 `OK`。
+- [x] **Step 5：变异验证。** 恢复全局 `thumbVersion` → Task 4 必须 RED；若保留 Task 5A，把 `materialKey` 从 effect 依赖移除 → Task 5A Step 1 必须 RED。还原后重跑 GREEN。
+- [x] **Step 6：本地提交。** `test(video-gen): 验证连续分镜重生保持画面独立`。
+- [x] **Step 7：changelog 与 docs 提交。** 写 `docs/changelog/changelog-<执行日>-video-gen-frame-visual-isolation-pr3.md`，「验收记录」记录 DOM 请求计数、E2E 响应字节证据与变异验证；勾选本计划对应步骤；提交 `docs(video-gen): 精确回显批 changelog 与计划勾选`。
 - [ ] **Step 8：推送、PR、合入。** 同 Task 2 Step 9。
 
 ### Task 6：合入后终态验收与交付说明（不新增 PR）
