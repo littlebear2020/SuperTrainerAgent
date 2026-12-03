@@ -789,4 +789,45 @@ describe("C6/C6b console redesign", () => {
       }),
     );
   });
+
+  it("runs panel stays all-time with no window wording and paginates by offset=20", async () => {
+    apiFns.fetchConsoleRuns.mockResolvedValue({
+      runs: [],
+      has_more: true,
+      scope,
+    });
+    const page = await renderPage("admin");
+    await clickTab(page, "runs");
+
+    expect(
+      page.querySelector('[data-testid="console-window-picker"]'),
+    ).toBeNull();
+    expect(
+      page.querySelector('[data-testid="runs-panel-headline"]'),
+    ).toBeNull();
+    expect(page.textContent).not.toContain("selected window");
+    expect(page.textContent).toContain(rendered.console.noRuns);
+
+    const lastCallArg = apiFns.fetchConsoleRuns.mock.calls.at(-1)?.[0] as
+      | Record<string, unknown>
+      | undefined;
+    expect(lastCallArg).toBeDefined();
+    expect("days" in (lastCallArg ?? {})).toBe(false);
+
+    const nextBtn = Array.from(page.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === rendered.console.next,
+    );
+    expect(nextBtn).toBeDefined();
+    await act(async () => {
+      nextBtn!.click();
+    });
+    for (let i = 0; i < 5; i++) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    }
+    expect(apiFns.fetchConsoleRuns).toHaveBeenLastCalledWith(
+      expect.objectContaining({ offset: 20 }),
+    );
+  });
 });

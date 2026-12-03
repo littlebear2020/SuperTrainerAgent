@@ -245,7 +245,6 @@ export const zhCN: Translations = {
     providerCostNote: "真账优先，无真账按价目估算；带 * 为估算值",
     priceFixBoundaryNote:
       "2026-08-27 前媒体单价存在错位，跨该日的历史趋势不可比（读时重算所致）",
-    emptyRunsInWindow: "所选窗口内没有任务记录",
     emptyNoData: "窗口内无数据",
     emptyUnpricedOnly: "有调用但均未计价",
     usagePanelNote: "含对话与配音/写作/视频等 LLM 调用 · 不含媒体生成",
@@ -263,8 +262,8 @@ export const zhCN: Translations = {
     legendLlm: "LLM 调用",
     byModel: "按模型拆分",
     subagentTokens: "子代理 token",
-    runsTitle: "任务列表",
-    noRuns: "没有符合条件的任务",
+    runsTitle: "Agent 运行列表（全时段）",
+    noRuns: "当前筛选下没有运行记录",
     colCreatedAt: "创建时间",
     colTask: "任务",
     colUser: "用户",

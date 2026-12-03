@@ -103,11 +103,13 @@ export function ConsoleRunsPanel({
 
       <div className="flex items-center justify-between gap-2">
         <span className="text-muted-foreground text-xs tabular-nums">
-          {runsCount === 0
-            ? c.emptyRunsInWindow
-            : c.showingRange
-                .replace("{from}", String(offset + 1))
-                .replace("{to}", String(offset + runsCount))}
+          {runsQuery.error && !runsQuery.data
+            ? ""
+            : runsCount === 0
+              ? c.noRuns
+              : c.showingRange
+                  .replace("{from}", String(offset + 1))
+                  .replace("{to}", String(offset + runsCount))}
         </span>
         <div className="flex gap-2">
           <Button

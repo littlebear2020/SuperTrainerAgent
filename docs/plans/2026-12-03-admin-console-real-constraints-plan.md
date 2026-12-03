@@ -255,11 +255,11 @@
 - 状态选项固定为 all/success/error/timeout/running/pending/interrupted；排序只开放 created_at/updated_at/total_tokens/status。
 - 运行面板不渲染任何窗口派生数字；底部仍只显示「第 from–to 条」与 `has_more`。
 
-- [ ] **Step 1：写传输与交互失败测试**。断言运行页没有周期控件也没有 `runs-panel-headline`；切换 error 只发送 `status=error` 且不发送 days；切换 timeout 单独发送 timeout；变更用户（页头选择器）/ 状态 / 排序后 `offset` 回到 0 且请求为 `offset=0`；下一页发送 `offset=20`；界面只显示“本页 N 条”和 has_more，不显示虚构总数。
-- [ ] **Step 2：运行并确认 RED**。`cd frontend && pnpm exec vitest run --project dom tests/unit/components/workspace/console/console-c6-redesign.dom.test.tsx tests/unit/components/workspace/console/console-admin-gating.dom.test.tsx tests/unit/components/workspace/console/console-page-scroll.dom.test.tsx`；预期因状态归属或新断言而失败。
-- [ ] **Step 3：实现运行面板**。复用 `ConsoleRunsTable`（`isAdmin` 恒为 true）；保留管理员 owner 列、紧凑 Token、子代理 title、耗时、error/stop_reason 与局部横向滚动；删除 `emptyRunsInWindow` 一类的窗口文案分支，空态改为「当前筛选下没有运行记录」，并同步删除 `emptyRunsInWindow` 键。
-- [ ] **Step 4：运行分页、错误与查询范围回归**。复跑 Step 2 及 `console-error-states`、`console-query-scope`，并跑 `node scripts/check_i18n_keys.mjs`，预期全绿。
-- [ ] **Step 5：提交**。`fix(console): 明确 Agent 运行列表的全时段边界`。
+- [x] **Step 1：写传输与交互失败测试**。断言运行页没有周期控件也没有 `runs-panel-headline`；切换 error 只发送 `status=error` 且不发送 days；切换 timeout 单独发送 timeout；变更用户（页头选择器）/ 状态 / 排序后 `offset` 回到 0 且请求为 `offset=0`；下一页发送 `offset=20`；界面只显示“本页 N 条”和 has_more，不显示虚构总数。
+- [x] **Step 2：运行并确认 RED**。`cd frontend && pnpm exec vitest run --project dom tests/unit/components/workspace/console/console-c6-redesign.dom.test.tsx tests/unit/components/workspace/console/console-admin-gating.dom.test.tsx tests/unit/components/workspace/console/console-page-scroll.dom.test.tsx`；预期因状态归属或新断言而失败。
+- [x] **Step 3：实现运行面板**。复用 `ConsoleRunsTable`（`isAdmin` 恒为 true）；保留管理员 owner 列、紧凑 Token、子代理 title、耗时、error/stop_reason 与局部横向滚动；删除 `emptyRunsInWindow` 一类的窗口文案分支，空态改为「当前筛选下没有运行记录」，并同步删除 `emptyRunsInWindow` 键。
+- [x] **Step 4：运行分页、错误与查询范围回归**。复跑 Step 2 及 `console-error-states`、`console-query-scope`，并跑 `node scripts/check_i18n_keys.mjs`，预期全绿。
+- [x] **Step 5：提交**。`fix(console): 明确 Agent 运行列表的全时段边界`。
 
 ### 任务 5：按真实 LLM 与媒体口径整理用量成本
 
