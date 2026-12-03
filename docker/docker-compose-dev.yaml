@@ -60,18 +60,24 @@ services:
       retries: 6
       start_period: 15s
 
-  # ── PPT Converter Sidecar ──────────────────────────────────────────────
-  # LibreOffice + poppler in a separate container (~600MB-1GB).
-  # Keeps Gateway image lean. Optional — Gateway falls back to sidecar
-  # when local LibreOffice is not available.
+  # ── PPT Converter Sidecar（legacy profile，默认不启动）─────────────────────
+  # LibreOffice + poppler in a separate container (~600MB-1GB). Gateway 镜像自带
+  # 同一套 LibreOffice + 字体回退（backend/Dockerfile），PPT 转换本地优先，仅
+  # 本地失败/超时 120s 才回退本 sidecar（ppt_extract.py）——所以默认不随
+  # `docker.sh start` 启动。本地联调：
+  #   docker compose -f docker/docker-compose-dev.yaml --profile legacy up -d ppt-converter
+  # 需 .env 提供 PPT_CONVERTER_SECRET（留空则转换服务 fail-closed 返回 401）。
   ppt-converter:
+    profiles: ["legacy"]
     build:
       context: ../
       dockerfile: docker/ppt-converter/Dockerfile
     container_name: deer-flow-ppt-converter
     environment:
       - TZ=Asia/Shanghai
-      - PPT_CONVERTER_SECRET=${PPT_CONVERTER_SECRET:?PPT_CONVERTER_SECRET must be set (generate via deploy script or .env)}
+      # `:-` 而非 `:?`：未激活 profile 的服务同样参与插值，残留 :? 会让无密钥环境的
+      # 所有 compose 命令 exit 1；空值时转换服务自身 fail-closed 返回 401。
+      - PPT_CONVERTER_SECRET=${PPT_CONVERTER_SECRET:-}
     networks:
       - deer-flow-dev
     restart: unless-stopped
@@ -192,8 +198,9 @@ services:
       - DEER_FLOW_HOST_BASE_DIR=${DEER_FLOW_ROOT}/backend/.deer-flow
       - DEER_FLOW_HOST_SKILLS_PATH=${DEER_FLOW_ROOT}/skills
       - DEER_FLOW_SANDBOX_HOST=host.docker.internal
-      - PPT_CONVERTER_URL=http://ppt-converter:8030
-      - PPT_CONVERTER_SECRET=${PPT_CONVERTER_SECRET:?PPT_CONVERTER_SECRET must be set (generate via deploy script or .env)}
+      # PPT_CONVERTER_URL / PPT_CONVERTER_SECRET 不再显式设置（2026-12-03 legacy profile
+      # 门控）：代码默认值与原值完全相同（http://ppt-converter:8030、密钥空），行为不变；
+      # 残留 `:?` 会让无密钥环境的所有 compose 命令 exit 1。需要覆盖时经 env_file（../.env）传入。
       - AUTH_TRUSTED_PROXIES=172.0.0.0/8
       # NEW-3: gateway 探 worker 能力的地址。缺它会回落 localhost:8040 ——
       # gateway 容器自身没人监听 8040（worker 是独立容器），探测必败 →
@@ -249,8 +256,11 @@ services:
       timeout: 5s
       retries: 3
 
-  # ── Remotion 渲染池（T3；dev/本机 32G 缩减档——生产 10g+2g shm 见 deploy）──
+  # ── Remotion 渲染池（T3；legacy profile，默认不启动；dev/本机 32G 缩减档——生产 10g+2g shm 见 deploy）──
+  # 仅服务 remotion_course / remotion_still。本地联调：
+  #   docker compose -f docker/docker-compose-dev.yaml --profile legacy up -d remotion-worker
   remotion-worker:
+    profiles: ["legacy"]
     # T-G1（R24）：init=true 收割孙进程——渲染超时 subprocess 只杀 npx，
     # Chrome headless 孤儿进程会耗尽内存
     init: true
