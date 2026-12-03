@@ -355,8 +355,24 @@ export function VideoGenDetailPage() {
     },
     [storyboard, task?.status],
   );
-  // B1: 缩略图破缓存版本号——重生/上传成功后 bump（同名本地文件被覆盖时强制 <img> 重取）
-  const [thumbVersion, setThumbVersion] = useState(() => Date.now());
+  // B1: 缩略图破缓存版本号——重生/上传成功后 bump（同名本地文件被覆盖时强制 <img> 重取）。
+  // 2026-12-03 分镜画面隔离 Task 4：改为按帧版本映射——任务级单值会让任一帧 bump 后所有本地帧的
+  // <img src> 同时换 ?v=（「其他镜也在重生」的观感 + 无谓重取全部缩略图）。thumbVersions[idx] 有值
+  // 用它，缺省回落初次加载版本；bumpThumbVersion(idx) 只写一个键。初次加载版本沿用惰性 state 写法
+  // （渲染期直接调用 Date.now() 命中 react-hooks/purity error 档，不得改成 useRef(Date.now())）。
+  const [initialThumbVersion] = useState(() => Date.now());
+  const [thumbVersions, setThumbVersions] = useState<
+    Readonly<Record<number, number>>
+  >({});
+  const thumbVersionFor = useCallback(
+    (idx: number) => thumbVersions[idx] ?? initialThumbVersion,
+    [thumbVersions, initialThumbVersion],
+  );
+  const bumpThumbVersion = useCallback(
+    (idx: number) =>
+      setThumbVersions((prev) => ({ ...prev, [idx]: Date.now() })),
+    [],
+  );
 
   // F4: refresh video src when composing → ready transition (new mp4 on same URL)
   const [videoTimestamp, setVideoTimestamp] = useState(() => Date.now());
@@ -474,7 +490,7 @@ export function VideoGenDetailPage() {
             `帧 ${idx + 1} 重新生成失败：${f.regen_error ?? "未知错误"}`,
           );
           // 部分成功（画面已提交、后续阶段失败）：新画面已落盘，帧条/面板同样要破缓存显示新镜
-          if (visualUpdated) setThumbVersion(Date.now());
+          if (visualUpdated) bumpThumbVersion(idx);
           // P2-2: 重生失败 -> 高亮保留（口径与后端 D1 拦截一致：error 仍拦）
         } else {
           // 202 已改为「已受理」提示，成功只在本次 done 到达时提示；文案按本轮实际更新了什么
@@ -482,7 +498,7 @@ export function VideoGenDetailPage() {
             toast.success(`帧 ${idx + 1} 配音已更新`);
           } else if (visualUpdated) {
             toast.success(`帧 ${idx + 1} 画面已更新`);
-            setThumbVersion(Date.now());
+            bumpThumbVersion(idx);
             // P2-2: 重生成功 -> 精确移除该帧的冲突高亮（不清全部，避免误伤其他待修帧）
             setConflictFrames((prev) => prev.filter((x) => x !== idx));
           } else {
@@ -508,7 +524,15 @@ export function VideoGenDetailPage() {
         toast.warning(`帧 ${idx + 1} 等待超时，可重试`);
       }
     }
-  }, [storyboard, regenPending, releaseRegen, qc, params.taskId, regenClock]);
+  }, [
+    storyboard,
+    regenPending,
+    releaseRegen,
+    qc,
+    params.taskId,
+    regenClock,
+    bumpThumbVersion,
+  ]);
 
   if (isLoading) {
     return (
@@ -1069,7 +1093,8 @@ export function VideoGenDetailPage() {
                 selectedIndex={selectedFrame}
                 dirtyFrames={task.dirty_frames ?? []}
                 highlightIndices={conflictFrames}
-                thumbVersion={thumbVersion}
+                thumbVersions={thumbVersions}
+                defaultThumbVersion={initialThumbVersion}
                 taskType={task.task_type}
                 stillMode={stillMode}
                 seekOffsetSec={remotionIntroSec}
@@ -1106,7 +1131,7 @@ export function VideoGenDetailPage() {
                       frame={f}
                       taskStatus={task.status}
                       videoType={task.task_type}
-                      thumbVersion={thumbVersion}
+                      thumbVersion={thumbVersionFor(f.index)}
                       refRecord={refRecord}
                       regenPending={regenPending.has(f.index)}
                       batchAudioRunning={batchAudioRunning}
@@ -1114,7 +1139,8 @@ export function VideoGenDetailPage() {
                       onRegenAccepted={trackRegenAccepted}
                       onRegenSyncError={releaseRegen}
                       onVisualChanged={() => {
-                        setThumbVersion(Date.now());
+                        // 面板以 key={f.index} 挂载：闭包绑定的是上传时的那一帧，没有选帧漂移
+                        bumpThumbVersion(f.index);
                         // P3-2: 上传修复也是有效修复，精确移除该帧的冲突高亮
                         setConflictFrames((prev) =>
                           prev.filter((x) => x !== f.index),

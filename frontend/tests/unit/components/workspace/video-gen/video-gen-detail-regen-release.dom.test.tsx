@@ -242,4 +242,84 @@ describe("详情页重生释放：模式未知轮次的「画面已更新」判�
     await renderDetail();
     expect(toast.success).not.toHaveBeenCalled();
   });
+
+  // ── 2026-12-03 分镜画面隔离 Task 4：缩略图破缓存按目标分镜隔离 ─────────────
+
+  function storyboardThree(frame1: Record<string, unknown>) {
+    return {
+      config: {
+        video_type: "ai_image",
+        voice_id: "preset:146",
+        tts_speed: 1.0,
+        bgm_volume: 0.15,
+      },
+      audio_ready: true,
+      frames: [
+        { index: 0, narration: "n0", image_prompt: "p0", duration: 2 },
+        {
+          index: 1,
+          narration: "n1",
+          image_prompt: "p1",
+          duration: 2,
+          ...frame1,
+        },
+        { index: 2, narration: "n2", image_prompt: "p2", duration: 2 },
+      ],
+    };
+  }
+
+  it("目标帧画面提交 done 后：stripProps.thumbVersions 只含目标键（非目标不换 ?v=）", async () => {
+    h.storyboard.data = storyboardThree({
+      regen_state: "running",
+      regen_state_at: "2026-12-03T09:00:00Z",
+      visual_committed: false,
+    });
+    await renderDetail();
+    // 选中帧 1 → 本页点击 → 202 started（模式已知：画面重生）
+    const onSelect = h.stripProps?.onSelect as
+      | ((i: number) => void)
+      | undefined;
+    await act(async () => {
+      onSelect?.(1);
+    });
+    await act(async () => {
+      (h.panelProps?.onRegenStart as ((i: number) => void) | undefined)?.(1);
+    });
+    await act(async () => {
+      (
+        h.panelProps?.onRegenAccepted as
+          | ((i: number, a: unknown) => void)
+          | undefined
+      )?.(1, {
+        status: "started",
+        mode: "visual_only",
+        started_at: "2026-12-03T09:00:00Z",
+      });
+    });
+    h.storyboard.data = storyboardThree({
+      regen_state: "done",
+      regen_state_at: "2026-12-03T09:01:00Z",
+      visual_committed: true,
+    });
+    await renderDetail();
+    expect(toast.success).toHaveBeenCalledWith("帧 2 画面已更新");
+    expect(h.stripProps?.thumbVersions).toEqual({ 1: expect.any(Number) });
+    expect(h.stripProps?.defaultThumbVersion).toEqual(expect.any(Number));
+  });
+
+  it("上传替换成功：thumbVersions 只含被替换的那一帧", async () => {
+    h.storyboard.data = storyboardThree({});
+    await renderDetail();
+    const onSelect = h.stripProps?.onSelect as
+      | ((i: number) => void)
+      | undefined;
+    await act(async () => {
+      onSelect?.(2);
+    });
+    // 面板以 key={f.index} 挂载，onVisualChanged 闭包绑定的就是被选中的帧 2
+    await act(async () => {
+      (h.panelProps?.onVisualChanged as (() => void) | undefined)?.();
+    });
+    expect(h.stripProps?.thumbVersions).toEqual({ 2: expect.any(Number) });
+  });
 });
