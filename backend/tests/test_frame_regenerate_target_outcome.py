@@ -255,8 +255,9 @@ async def test_target_frame_success_persists_new_visual_and_marks_dirty(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_visual_only_success_keeps_audio_and_srt_bytes_and_dirties_reuse_frames(tmp_path):
-    """visual_only：audio.mp3/subtitle.srt 字节不变；image_reuse 跟随帧改写为新路径并一并标 dirty（⊇）。"""
+async def test_visual_only_success_keeps_audio_and_srt_bytes_and_leaves_reuse_frame_independent(tmp_path):
+    """visual_only：audio.mp3/subtitle.srt 字节不变；复用帧（共享源帧本地文件）保持独立——仍引用旧路径、
+    旧文件字节不变、不进 dirty（2026-12-03 分镜画面隔离：单镜操作不再隐式改写非目标帧）。"""
     from app.gateway.routers.video_gen import _regen_inflight, _regenerate_frame_bg
 
     svc = _make_service(tmp_path)
@@ -275,9 +276,9 @@ async def test_visual_only_success_keeps_audio_and_srt_bytes_and_dirties_reuse_f
     assert (task_dir / "subtitle.srt").read_bytes() == srt_bytes
     new_rel = _frame(task_dir, 1)["local_visual_path"]
     assert new_rel.startswith("visuals/img_0001_")
-    assert _frame(task_dir, 2)["local_visual_path"] == new_rel, "复用镜须改写为新路径"
-    assert not (task_dir / "visuals" / "img_0001.png").exists()
-    assert {c.args for c in svc.repo.add_dirty_frame.await_args_list} >= {("vg_reuse", 1), ("vg_reuse", 2)}
+    assert _frame(task_dir, 2)["local_visual_path"] == "visuals/img_0001.png", "复用帧须保持独立、不被改写为新路径"
+    assert (task_dir / "visuals" / "img_0001.png").read_bytes() == _old_bytes(1), "复用帧仍引用旧文件 → 旧文件保留且字节不变"
+    assert {c.args for c in svc.repo.add_dirty_frame.await_args_list} == {("vg_reuse", 1)}, "dirty 恰含目标镜，不含复用镜"
 
 
 # ── Task 1 ③：service 后置验收（纵深防御）──────────────────────────────────
@@ -377,22 +378,25 @@ async def test_bg_visual_success_then_tts_failure_keeps_dirty_and_stage_tts(tmp_
 
 @pytest.mark.asyncio
 async def test_bg_failure_after_commit_marks_dirty_and_relaxes_stage(tmp_path):
-    """commit 之后的失败（复用镜更新写回抛错）：stage=visual、visual_committed=True、add_dirty。"""
+    """commit 之后的失败（画面已提交、写 done 之前的 pending 清理写回抛错）：visual_committed=True、
+    dirty 保留、阶段放宽到 tts（audio_only 可走、不再逼付费重试画面）。"""
     from app.gateway.routers.video_gen import _regen_inflight, _regenerate_frame_bg
 
     svc = _make_service(tmp_path)
-    task_dir = _task_dir(tmp_path, "vg_post", "ai_image", reuse=2)
+    task_dir = _task_dir(tmp_path, "vg_post", "ai_image")
     svc.repo.get = AsyncMock(return_value=_ready_task("ai_image"))
     svc.repo.add_dirty_frame = AsyncMock()
     _use_real_source(svc, "ai_image", _OkImageProvider())
     real_update = svc._update_storyboard
 
-    async def _fail_reuse_write(task_dir_, updater):
-        if "_reuse_updater" in getattr(updater, "__qualname__", ""):
+    async def _fail_post_commit_write(task_dir_, updater):
+        # 路由在画面提交之后、写 done 之前的写回（routers/video_gen.py:_clear_pending）——H7 删除后
+        # 复用镜写回不再是 commit 之后的失败点，改在此注入
+        if "_clear_pending" in getattr(updater, "__qualname__", ""):
             raise OSError("storyboard write failed")
         return await real_update(task_dir_, updater)
 
-    svc._update_storyboard = _fail_reuse_write
+    svc._update_storyboard = _fail_post_commit_write
     _regen_inflight[("vg_post", 1)] = asyncio.current_task()
     await _regenerate_frame_bg(svc, "vg_post", 1, U, mode="visual_only")
 

@@ -5220,7 +5220,8 @@ class VideoGenService(BaseTaskService):
             op = asset_tag or str(int(datetime.now(UTC).timestamp() * 1000))
             self._cleanup_regen_orphans(task_dir, frame_index)
             # Clear the frame's visual to force re-acquisition
-            # H7: 捕获旧 local 路径——image_reuse 复用帧共享此文件，渲染成功后要同步它们。
+            # 捕获旧 local 路径：新画面提交后按全帧引用检查清理旧 AI 文件（见本段末尾）。共享同一路径的
+            # 其他帧（拆帧继承的子帧、遗留 image_reuse 冻结帧）不跟随——单镜操作只提交目标帧。
             old_local_visual_path = frame.local_visual_path
             # 重生前的画面引用三项：后置验收失败且视觉源已把无效结果写回时据此恢复（旧镜不变）
             old_visual_url, old_visual_type = frame.visual_url, frame.visual_type
@@ -5301,29 +5302,13 @@ class VideoGenService(BaseTaskService):
                 await self._restore_frame_visual(task_dir, frame_index, old_visual_url, old_visual_type, old_local_visual_path)
                 raise
 
-            # H7: image_reuse 复用帧跟随——它们共享本帧的 local 文件（ai_image 失败复用上帧，
-            # visual_sources/ai_image.py:146-158）。本帧重生后：复用帧 local_visual_path 指向
-            # 旧内容文件 → 改写为新路径；复用帧缓存 segment 仍旧图 → 标 dirty 让增量 recompose 重建。
+            # 旧文件清理（2026-12-03 分镜画面隔离，推翻 H7「复用帧跟随」）：共享同一路径的来源是拆帧继承
+            # （上方 T1 拆帧逐段复制视觉三字段、不复制文件）与遗留 image_reuse 冻结帧（frame_ops.py）。
+            # 单镜视觉操作只提交目标帧：非目标帧继续引用旧文件、保持不 dirty（其缓存 segment 与旧文件
+            # 一致）。旧 AI 文件只在不再被任何帧引用时删除（_delete_unreferenced_ai_visual 全帧引用检查；
+            # 用户上传/embedded 不删）。旧路径 == 新路径（同路径写回）时 helper 因仍被目标帧引用返回 False。
             if old_local_visual_path and frame.local_visual_path:
-                _new_local = frame.local_visual_path
-                _old_local = old_local_visual_path
-                reuse_indices: list[int] = []
-
-                def _reuse_updater(data: dict) -> None:
-                    for f in data.get("frames", []):
-                        if f.get("index") != frame_index and f.get("local_visual_path") == _old_local:
-                            f["local_visual_path"] = _new_local
-                            reuse_indices.append(f["index"])
-
-                await self._update_storyboard(task_dir, _reuse_updater)
-                for fr in storyboard.frames:
-                    if fr.index != frame_index and fr.local_visual_path == old_local_visual_path:
-                        fr.local_visual_path = frame.local_visual_path
-                for _ri in reuse_indices:
-                    await self.repo.add_dirty_frame(task_id, _ri)
-                # 跟随帧改写完再删旧路径文件（AI 本地化产物；用户上传/embedded 不删）——
-                # 新画面已提交，旧文件不再被任何帧引用。
-                _delete_unreferenced_ai_visual(task_dir, _old_local)
+                _delete_unreferenced_ai_visual(task_dir, old_local_visual_path)
 
         # P1#2: 本段（TTS + concat + SRT）必须在该 task_dir 的合成锁保护下执行——
         # 与 recompose/草稿音频并发时曾撕裂 audio.mp3（2026-07-22 审计）。
