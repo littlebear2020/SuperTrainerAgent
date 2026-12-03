@@ -41,6 +41,11 @@
 - low（maintainability，路由到汇总，dev compose L69）：`PPT_CONVERTER_SECRET=$(openssl rand …)` 一次性随机值只进 sidecar，用户拿不到明文写不进 `.env` → 必 401。**采纳**，改为两步（`export` 固定值 → 同值写 `.env` → 带环境变量启动）。
 - low（bug，路由到汇总 ×2，dev / quickstart compose remotion 段）：池离线期间 still-preview 会在库里积压 `remotion_still` 任务，重新启用时被一次性渲染；建议加守卫或注明「启用前先清理」。**采纳注释**（两份 compose 的 Q10 注释各补一句「启用前先清理积压」）；网关侧守卫仍是 Q10 既定不做（ban 路径）。
 
+## PR 评审处置（OCR 第 4 轮，run 47115408911；只记录、未处置——用户指示最后一轮不再改）
+
+- medium（bug，内联，`docker/docker-compose-deploy.yaml` L247）：仍是 Q10「非 create 入口无守卫」，建议①同 PR 补守卫、②至少在部署批次加升级前 SQL 核验。记录：①为计划既定不做（ban 路径 `routers/video_gen.py`，口径「重新启用前必须先修」）；②runbook R2 本就有——前置「执行当天重跑 G2 查询」+ 停池前「立刻重跑、不用当天早些时候的结果」的停手点，操作卡照此交付。未改代码。
+- low（maintainability，路由到汇总，`scripts/deploy.sh` L135）：`deploy.sh down` 不带 profile，曾以 `--profile legacy` 起过 sidecar 的环境执行 `down` 后 legacy 容器继续运行（计划附录 A T9 同一事实）。记录，未改；需要时 `docker compose --profile legacy down` 或先 `--profile legacy stop/rm`。
+
 ## 与计划的差异（以代码为准）
 
 - 计划 R1 写 `docker compose restart gateway` 让 `config.yaml` 的沙箱配置生效；部署 compose 把 `config.yaml` 作单文件只读挂载，编辑器换 inode 后 `restart` 读到的仍是旧文件（部署指南既有口径，`:204`、`:238`）——R1 操作卡改用 `docker compose up -d --force-recreate --no-deps gateway`，指南新节同步写这一口径。

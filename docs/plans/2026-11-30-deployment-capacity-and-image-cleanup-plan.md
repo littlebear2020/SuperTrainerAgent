@@ -1,6 +1,6 @@
 # 部署容量与镜像清理实施计划（沙箱内存/暖池 · legacy 服务门控 · recursion_limit）
 
-> **状态**：未执行（定稿 2026-11-30；调研基准 commit `08393158`；两个串行 PR + 四份服务器 runbook（R0–R2、R4）；2026-12-03 服务器取证后六个决策门全部回填——部署走 deploy compose（Compose v2.6.0）、沙箱实际 3g、线上无 remotion 任务、撞步数墙的 run 约 1.3% 且续作后都能完成、PPT 备用服务 7 天零请求、worker 槽位不饱和；因此 worker 扩容不在本批执行，已拆出到 `docs/plans/pending/2026-12-03-production-worker-scale-out-plan.md`；2026-12-03 用户拍板：先做 PR 2、再做 PR 1，loop 检测公式不改，PR 开发由 agent 执行、服务器部署与操作由用户执行——计划已确认，可以开工；2026-12-03 执行进展：PR 2（recursion_limit 5000）已合入 main（PR #79，`99f06433`）；PR 1（legacy 服务门控）已完成开发、门禁全绿并提交 PR（待合入）；本计划不含部署动作，部署由用户按 runbook 另行下达）。
+> **状态**：仓库侧已执行（两个 PR 已合入 main）、服务器 runbook 待用户执行（定稿 2026-11-30；调研基准 commit `08393158`；两个串行 PR + 四份服务器 runbook（R0–R2、R4）；2026-12-03 服务器取证后六个决策门全部回填——部署走 deploy compose（Compose v2.6.0）、沙箱实际 3g、线上无 remotion 任务、撞步数墙的 run 约 1.3% 且续作后都能完成、PPT 备用服务 7 天零请求、worker 槽位不饱和；因此 worker 扩容不在本批执行，已拆出到 `docs/plans/pending/2026-12-03-production-worker-scale-out-plan.md`；2026-12-03 用户拍板：先做 PR 2、再做 PR 1，loop 检测公式不改，PR 开发由 agent 执行、服务器部署与操作由用户执行——计划已确认，可以开工；2026-12-03 执行进展：PR 2（recursion_limit 5000）已合入 main（PR #79，`99f06433`）；PR 1（legacy 服务门控）已合入 main（PR #80，`9f5b2d38`，OCR 四轮处置见 changelog batch-a）；两份 changelog 已入库；服务器侧 R4（recursion 生效）、R2（legacy 下线）、R1（沙箱 6g / 暖池 6）待用户按 runbook 执行，操作卡已交付；本计划不含部署动作，部署由用户按 runbook 另行下达）。
 > **TL;DR**：本批做三件事——沙箱 `mem_limit: 6g` / `replicas: 6`（服务器 config + 示例/文档）、`ppt-converter` 与 `remotion-worker` 改 `profiles: [legacy]` 默认不构建不启动（定义与镜像全保留，一条命令回滚）、Web 端 `recursion_limit` 2500→5000（前后端成对）。关键决策 = legacy 服务门控而非删除；`:?` 硬校验必须连同 legacy 服务**自身**一起摘除（实证：未激活 profile 的服务照样参与插值）；remotion 可干净下线（用户确认线上无存量任务；若日后重新启用该池，须先补上非 create 入口的池探测，否则存量作品点「重新合成」会永久卡死——未认领的 composing 行**永不收尸**）；recursion 提升已由取证证实（被截断的 run 续作后都能完成，是正常长任务）；worker 扩容经取证不触发（约 3 天仅 5 个合成任务），已拆出到 `docs/plans/pending/2026-12-03-production-worker-scale-out-plan.md`。影响面 = PR 1 零业务代码（`docker/`、`scripts/`、`.env.example`、`config.example.yaml`、`backend/tests/`、部署文档、根 `AGENTS.md`），PR 2 是唯一业务代码改动（`frontend/src/core/threads/hooks.ts` + 网关钳制常量/schema 默认）；不递增 `config_version`（仅值变化，无 schema 字段增减）。
 
 **Goal:** 在不动业务链路的前提下完成四项部署形态调整，并为每项给出可审计的验证与回滚路径：① 沙箱容器内存上限 6g、暖池软上限 6；② 默认部署不再构建/启动 `ppt-converter` 与 `remotion-worker`，功能保留（PPT 走网关本地 LibreOffice；remotion 池可一条命令拉回）；③ worker 扩容——取证后判定不触发，拆出为 pending 计划（保留编号以便与任务书对照）；④ Web 端单次 run 的步数预算提升到 5000。
@@ -152,8 +152,8 @@ G3 已回填「不饱和」，`deploy.replicas`、`MAX_CONCURRENT_TASKS`、`mem_
 - [x] 前置：PR 2 已合入 main（两 PR 共享 `config.example.yaml`）。从最新 main 开分支 `deploy-legacy-services-gating`；提交粒度：`chore(deploy): …`（compose）、`chore(scripts): …`（脚本与 env 示例）、`test(metrics): …`、`docs(deploy): …`。
 - [x] 月度归档：2026-12-03 复核，11 月的 dated 文档已归档，`check_docs_convention.py` 全过，PR 1 无需再处理。
 - [x] 推送前门禁：`make check`、`cd backend && uv run pytest tests/ -q` 全绿。（2026-12-03：`make check exit=0`；`11081 passed, 108 skipped`）
-- [ ] `gh pr create`（`GH_REPO=littlebear2020/SuperTrainerAgent`），标题 `chore(deploy): ppt-converter/remotion-worker 改 legacy profile 默认不启动`，正文带本计划链接、G3/G5 的回填结论、changelog 链接，并写明「合并不等于下线：legacy 容器需按 R2 显式停止」。
-- [ ] 等 OCR 与 PR 侧 CI（完成通知驱动）；无 Critical/Important 且 CI 绿 → `gh pr merge --rebase`；有发现 → 修复后重推。
+- [x] `gh pr create`（`GH_REPO=littlebear2020/SuperTrainerAgent`），标题 `chore(deploy): ppt-converter/remotion-worker 改 legacy profile 默认不启动`，正文带本计划链接、G3/G5 的回填结论、changelog 链接，并写明「合并不等于下线：legacy 容器需按 R2 显式停止」。（2026-12-03：PR #80）
+- [x] 等 OCR 与 PR 侧 CI（完成通知驱动）；无 Critical/Important 且 CI 绿 → `gh pr merge --rebase`；有发现 → 修复后重推。（2026-12-03：四轮 OCR、medium 均已处置或按计划既定决策婉拒，处置见 changelog batch-a；CI 绿后 rebase 合入 `9f5b2d38`）
 
 **T1.8 —— 未触发（原「可选，仅 G5>0：sidecar 不可达时的中文报错」，`backend/app/gateway/voice_twin/ppt_extract.py`）**
 
