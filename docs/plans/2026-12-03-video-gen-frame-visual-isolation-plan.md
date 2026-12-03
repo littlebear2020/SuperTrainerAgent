@@ -1,6 +1,6 @@
 # Video-gen 分镜画面独立重生与预览竞态治理实施计划
 
-> **状态**：执行中（尚未全部已执行；定稿 2026-12-03，同日用户 `/goal` 按 r5 授权实施；调研基准 commit `ae39eb2b`；同日按代码逐条核验做第二轮评审修订（r2），再按三轮外部评审意见逐条核实做第三至第五轮修订（r3 至 r5），修订清单见 §2.3；执行确认事项：D6（预览让位提示）按计划执行；**Task 5A（Remotion 静帧自动刷新）裁掉不做——勾选框保持未勾，Task 5B 不依赖它**；部署侧 `GATEWAY_WORKERS=1` 已确认；三个 PR 严格串行 PR1→PR2→PR3；不授权部署、付费 API 或 live 调用、改 config、触碰 §3 ban 路径；执行进度以各任务 checkbox 为准，完成后改为「已执行」并链接 changelog。）
+> **状态**：已执行（2026-12-03 定稿、同日用户 `/goal` 按 r5 授权实施、2026-12-04 全部合入 main：PR1 #81 https://github.com/littlebear2020/SuperTrainerAgent/pull/81 → `0ba5209d`、PR2 #82 https://github.com/littlebear2020/SuperTrainerAgent/pull/82 → `e40646ee`、PR3 #83 https://github.com/littlebear2020/SuperTrainerAgent/pull/83 → `4a1ace49`，三个 PR 严格串行、各自通过 CI 与 AI 评审；changelog：`docs/changelog/changelog-2026-12-03-video-gen-frame-visual-isolation-pr1.md`、`docs/changelog/changelog-2026-12-03-video-gen-frame-visual-isolation-pr2.md`、`docs/changelog/changelog-2026-12-04-video-gen-frame-visual-isolation-pr3.md`；终态 main `4a1ace49` 门禁：backend `11112 passed, 105 skipped`、frontend `pnpm check` 0 errors + vitest `2585 passed`、worker 定向回归 `12 passed`、`make check` 通过、docs convention 通过；§5 部署后真实验收未执行，未部署、未调用付费 API；**Task 5A（Remotion 静帧自动刷新）按用户确认裁掉不做——勾选框保持未勾，Task 5B 不依赖它**；D6（预览让位提示）按计划执行；部署侧 `GATEWAY_WORKERS=1` 已确认。调研基准 commit `ae39eb2b`；评审修订清单见 §2.3；执行决策与评审轮次见三份 changelog。）
 > **TL;DR**：已复现的跨镜覆盖来自 `_regenerate_frame` 按旧 `local_visual_path` 相等把新路径传播给同文件的其他帧；本批改为单帧视觉操作只提交目标帧，非目标帧继续引用旧文件、保持不 dirty。预览侧做三层写回安全：操作专属文件名、同帧画面预览与画面重生互斥、提交点锁内复核（预览在途时目标帧的生成输入或画面被改写并已落盘，本次预览让位；只在单 Gateway 进程内、只对提交之前的改写生效）。三个串行 PR 分别处理后端正镜隔离、预览写回安全与仲裁、前端精确刷新；不改数据库、Provider、Worker 生产代码、上传端点或 Remotion 模板。
 > **For agentic workers：** REQUIRED SUB-SKILL：用户确认执行后，按所选方式使用 `subagent-driven-development` 或 `executing-plans` 逐 Task 实施；先用 `using-git-worktrees` 从执行时 main 建隔离工作区。PR1 → PR2 → PR3 严格串行：每个 PR 走完“逐纵切 RED→GREEN 与 commit → 全量门禁 → 变异验证 → docs 提交 → 推送、PR、CI 与 AI 评审、合入”之后，下一个 PR 才从更新后的 main 开分支；不得并行派发，不得在同一会话跨 worktree 写入。每个纵切（Task 1/2、3A 后端、3A 前端配套、3B、4、5A、5B）各自先 RED 再 GREEN、各自一笔 commit。所有步骤用 checkbox 跟踪；本地提交不等于授权部署。
 
@@ -378,15 +378,15 @@ r5（按第三轮外部评审意见逐条核实，全部成立）：
 - [x] **Step 5：变异验证。** 恢复全局 `thumbVersion` → Task 4 必须 RED；若保留 Task 5A，把 `materialKey` 从 effect 依赖移除 → Task 5A Step 1 必须 RED。还原后重跑 GREEN。
 - [x] **Step 6：本地提交。** `test(video-gen): 验证连续分镜重生保持画面独立`。
 - [x] **Step 7：changelog 与 docs 提交。** 写 `docs/changelog/changelog-<执行日>-video-gen-frame-visual-isolation-pr3.md`，「验收记录」记录 DOM 请求计数、E2E 响应字节证据与变异验证；勾选本计划对应步骤；提交 `docs(video-gen): 精确回显批 changelog 与计划勾选`。
-- [ ] **Step 8：推送、PR、合入。** 同 Task 2 Step 9。
+- [x] **Step 8：推送、PR、合入。** 同 Task 2 Step 9。
 
 ### Task 6：合入后终态验收与交付说明（不新增 PR）
 
-- [ ] **Step 1：终态完整本地门禁。** 三个 PR 全部合入后，在最新 main 上后台串行执行 `cd backend && uv run pytest tests/ -q`、`cd frontend && pnpm check && pnpm test`、Task 2 Step 4 的 worker 定向回归、根 `make check` 与 `python3 scripts/check_docs_convention.py`；记录关键汇总行。
-- [ ] **Step 2：审查累计 diff 与工作区。** 以 `git diff ae39eb2b..HEAD --stat` 对照 §3 allow/ban；执行 `git diff --check`、`git status --short`；删除本批临时日志、媒体与测试输出，不触碰用户已有改动。确认无 config_version、数据库 migration、Provider、Worker 生产、上传端点、任务级渲染端点、`previewAll.ts` 或模板变化。
-- [ ] **Step 3：回填计划状态并清理。** 把本计划状态头改为已执行（三个 PR 的合入 commit、三份 changelog 链接、终态门禁汇总行、未验证边界），纯 docs 小修按约定直推 main；`git worktree remove` 并删除远程分支。
-- [ ] **Step 4：部署顺序说明（默认不部署）。** 获授权后：PR1 只发 Gateway，无顺序约束；PR2 先发布前端、再发布 Gateway（旧前端遇到新 409 会等到 5 分钟超时）；PR3 只发前端。Worker 无需因本批重建。已打开的旧标签页仍跑旧 JS，冲突时会等待 5 分钟超时后才提示，刷新页面即恢复——属预期过渡，写入交付说明。
-- [ ] **Step 5：回退预案。** 代码回退前停止新操作并 drain 在途任务；不得删除 storyboard 仍引用的 `img_NNNN_<op>` 文件，不做破坏性数据库 downgrade。本批无 schema 迁移，旧版本可继续读取版本化本地路径，但回退后会重新暴露已修复缺陷，必须在交付说明中明示。
+- [x] **Step 1：终态完整本地门禁。** 三个 PR 全部合入后，在最新 main 上后台串行执行 `cd backend && uv run pytest tests/ -q`、`cd frontend && pnpm check && pnpm test`、Task 2 Step 4 的 worker 定向回归、根 `make check` 与 `python3 scripts/check_docs_convention.py`；记录关键汇总行。
+- [x] **Step 2：审查累计 diff 与工作区。** 以 `git diff ae39eb2b..HEAD --stat` 对照 §3 allow/ban；执行 `git diff --check`、`git status --short`；删除本批临时日志、媒体与测试输出，不触碰用户已有改动。确认无 config_version、数据库 migration、Provider、Worker 生产、上传端点、任务级渲染端点、`previewAll.ts` 或模板变化。
+- [x] **Step 3：回填计划状态并清理。** 把本计划状态头改为已执行（三个 PR 的合入 commit、三份 changelog 链接、终态门禁汇总行、未验证边界），纯 docs 小修按约定直推 main；`git worktree remove` 并删除远程分支。
+- [x] **Step 4：部署顺序说明（默认不部署）。** 获授权后：PR1 只发 Gateway，无顺序约束；PR2 先发布前端、再发布 Gateway（旧前端遇到新 409 会等到 5 分钟超时）；PR3 只发前端。Worker 无需因本批重建。已打开的旧标签页仍跑旧 JS，冲突时会等待 5 分钟超时后才提示，刷新页面即恢复——属预期过渡，写入交付说明。
+- [x] **Step 5：回退预案。** 代码回退前停止新操作并 drain 在途任务；不得删除 storyboard 仍引用的 `img_NNNN_<op>` 文件，不做破坏性数据库 downgrade。本批无 schema 迁移，旧版本可继续读取版本化本地路径，但回退后会重新暴露已修复缺陷，必须在交付说明中明示。
 
 ## 4. 量化验收矩阵
 
