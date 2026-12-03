@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 import { type Page, type Route } from "@playwright/test";
 
 export type MockVideoTaskStatus =
@@ -124,6 +126,8 @@ export interface MockVideoAPI {
   readonly projectRequests: RecordedRequest[];
   /** POST /tasks/{id}/frames/{i}/regenerate（付费重生——零请求断言用）。 */
   readonly regenerateRequests: RecordedRequest[];
+  /** GET /tasks/{id}/frames/{i}/visual（缩略图请求记录——非目标零新增请求断言用，2026-12-03 分镜画面隔离）。 */
+  readonly visualRequests: RecordedRequest[];
   /** PR3：POST /frames/{i}/regenerate/dismiss（放弃重生）记录。 */
   readonly dismissRequests: RecordedRequest[];
   /** PR3：排队一次重生终态（mock 在轮询中落到帧上，驱动 running→done/error）。 */
@@ -327,6 +331,15 @@ function regenTerminalPatch(
   };
 }
 
+let _sampleWebp: Buffer | null = null;
+/** 样例图字节（进程内缓存一次）：帧画面缩略图 GET 的基底，尾部按帧追加标记。 */
+function sampleWebpBytes(): Buffer {
+  _sampleWebp ??= readFileSync(
+    `${process.cwd()}/public/course-samples/knowledge-card.webp`,
+  );
+  return _sampleWebp;
+}
+
 /**
  * Stateful video-gen API mock. All response shapes mirror the routes listed in
  * docs/plans/2026-10-16-frontend-e2e-main-flows-plan.md §1.3.
@@ -344,6 +357,7 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
   const deleteRequests: RecordedRequest[] = [];
   const projectRequests: RecordedRequest[] = [];
   const regenerateRequests: RecordedRequest[] = [];
+  const visualRequests: RecordedRequest[] = [];
   const dismissRequests: RecordedRequest[] = [];
   const subtitles = new Map<
     string,
@@ -841,24 +855,32 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
       // PR3：帧画面缩略图（帧条 / 操作面板共用）——回样例图 / 样例视频（按帧 visual_type），
       // 让 <img>/<video> 真正加载，用例才能观察 src（?v= 版本号）变化；
       // 缺省 404 会让缩略图回落成图标、src 不可观察。
+      // 2026-12-03 分镜画面隔离：样例图字节尾部追加「任务:帧号:素材路径」标记——按帧、按代
+      // （重生 done 写新 local_visual_path）稳定且互异；浏览器忽略 WebP RIFF 块之后的尾随字节，
+      // 仍可正常解码。用例据此断言实际响应体而不只看 ?v=（修前所有图片帧返回同一份字节）。
       if (/^frames\/\d+\/visual$/.test(suffix) && method === "GET") {
         const visualIdx = Number(suffix.split("/")[1]);
-        const isVideo =
-          storyboards.get(taskId)?.frames?.find((fr) => fr.index === visualIdx)
-            ?.visual_type === "video";
-        return route.fulfill(
-          isVideo
-            ? {
-                status: 200,
-                path: `${process.cwd()}/public/course-samples/image-motion.mp4`,
-                contentType: "video/mp4",
-              }
-            : {
-                status: 200,
-                path: `${process.cwd()}/public/course-samples/knowledge-card.webp`,
-                contentType: "image/webp",
-              },
+        visualRequests.push({ method, url: path, body: null });
+        const fr = storyboards
+          .get(taskId)
+          ?.frames?.find((f) => f.index === visualIdx);
+        if (fr?.visual_type === "video") {
+          return route.fulfill({
+            status: 200,
+            path: `${process.cwd()}/public/course-samples/image-motion.mp4`,
+            contentType: "video/mp4",
+          });
+        }
+        const material = fr?.local_visual_path ?? fr?.visual_url ?? "none";
+        const trailer = Buffer.from(
+          `\n<!--vg:${taskId}:${visualIdx}:${material}-->`,
+          "utf8",
         );
+        return route.fulfill({
+          status: 200,
+          contentType: "image/webp",
+          body: Buffer.concat([sampleWebpBytes(), trailer]),
+        });
       }
 
       // PR3：字幕 GET / PUT（PUT 保存后置锁；可脚本化 ass_warning）
@@ -1032,6 +1054,7 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
     deleteRequests,
     projectRequests,
     regenerateRequests,
+    visualRequests,
     dismissRequests,
     bulkDisableRequests,
     taskDetailRequests,
