@@ -191,7 +191,7 @@ r5（按第三轮外部评审意见逐条核实，全部成立）：
 - [x] **Step 1：取得用户启动执行的明确指令。** 在干净 main 记录 `EXEC_BASE_SHA=$(git rev-parse HEAD)`，执行 `git diff --stat ae39eb2b` 与 `git status --short`；保护当前已有的 docs、drama-studio 等用户改动。向用户确认 §2.2 末尾列出的两点（D6 让位提示、D7 静帧自动刷新）是否按本计划执行。
 - [x] **Step 2：确认单进程前提。** 仓库内 `GATEWAY_WORKERS` 默认 1，但它属部署环境变量、仓库无法自证。向用户确认部署侧仍为 1；若已大于 1，D4 的互斥、D6 的提交点复核与既有两套 inflight 去重同样失效，先停止并升级方案（跨进程登记），不得照常实施。
 - [x] **Step 3：复核共享写入点和测试消费者。** 重查 `_reuse_updater` 及测试对它的依赖（`grep -rn "_reuse_updater\|reuse_indices\|__qualname__" backend/tests`，当前仅 `test_frame_regenerate_target_outcome.py:391` 一处）、`_regen_inflight`、`_preview_inflight`、`_generate_frame_preview` 的读盘与信号量顺序、`upload_frame_visual` 的在途检查、锁外整文件写回位置、`thumbVersion`、`visualUrlVersion`、`StillPreview`；若 pending generation 计划已合入或 inflight 结构已变化，先修订 D4/D6/D8 和 Task 3，不能照旧照搬。
-- [ ] **Step 4：建立隔离工作区并确认计划门禁。** 使用 `using-git-worktrees`；运行 `python3 scripts/check_docs_convention.py`，预期 `OK`。
+- [x] **Step 4：建立隔离工作区并确认计划门禁。** 使用 `using-git-worktrees`；运行 `python3 scripts/check_docs_convention.py`，预期 `OK`。
 
 ### Task 1（PR1）：先固定跨镜覆盖回归
 
@@ -206,11 +206,11 @@ r5（按第三轮外部评审意见逐条核实，全部成立）：
 - 现有图片桩所有帧返回同一字节（`_NEW_PNG`，`:21`；`_regen_helpers.NEW_VISUAL_URL`）。新夹具的 `generate_image` 必须按每次生成返回唯一字节，例如按调用序号产出 `data:image/png;base64,…` 的 `ImageRef`（`_localize_image` 直接解码 data URI 落盘）。文件名由帧号与 op 决定、与字节无关，所以“路径不同”与“内容不同”必须分别断言。
 - 新测试辅助函数返回每帧 `{visual_url, local_visual_path, sha256, regen_state, regen_state_at, visual_committed}` 与 `repo.add_dirty_frame` 调用集，禁止只断言 toast 或文件存在。
 
-- [ ] **Step 1：写用户序列失败测试。** 建 20 镜任务，让 9、12、14、19 中的 9/19 共享旧路径；依次重生 9、12、14、19。每轮断言只有目标路径和哈希变化；最终 9/19 不同路径、不同哈希，9 保持第一轮新结果，dirty 恰为四个目标且非目标无额外 dirty。
-- [ ] **Step 2：写共享形态参数化测试。** 四种形态各以“源帧”与“子帧”为目标跑一遍：(a) 拆帧继承——两帧 `visual_type="image"`、同一路径；(b) 遗留 `image_reuse`——跟随帧 `visual_type="image_reuse"`、同一路径；(c) 目标本身是 (a)/(b) 的子帧；(d) `ai_video`——两帧共享同一 i2v 首帧图路径。断言非目标视觉三字段、`regen_state(_at)`、`visual_committed` 完全不变。
-- [ ] **Step 3：写旧文件与 segment 一致性测试。** 源帧重生后，只要非目标仍引用旧路径，旧文件字节必须保留（worker 的缓存 segment 由该文件编码而来）；只有目标进入 dirty。最后一个引用迁移后才允许删除旧 AI 文件（`img_`/`shot_` 前缀；用户上传与 embedded 本就不删）。
-- [ ] **Step 4：运行并确认 RED。** 执行 `cd backend && uv run pytest tests/test_frame_regenerate_visual_isolation.py -q`；必须看到非目标被改写或额外 dirty 的真实失败。若旧实现全绿，先修夹具。
-- [ ] **Step 5：迁移依赖 H7 的既有测试，改写契约而非删覆盖。** 共三条：
+- [x] **Step 1：写用户序列失败测试。** 建 20 镜任务，让 9、12、14、19 中的 9/19 共享旧路径；依次重生 9、12、14、19。每轮断言只有目标路径和哈希变化；最终 9/19 不同路径、不同哈希，9 保持第一轮新结果，dirty 恰为四个目标且非目标无额外 dirty。
+- [x] **Step 2：写共享形态参数化测试。** 四种形态各以“源帧”与“子帧”为目标跑一遍：(a) 拆帧继承——两帧 `visual_type="image"`、同一路径；(b) 遗留 `image_reuse`——跟随帧 `visual_type="image_reuse"`、同一路径；(c) 目标本身是 (a)/(b) 的子帧；(d) `ai_video`——两帧共享同一 i2v 首帧图路径。断言非目标视觉三字段、`regen_state(_at)`、`visual_committed` 完全不变。
+- [x] **Step 3：写旧文件与 segment 一致性测试。** 源帧重生后，只要非目标仍引用旧路径，旧文件字节必须保留（worker 的缓存 segment 由该文件编码而来）；只有目标进入 dirty。最后一个引用迁移后才允许删除旧 AI 文件（`img_`/`shot_` 前缀；用户上传与 embedded 本就不删）。
+- [x] **Step 4：运行并确认 RED。** 执行 `cd backend && uv run pytest tests/test_frame_regenerate_visual_isolation.py -q`；必须看到非目标被改写或额外 dirty 的真实失败。若旧实现全绿，先修夹具。
+- [x] **Step 5：迁移依赖 H7 的既有测试，改写契约而非删覆盖。** 共三条：
   - `test_frame_regenerate_target_outcome.py:258` 改名为表达“复用帧保持独立”：`:280` 由“复用镜等于新路径”改为仍等于 `visuals/img_0001.png` 且文件哈希不变；`:281` 的“旧文件已删除”翻转为“旧文件保留”；`:282` 的 dirty 断言由包含 `{1, 2}` 改为恰含目标、不含 2；audio/SRT 字节不变断言保留。
   - `test_frame_regenerate.py:728` 改为“复用帧不被改写、不进 dirty”——注意它的 `fake_render` 把新画面写回同一路径，此用例只断言非目标不被改写与 dirty 集合，不承担哈希断言。
   - `test_frame_regenerate_target_outcome.py:379` 的 `test_bg_failure_after_commit_marks_dirty_and_relaxes_stage`：故障注入点 `:391` 由 qualname 含 `_reuse_updater` 改为含 `_clear_pending`（路由在画面提交之后、写 `done` 之前的写回，`routers/video_gen.py:3115`），`:380` 的 docstring 同步改写；`:399-404` 的断言一条不动（`regen_state == "error"`、`visual_committed is True`、`regen_failed_stage == "tts"`、文案含“画面重生失败”、dirty 已写）——它仍然覆盖“画面已提交、后续写回失败、保留 dirty 并把阶段放宽到 tts”这层保护。不得删除该用例。
@@ -228,14 +228,14 @@ r5（按第三轮外部评审意见逐条核实，全部成立）：
 - 不产生跨镜 `reuse_indices`，不对非目标调用 `repo.add_dirty_frame`。
 - PR1 不改路由（含注释）。`routers/video_gen.py` 里 `_regenerate_frame_bg` 异常分支的两处“复用镜更新/复用镜写回”注释在 PR1 合入后到 PR2 合入前短暂失真，由 Task 3B 清理。
 
-- [ ] **Step 1：移除 H7 的非目标传播。** 删除 `_reuse_updater`、内存非目标路径同步和 `reuse_indices` 的 dirty 循环（`:5310-5323`）；保留原有守卫条件（`old_local_visual_path and frame.local_visual_path`）与最后的 `_delete_unreferenced_ai_visual`（`:5326`）。i2v 首帧保留场景旧路径等于新路径，helper 会因“仍被目标引用”返回 False，无需特判。
-- [ ] **Step 2：清理 `service.py` 内的过期注释。** 改写 `:5223` 与 `:5304-5306`（后者引用的失败复用逻辑已不存在），说明共享路径来源 = 拆帧继承与遗留 `image_reuse`、单镜操作不改非目标帧、旧文件按全帧引用检查后清理。`frame_ops.py:15-20` 对遗留冻结帧的描述仍准确，不改。常青文档经查无 H7 口径（`backend/docs/VIDEO_GEN_NOTES.md` 等零命中），无需同步；历史已执行 plan 不改写。
-- [ ] **Step 3：运行并确认 GREEN。** 重跑 Task 1 Step 4，再执行 `cd backend && uv run pytest tests/test_frame_regenerate_visual_isolation.py tests/test_frame_regenerate_target_outcome.py tests/test_frame_regenerate.py tests/test_frame_split_persistence.py -q`，全部通过（含 Step 5 迁移后的 `:379` 用例）。
-- [ ] **Step 4：跑相关回归。** 执行 backend recompose/dirty/visual availability 定向测试。worker 侧只跑回归、不改实现：`cd docker/production-worker && ../../backend/.venv/bin/python -m pytest tests/test_recompose_real_ffmpeg.py tests/test_worker_localizes_downloads.py -q -rs`（该目录无独立依赖声明与配置，须用 backend venv；`test_recompose_real_ffmpeg.py` 在无 ffmpeg 时 skip，`-rs` 输出必须是 passed 而非 skipped，否则这条证据无效）。这两个用例只回归 worker 对 `changed_frames` 的消费与本地化落盘；“只有目标 segment 被重建”由 Task 1 的 dirty 调用集断言与 worker 既有 `changed_frames` 契约共同支撑，真实重建留 §5 第 3 条。
-- [ ] **Step 5：实现提交。** 暂存 `backend/app/gateway/video_gen/service.py` 与 Task 1 新增、修改的测试文件，提交 `fix(video-gen): 单镜画面重生不再隐式覆盖共享路径分镜`。这一笔必须先于任何 docs 提交落地：只含文档的 PR1 不会触发后端 CI，等于修复没有经过验证，而且之后从 main 开 PR2 时这些改动不会带过去。
-- [ ] **Step 6：PR1 推送前全量门禁。** 在已提交的树上后台执行 `cd backend && uv run pytest tests/ -q` 全绿、`python3 scripts/check_docs_convention.py` 为 `OK`、pre-commit 通过。
-- [ ] **Step 7：变异验证。** 在已提交的修复上临时恢复 H7 的非目标传播，Task 1 Step 1 的用户序列必须 RED；用 `git checkout -- backend/app/gateway/video_gen/service.py` 还原，确认 `git status --short` 干净后重跑 GREEN。记录 RED 与 GREEN 的关键输出行。
-- [ ] **Step 8：changelog 与 docs 提交。** 写 `docs/changelog/changelog-<执行日>-video-gen-frame-visual-isolation-pr1.md` 的「验收记录」（RED→GREEN、全量汇总行、变异验证、未付费边界）；勾选本计划对应步骤；提交 `docs(video-gen): 单镜画面隔离批 changelog 与计划勾选`。
+- [x] **Step 1：移除 H7 的非目标传播。** 删除 `_reuse_updater`、内存非目标路径同步和 `reuse_indices` 的 dirty 循环（`:5310-5323`）；保留原有守卫条件（`old_local_visual_path and frame.local_visual_path`）与最后的 `_delete_unreferenced_ai_visual`（`:5326`）。i2v 首帧保留场景旧路径等于新路径，helper 会因“仍被目标引用”返回 False，无需特判。
+- [x] **Step 2：清理 `service.py` 内的过期注释。** 改写 `:5223` 与 `:5304-5306`（后者引用的失败复用逻辑已不存在），说明共享路径来源 = 拆帧继承与遗留 `image_reuse`、单镜操作不改非目标帧、旧文件按全帧引用检查后清理。`frame_ops.py:15-20` 对遗留冻结帧的描述仍准确，不改。常青文档经查无 H7 口径（`backend/docs/VIDEO_GEN_NOTES.md` 等零命中），无需同步；历史已执行 plan 不改写。
+- [x] **Step 3：运行并确认 GREEN。** 重跑 Task 1 Step 4，再执行 `cd backend && uv run pytest tests/test_frame_regenerate_visual_isolation.py tests/test_frame_regenerate_target_outcome.py tests/test_frame_regenerate.py tests/test_frame_split_persistence.py -q`，全部通过（含 Step 5 迁移后的 `:379` 用例）。
+- [x] **Step 4：跑相关回归。** 执行 backend recompose/dirty/visual availability 定向测试。worker 侧只跑回归、不改实现：`cd docker/production-worker && ../../backend/.venv/bin/python -m pytest tests/test_recompose_real_ffmpeg.py tests/test_worker_localizes_downloads.py -q -rs`（该目录无独立依赖声明与配置，须用 backend venv；`test_recompose_real_ffmpeg.py` 在无 ffmpeg 时 skip，`-rs` 输出必须是 passed 而非 skipped，否则这条证据无效）。这两个用例只回归 worker 对 `changed_frames` 的消费与本地化落盘；“只有目标 segment 被重建”由 Task 1 的 dirty 调用集断言与 worker 既有 `changed_frames` 契约共同支撑，真实重建留 §5 第 3 条。
+- [x] **Step 5：实现提交。** 暂存 `backend/app/gateway/video_gen/service.py` 与 Task 1 新增、修改的测试文件，提交 `fix(video-gen): 单镜画面重生不再隐式覆盖共享路径分镜`。这一笔必须先于任何 docs 提交落地：只含文档的 PR1 不会触发后端 CI，等于修复没有经过验证，而且之后从 main 开 PR2 时这些改动不会带过去。
+- [x] **Step 6：PR1 推送前全量门禁。** 在已提交的树上后台执行 `cd backend && uv run pytest tests/ -q` 全绿、`python3 scripts/check_docs_convention.py` 为 `OK`、pre-commit 通过。
+- [x] **Step 7：变异验证。** 在已提交的修复上临时恢复 H7 的非目标传播，Task 1 Step 1 的用户序列必须 RED；用 `git checkout -- backend/app/gateway/video_gen/service.py` 还原，确认 `git status --short` 干净后重跑 GREEN。记录 RED 与 GREEN 的关键输出行。
+- [x] **Step 8：changelog 与 docs 提交。** 写 `docs/changelog/changelog-<执行日>-video-gen-frame-visual-isolation-pr1.md` 的「验收记录」（RED→GREEN、全量汇总行、变异验证、未付费边界）；勾选本计划对应步骤；提交 `docs(video-gen): 单镜画面隔离批 changelog 与计划勾选`。
 - [ ] **Step 9：推送、PR、合入。** 推送前执行 `git diff --name-only origin/main...HEAD`，确认清单含 `service.py` 与测试文件而不只是文档。随后按根 `AGENTS.md` 的 PR 评审流：设 `GH_REPO` 后 push 分支、`gh pr create`（标题为批次摘要，正文带本计划与 changelog 链接，并指向 §2.2 决策表）；等 PR 侧 CI 与 AI 评审完成（后台完成通知驱动，不轮询）。无 Critical/Important 且 CI 绿则 `gh pr merge --rebase`；有发现则修复后重推复跑，属设计取舍的带回用户拍板。合入后回到 main 拉取最新，再开 PR2 的分支。
 
 ### Task 3A（PR2）：预览写回安全——操作专属文件、提交点复核与草稿页显示配套
