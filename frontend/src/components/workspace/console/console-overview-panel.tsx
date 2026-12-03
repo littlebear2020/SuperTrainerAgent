@@ -72,7 +72,7 @@ export function ConsoleOverviewPanel({
               {c.runsPanelFailed.replace(
                 "{n}",
                 String(statsQuery.data?.failed_runs ?? 0),
-              )}
+              ) + ` · ${c.lastNDays.replace("{n}", String(days))}`}
             </span>
             {onOpenRuns && (
               <button
@@ -91,7 +91,7 @@ export function ConsoleOverviewPanel({
               {c.runsPanelThreshold.replace(
                 "{n}",
                 String(statsQuery.data?.over_threshold_runs ?? 0),
-              )}
+              ) + ` · ${c.lastNDays.replace("{n}", String(days))}`}
             </span>
             {onOpenRuns && (
               <button

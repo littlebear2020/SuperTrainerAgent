@@ -168,6 +168,7 @@ export function ConsolePage() {
       {activeTab === "runs" && (
         <ConsoleRunsPanel
           userId={userId}
+          days={days}
           status={status}
           sortBy={sortBy}
           sortDir={sortDir}

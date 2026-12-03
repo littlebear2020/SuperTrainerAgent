@@ -837,26 +837,13 @@ test("keeps numeric columns contained with the sidebar expanded", async ({
 test("legacy /workspace/console redirects regular users to /workspace/usage with zero console/admin requests", async ({
   page,
 }) => {
-  const forbidden: string[] = [];
-  await page.route("**/api/console/**", async (route) => {
-    forbidden.push(route.request().url());
-    await route.abort();
-  });
-  await page.route("**/api/admin/**", async (route) => {
-    forbidden.push(route.request().url());
-    await route.abort();
-  });
-  await page.route("**/api/usage**", async (route) => {
-    await route.fulfill({
-      json: {
-        window: { days: 7, start_date: "2026-11-15", end_date: "2026-11-21" },
-        summary: summary(1, 10, "real"),
-        tasks: [task("t1", "course-video")],
-        total_tasks: 1,
-        has_more: false,
-      },
-    });
-  });
+  // auth/me + console/admin request monitoring come from the file-level
+  // beforeEach/afterEach (mockCommonAPI + legacyRequests); only /api/usage
+  // needs a body here. Reusing the shared helpers keeps the response shape in
+  // lockstep with PersonalUsageResponse.
+  await mockUsageAPI(page, () =>
+    response(7, [task("t1", "course-video")], summary(1, 10, "real")),
+  );
 
   await page.context().addCookies([
     { name: "access_token", value: "personal-usage-e2e-session", url: APP_URL },
@@ -867,5 +854,8 @@ test("legacy /workspace/console redirects regular users to /workspace/usage with
   await expect(page.getByTestId("personal-usage-page")).toBeVisible({
     timeout: 15_000,
   });
-  expect(forbidden).toEqual([]);
+  // Let post-redirect effects settle before asserting on the network log —
+  // otherwise a late console/admin request could slip in after the check.
+  await page.waitForLoadState("networkidle");
+  expect(legacyRequests).toEqual([]);
 });
