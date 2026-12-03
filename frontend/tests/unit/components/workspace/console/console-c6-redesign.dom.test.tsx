@@ -967,4 +967,41 @@ describe("C6/C6b console redesign", () => {
       expect.objectContaining({ offset: 20 }),
     );
   });
+
+  it("reuses currency from cached stats/usage in runs panel without extra queries", async () => {
+    apiFns.fetchConsoleRuns.mockResolvedValue({
+      runs: [
+        {
+          run_id: "run-1",
+          thread_id: "thread-1",
+          thread_title: "课程脚本",
+          assistant_id: "lead",
+          user_id: "u-1",
+          user_email: "a@example.com",
+          status: "success",
+          model_name: "deepseek-v3",
+          created_at: "2026-12-03T10:00:00Z",
+          updated_at: "2026-12-03T10:05:00Z",
+          duration_seconds: 300,
+          total_tokens: 12000,
+          subagent_tokens: 0,
+          message_count: 4,
+          cost: 1.5,
+          error: null,
+          stop_reason: null,
+          over_threshold: false,
+        },
+      ],
+      has_more: false,
+      scope,
+    });
+    const page = await renderPage("admin");
+    await clickTab(page, "runs");
+
+    const statsCalls = apiFns.fetchConsoleStats.mock.calls.length;
+    const usageCalls = apiFns.fetchConsoleUsage.mock.calls.length;
+    expect(page.querySelector("table")?.textContent).toContain("¥1.50");
+    expect(apiFns.fetchConsoleStats.mock.calls.length).toBe(statsCalls);
+    expect(apiFns.fetchConsoleUsage.mock.calls.length).toBe(usageCalls);
+  });
 });
