@@ -47,8 +47,13 @@ export interface FrameStripProps {
   onSeek?: (seconds: number) => void;
   /** draft 态拖拽重排；ready/composing 不传（后端 reorder 仅 draft）。 */
   onReorder?: (fromIndex: number, toIndex: number) => void;
-  /** 缩略图版本号：重生/上传成功后传 Date.now() 破缓存（Task 3）。 */
-  thumbVersion?: number;
+  /**
+   * 缩略图破缓存版本按帧隔离（2026-12-03 分镜画面隔离 Task 4）：帧 idx 被 bump 过用它的值，
+   * 否则用 defaultThumbVersion——任一帧重生/上传成功只换该帧的 ?v=，其余帧保持缓存命中。
+   */
+  thumbVersions?: Readonly<Record<number, number>>;
+  /** 初次加载版本：未被 bump 的帧的缺省 ?v=（Task 3 的 Date.now() 语义）。 */
+  defaultThumbVersion?: number;
   /** content-match T8③：任务类型（ai_image/ai_video/...），来源徽标回落用。 */
   taskType?: string;
   /**
@@ -345,7 +350,8 @@ export function FrameStrip({
   onSelect,
   onSeek,
   onReorder,
-  thumbVersion,
+  thumbVersions,
+  defaultThumbVersion,
   taskType,
   stillMode,
   seekOffsetSec,
@@ -524,7 +530,9 @@ export function FrameStrip({
                         }
                         dirty={dirtyFrames?.includes(frame.index) ?? false}
                         highlighted={highlightSet?.has(frame.index) ?? false}
-                        thumbVersion={thumbVersion}
+                        thumbVersion={
+                          thumbVersions?.[frame.index] ?? defaultThumbVersion
+                        }
                         sortable={!!onReorder}
                         taskType={taskType}
                         stillMode={stillMode}
