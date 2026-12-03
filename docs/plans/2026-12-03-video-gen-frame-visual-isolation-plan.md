@@ -236,7 +236,7 @@ r5（按第三轮外部评审意见逐条核实，全部成立）：
 - [x] **Step 6：PR1 推送前全量门禁。** 在已提交的树上后台执行 `cd backend && uv run pytest tests/ -q` 全绿、`python3 scripts/check_docs_convention.py` 为 `OK`、pre-commit 通过。
 - [x] **Step 7：变异验证。** 在已提交的修复上临时恢复 H7 的非目标传播，Task 1 Step 1 的用户序列必须 RED；用 `git checkout -- backend/app/gateway/video_gen/service.py` 还原，确认 `git status --short` 干净后重跑 GREEN。记录 RED 与 GREEN 的关键输出行。
 - [x] **Step 8：changelog 与 docs 提交。** 写 `docs/changelog/changelog-<执行日>-video-gen-frame-visual-isolation-pr1.md` 的「验收记录」（RED→GREEN、全量汇总行、变异验证、未付费边界）；勾选本计划对应步骤；提交 `docs(video-gen): 单镜画面隔离批 changelog 与计划勾选`。
-- [ ] **Step 9：推送、PR、合入。** 推送前执行 `git diff --name-only origin/main...HEAD`，确认清单含 `service.py` 与测试文件而不只是文档。随后按根 `AGENTS.md` 的 PR 评审流：设 `GH_REPO` 后 push 分支、`gh pr create`（标题为批次摘要，正文带本计划与 changelog 链接，并指向 §2.2 决策表）；等 PR 侧 CI 与 AI 评审完成（后台完成通知驱动，不轮询）。无 Critical/Important 且 CI 绿则 `gh pr merge --rebase`；有发现则修复后重推复跑，属设计取舍的带回用户拍板。合入后回到 main 拉取最新，再开 PR2 的分支。
+- [x] **Step 9：推送、PR、合入。** 推送前执行 `git diff --name-only origin/main...HEAD`，确认清单含 `service.py` 与测试文件而不只是文档。随后按根 `AGENTS.md` 的 PR 评审流：设 `GH_REPO` 后 push 分支、`gh pr create`（标题为批次摘要，正文带本计划与 changelog 链接，并指向 §2.2 决策表）；等 PR 侧 CI 与 AI 评审完成（后台完成通知驱动，不轮询）。无 Critical/Important 且 CI 绿则 `gh pr merge --rebase`；有发现则修复后重推复跑，属设计取舍的带回用户拍板。合入后回到 main 拉取最新，再开 PR2 的分支。
 
 ### Task 3A（PR2）：预览写回安全——操作专属文件、提交点复核与草稿页显示配套
 
@@ -263,21 +263,21 @@ r5（按第三轮外部评审意见逐条核实，全部成立）：
 - 孤儿入口不变：预览写回失败的孤儿与重生孤儿同口径，由该帧下次重生起点（`service.py:5221`）与放弃（`routers/video_gen.py:3059`）清理；预览起点不新增清理调用（避免在进程数大于 1 的误配下删掉他进程的在途素材）。预览产物因此进入 `_cleanup_regen_orphans` 的 `img_NNNN_*` 通配范围：与放弃操作之间存在“本地化后、写回前被删”的窄窗口，兜底是 visual 路由本地缺失时回落 URL（`:3323-3349`），不裂图。
 - 草稿页显示配套：`visualUrlVersion(url, uploadTick, localVisualPath?)` 增加可选第三参，有本地路径时版本并入路径；调用点传 `frame.local_visual_path`。更新 `visual-version.ts:2-12` 与 `video-gen-storyboard.tsx:252-254` 的过期描述。新旧前后端任意组合都不劣于现状（旧后端路径不变 → 行为同今天；旧前端遇新后端 → 仅同 URL 情形维持现状），无部署顺序约束。
 
-- [ ] **Step 1：写文件隔离失败测试。** 两帧共享固定旧文件 `visuals/img_0000.png`（拆帧继承形态），预览帧 0：目标 `local_visual_path` 变为 `visuals/img_0000_<tag>.png` 且字节为新图；帧 1 路径不变、旧文件字节不变；旧文件因仍被帧 1 引用而保留。对照两组：旧文件仅目标引用则提交后删除；旧文件为用户上传（`visuals/frame_000.png`）则永不删除。
-- [ ] **Step 2：写提交点复核失败测试。** 用 Event 挂起桩的 `generate_image`，分四组：
+- [x] **Step 1：写文件隔离失败测试。** 两帧共享固定旧文件 `visuals/img_0000.png`（拆帧继承形态），预览帧 0：目标 `local_visual_path` 变为 `visuals/img_0000_<tag>.png` 且字节为新图；帧 1 路径不变、旧文件字节不变；旧文件因仍被帧 1 引用而保留。对照两组：旧文件仅目标引用则提交后删除；旧文件为用户上传（`visuals/frame_000.png`）则永不删除。
+- [x] **Step 2：写提交点复核失败测试。** 用 Event 挂起桩的 `generate_image`，分四组：
   - 真实上传路径（必须有一例走真实路由，不得全部用 helper 模拟）：先让预览进入生成，再调用真实 `upload_frame_visual` 路由替换同帧（先例 `test_frame_regenerate_target_outcome.py:1283-1385`）。上传成功自身会标一次 dirty（`routers/video_gen.py:3262`）——先断言这一次调用，再对 `svc.repo.add_dirty_frame` 做 `reset_mock()`；放行后断言上传结果保留、`preview_state == "error"` 且 `preview_error` 含“画面已被其他操作更新”、刚本地化的文件已删除、`add_dirty_frame` 没有新增调用。
   - 提交前已落盘的整文件写回：挂起期间直接整份写回 storyboard.json（形态同 `service.py:3471`，该帧视觉字段已变）；放行后断言同样让位。此用例只证明“提交时读盘面现值”的检测机制，不代表 re-render 全流程已覆盖。
   - 生成输入变更：挂起期间经 PUT 路由或等价的 `_update_storyboard` 改 `image_prompt`、改 `visual_source` 各一例；断言让位且文案为“画面描述或生成设置已修改”。
   - 对照：挂起期间只改 `narration` 与 `regen_state`（`audio_only` 重生在途）→ 正常提交。
-- [ ] **Step 3：写排队期间输入变化测试。** `_preview_sem` 是进程级懒单例、首个构造点定容（`service.py:72-89`），只把 `preview_all_concurrency` 设为 1 不够：用例沿用 `test_video_gen_preview_concurrency.py:62-69` 的做法，前后调用 `_reset_preview_sem_for_test()` 按本用例 config 重建。用一个阻塞任务占住信号量，发起帧预览；先断言它确实在排队（Provider 尚未被调用），再在排队期间改该帧 `image_prompt`（另一例上传替换该帧）；放行后断言：改提示词的一例按**新**提示词生成并正常提交（桩记录收到的 prompt）；上传替换的一例不调用 Provider、落不可预览错误、上传结果保留。再加两例：排队期间把 `image_prompt` 清空 → 不调用 Provider、落既有不可预览错误；排队期间删除末帧使目标索引越界 → 不调用 Provider、`preview_error` 不写到任何其他帧。删除中间帧的情形不在本用例内：目标索引会指向另一帧，重读后的校验对那一帧成立，预览会为它生成——这是帧身份只靠索引的既有问题（见风险表），本批不修。
-- [ ] **Step 4：运行并确认 RED。** 执行 `cd backend && uv run pytest tests/test_frame_preview_writeback_isolation.py -q`；必须看到“固定文件名被原地覆盖”“迟到预览覆盖改写结果”“排队期间读到旧提示词”的真实失败。
-- [ ] **Step 5：实现后端。** 按 Interfaces 改 `_generate_frame_preview`，不触碰信号量上限、路由与 preview 状态机的其他部分。同步更新 `tagged_visual_name`、`_localize_image`、`_cleanup_regen_orphans` 三处 docstring（仅注释）：操作专属路径与孤儿清理由单镜重生和单帧预览共用。
-- [ ] **Step 6：更新既有固定名断言。** `test_frame_regenerate.py:532` 由等于 `visuals/img_0000.png` 改为以 `visuals/img_0000_` 开头；“真实落盘”与“ready 态 dirty”断言不变。
-- [ ] **Step 7：运行并确认 GREEN。** 重跑 Step 4，再执行 `cd backend && uv run pytest tests/test_frame_preview_writeback_isolation.py tests/test_frame_regenerate.py tests/test_ai_image_localize.py tests/test_regen_inherits_preview.py tests/test_preview_async_endpoint.py tests/test_preview_all_endpoint.py tests/test_preview_failed_recovery.py tests/test_preview_accounting_context.py tests/test_video_gen_preview_state.py tests/test_video_gen_preview_concurrency.py -q`，全部通过。
-- [ ] **Step 8：本地提交。** `fix(video-gen): 单帧预览落操作专属文件并在提交点复核，不再覆盖共享旧图或他方写回`。
-- [ ] **Step 9：写草稿页版本失败测试并确认 RED。** `visual-version.test.ts` 增加：同 URL、不同 `local_visual_path` → 版本不同；同 URL 同路径 → 版本稳定；并把既有源码级守卫扩为断言调用点传入 `frame.local_visual_path`（沿用该文件已注明的字面量匹配及其已知局限）。
-- [ ] **Step 10：实现并确认 GREEN。** 按 Interfaces 改 `visualUrlVersion` 与调用点、更新两处注释；执行 `cd frontend && pnpm exec vitest run tests/unit/core/video-gen/visual-version.test.ts` 与 `pnpm typecheck`。
-- [ ] **Step 11：本地提交。** `fix(video-gen): 草稿页缩略图版本纳入本地素材路径`。
+- [x] **Step 3：写排队期间输入变化测试。** `_preview_sem` 是进程级懒单例、首个构造点定容（`service.py:72-89`），只把 `preview_all_concurrency` 设为 1 不够：用例沿用 `test_video_gen_preview_concurrency.py:62-69` 的做法，前后调用 `_reset_preview_sem_for_test()` 按本用例 config 重建。用一个阻塞任务占住信号量，发起帧预览；先断言它确实在排队（Provider 尚未被调用），再在排队期间改该帧 `image_prompt`（另一例上传替换该帧）；放行后断言：改提示词的一例按**新**提示词生成并正常提交（桩记录收到的 prompt）；上传替换的一例不调用 Provider、落不可预览错误、上传结果保留。再加两例：排队期间把 `image_prompt` 清空 → 不调用 Provider、落既有不可预览错误；排队期间删除末帧使目标索引越界 → 不调用 Provider、`preview_error` 不写到任何其他帧。删除中间帧的情形不在本用例内：目标索引会指向另一帧，重读后的校验对那一帧成立，预览会为它生成——这是帧身份只靠索引的既有问题（见风险表），本批不修。
+- [x] **Step 4：运行并确认 RED。** 执行 `cd backend && uv run pytest tests/test_frame_preview_writeback_isolation.py -q`；必须看到“固定文件名被原地覆盖”“迟到预览覆盖改写结果”“排队期间读到旧提示词”的真实失败。
+- [x] **Step 5：实现后端。** 按 Interfaces 改 `_generate_frame_preview`，不触碰信号量上限、路由与 preview 状态机的其他部分。同步更新 `tagged_visual_name`、`_localize_image`、`_cleanup_regen_orphans` 三处 docstring（仅注释）：操作专属路径与孤儿清理由单镜重生和单帧预览共用。
+- [x] **Step 6：更新既有固定名断言。** `test_frame_regenerate.py:532` 由等于 `visuals/img_0000.png` 改为以 `visuals/img_0000_` 开头；“真实落盘”与“ready 态 dirty”断言不变。
+- [x] **Step 7：运行并确认 GREEN。** 重跑 Step 4，再执行 `cd backend && uv run pytest tests/test_frame_preview_writeback_isolation.py tests/test_frame_regenerate.py tests/test_ai_image_localize.py tests/test_regen_inherits_preview.py tests/test_preview_async_endpoint.py tests/test_preview_all_endpoint.py tests/test_preview_failed_recovery.py tests/test_preview_accounting_context.py tests/test_video_gen_preview_state.py tests/test_video_gen_preview_concurrency.py -q`，全部通过。
+- [x] **Step 8：本地提交。** `fix(video-gen): 单帧预览落操作专属文件并在提交点复核，不再覆盖共享旧图或他方写回`。
+- [x] **Step 9：写草稿页版本失败测试并确认 RED。** `visual-version.test.ts` 增加：同 URL、不同 `local_visual_path` → 版本不同；同 URL 同路径 → 版本稳定；并把既有源码级守卫扩为断言调用点传入 `frame.local_visual_path`（沿用该文件已注明的字面量匹配及其已知局限）。
+- [x] **Step 10：实现并确认 GREEN。** 按 Interfaces 改 `visualUrlVersion` 与调用点、更新两处注释；执行 `cd frontend && pnpm exec vitest run tests/unit/core/video-gen/visual-version.test.ts` 与 `pnpm typecheck`。
+- [x] **Step 11：本地提交。** `fix(video-gen): 草稿页缩略图版本纳入本地素材路径`。
 
 ### Task 3B（PR2）：同帧画面互斥与前端同步冲突释放
 
@@ -301,20 +301,20 @@ r5（按第三轮外部评审意见逐条核实，全部成立）：
 - 同段清理 `_regenerate_frame_bg` 异常分支的两处过期注释（“复用镜更新”“复用镜写回”），改为真实剩余阶段（后置验收/配音/字幕）。
 - 前端同步冲突释放：`usePreviewFrame` 的 opts 增加 `onSyncError?: (index: number) => void`，在 `onError` 调用，与 `useRegenerateFrame`（`hooks.ts:479-488`）同构。`video-gen-storyboard.tsx` 传入解除跟踪函数：`previewStartedAtRef.delete(i)`、`previewBaselineRef.delete(i)`、`releasePreview(i)`，并 `invalidateQueries([STORYBOARD_KEY, taskId])` 回读被 `onMutate` 乐观清掉的 `preview_state`/`preview_error`。`already_running`（202）、数据驱动释放、批量计数与轮询逻辑、5 分钟超时兜底均不变；不新增自动重试。
 
-- [ ] **Step 1：写冲突矩阵失败测试。** 用 Event 挂起 Provider 或 bg，走真实路由：preview 在途时 visual regen 返回 409 且不留下占位；visual regen 在途时 preview 返回 409；`/preview-all` 的待生成帧含画面在途帧时返回 409、文案含镜号、`_preview_all_running` 无登记、Provider 未被调用；待生成帧只含 `audio_only` 或批量配音在途时正常 `started`。不得依赖 sleep 猜时序。
-- [ ] **Step 2：写派发前重查与并发对照。** 入口检查通过后才登记画面重生 → `_one` 重查跳过且不调用 Provider；`audio_only` 与批量配音在途不阻塞 preview；不同帧 preview 可同时进入 Provider，既有并发上限不下降；同帧重复 preview 仍返回 `already_running`；同帧 regen 去重与占位 Future 语义不变。
-- [ ] **Step 3：写前端同步冲突释放 dom 测试。** preview POST 返回 409 时，目标 pending 立即释放、toast 显示后端 detail、storyboard 查询被 invalidate、不回写旧 preview 状态。
-- [ ] **Step 4：运行并确认 RED。** 执行 `cd backend && uv run pytest tests/test_frame_visual_operation_conflicts.py -q` 与 `cd frontend && pnpm exec vitest run tests/unit/components/workspace/video-gen/preview-sync-409-release.dom.test.tsx`；记录两表互不检查、批量入口不拒绝与 409 pending 未释放的失败。
-- [ ] **Step 5：实现后端仲裁。** 按 Interfaces 的同步登记顺序实现单帧互斥与批量入口 409，并同段清理两处过期注释。
-- [ ] **Step 6：实现前端。** 按 Interfaces 接线同步冲突释放；不改 `previewAll.ts` 与批量轮询逻辑。
-- [ ] **Step 7：运行并确认 GREEN。** 重跑 Step 4，再执行 `cd backend && uv run pytest tests/test_frame_visual_operation_conflicts.py tests/test_preview_async_endpoint.py tests/test_preview_all_endpoint.py tests/test_video_gen_preview_concurrency.py tests/test_video_gen_preview_state.py tests/test_video_gen_status_gates.py tests/test_frame_regenerate.py tests/test_frame_regenerate_target_outcome.py -q`，以及前端 `usePreviewTracker`、`previewAll`、`visual-version`、`legacy-preview-backend-wiring`、`storyboard-no-auto-preview` 定向 Vitest。
-- [ ] **Step 8：本地提交。** `fix(video-gen): 同帧画面预览与重生互斥，前端同步 409 即时释放`。
+- [x] **Step 1：写冲突矩阵失败测试。** 用 Event 挂起 Provider 或 bg，走真实路由：preview 在途时 visual regen 返回 409 且不留下占位；visual regen 在途时 preview 返回 409；`/preview-all` 的待生成帧含画面在途帧时返回 409、文案含镜号、`_preview_all_running` 无登记、Provider 未被调用；待生成帧只含 `audio_only` 或批量配音在途时正常 `started`。不得依赖 sleep 猜时序。
+- [x] **Step 2：写派发前重查与并发对照。** 入口检查通过后才登记画面重生 → `_one` 重查跳过且不调用 Provider；`audio_only` 与批量配音在途不阻塞 preview；不同帧 preview 可同时进入 Provider，既有并发上限不下降；同帧重复 preview 仍返回 `already_running`；同帧 regen 去重与占位 Future 语义不变。
+- [x] **Step 3：写前端同步冲突释放 dom 测试。** preview POST 返回 409 时，目标 pending 立即释放、toast 显示后端 detail、storyboard 查询被 invalidate、不回写旧 preview 状态。
+- [x] **Step 4：运行并确认 RED。** 执行 `cd backend && uv run pytest tests/test_frame_visual_operation_conflicts.py -q` 与 `cd frontend && pnpm exec vitest run tests/unit/components/workspace/video-gen/preview-sync-409-release.dom.test.tsx`；记录两表互不检查、批量入口不拒绝与 409 pending 未释放的失败。
+- [x] **Step 5：实现后端仲裁。** 按 Interfaces 的同步登记顺序实现单帧互斥与批量入口 409，并同段清理两处过期注释。
+- [x] **Step 6：实现前端。** 按 Interfaces 接线同步冲突释放；不改 `previewAll.ts` 与批量轮询逻辑。
+- [x] **Step 7：运行并确认 GREEN。** 重跑 Step 4，再执行 `cd backend && uv run pytest tests/test_frame_visual_operation_conflicts.py tests/test_preview_async_endpoint.py tests/test_preview_all_endpoint.py tests/test_video_gen_preview_concurrency.py tests/test_video_gen_preview_state.py tests/test_video_gen_status_gates.py tests/test_frame_regenerate.py tests/test_frame_regenerate_target_outcome.py -q`，以及前端 `usePreviewTracker`、`previewAll`、`visual-version`、`legacy-preview-backend-wiring`、`storyboard-no-auto-preview` 定向 Vitest。
+- [x] **Step 8：本地提交。** `fix(video-gen): 同帧画面预览与重生互斥，前端同步 409 即时释放`。
 
 ### Task 3C（PR2）：PR2 门禁、changelog 与合入
 
-- [ ] **Step 1：PR2 推送前全量门禁。** 后台串行执行 `cd backend && uv run pytest tests/ -q`、`cd frontend && pnpm check && pnpm test`、`python3 scripts/check_docs_convention.py`，全绿。
-- [ ] **Step 2：变异验证。** 四个变异点各自必须让对应用例 RED，还原后重跑 GREEN：(a) 预览恢复固定文件名 → Task 3A Step 1；(b) 移除提交点复核 → Task 3A Step 2；(c) 把读盘移回排队之前 → Task 3A Step 3；(d) 移除交叉互斥或批量入口 409（任一方向）→ Task 3B 矩阵。另对草稿页版本做一次变异：版本去掉本地路径 → Task 3A Step 9 必须 RED。
-- [ ] **Step 3：changelog 与 docs 提交。** 写 `docs/changelog/changelog-<执行日>-video-gen-frame-visual-isolation-pr2.md`，一份覆盖 3A 与 3B，「验收记录」列出冲突矩阵、并发保持、文件哈希、提交点复核（含真实上传路由与排队用例）、草稿页版本五组证据；保证边界原样写入，不加码；收尾说明写明部署顺序约束（前端先于 Gateway；草稿页版本一项无顺序约束）与未验证边界。对批量撞帧只能写“入口已存在的冲突立即 409；入口检查之后、派发之前才启动的画面重生仍可能走 5 分钟无进展兜底”，不得写成“批量撞车不再白等”。勾选本计划对应步骤；提交 `docs(video-gen): 预览写回安全批 changelog 与计划勾选`。
+- [x] **Step 1：PR2 推送前全量门禁。** 后台串行执行 `cd backend && uv run pytest tests/ -q`、`cd frontend && pnpm check && pnpm test`、`python3 scripts/check_docs_convention.py`，全绿。
+- [x] **Step 2：变异验证。** 四个变异点各自必须让对应用例 RED，还原后重跑 GREEN：(a) 预览恢复固定文件名 → Task 3A Step 1；(b) 移除提交点复核 → Task 3A Step 2；(c) 把读盘移回排队之前 → Task 3A Step 3；(d) 移除交叉互斥或批量入口 409（任一方向）→ Task 3B 矩阵。另对草稿页版本做一次变异：版本去掉本地路径 → Task 3A Step 9 必须 RED。
+- [x] **Step 3：changelog 与 docs 提交。** 写 `docs/changelog/changelog-<执行日>-video-gen-frame-visual-isolation-pr2.md`，一份覆盖 3A 与 3B，「验收记录」列出冲突矩阵、并发保持、文件哈希、提交点复核（含真实上传路由与排队用例）、草稿页版本五组证据；保证边界原样写入，不加码；收尾说明写明部署顺序约束（前端先于 Gateway；草稿页版本一项无顺序约束）与未验证边界。对批量撞帧只能写“入口已存在的冲突立即 409；入口检查之后、派发之前才启动的画面重生仍可能走 5 分钟无进展兜底”，不得写成“批量撞车不再白等”。勾选本计划对应步骤；提交 `docs(video-gen): 预览写回安全批 changelog 与计划勾选`。
 - [ ] **Step 4：推送、PR、合入。** 同 Task 2 Step 9。PR 正文额外写明：PR2 改了 `frontend/`，会触发全量 Playwright；D6 的保证边界以计划 Global Constraints 为准。
 
 ### Task 4（PR3）：按帧刷新 AI 缩略图
