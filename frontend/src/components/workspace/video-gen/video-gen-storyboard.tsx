@@ -249,11 +249,16 @@ function FrameCardInner({
 }) {
   const [editingField, setEditingField] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
-  // M4: 本地帧缩略图破缓存——同名文件（frame_NNN.jpg/img_NNNN.png）被覆盖后 src
-  // 字符串不变，<img loading="lazy"> 不重取。版本号由 frame.visual_url 派生（每次重生成必变，
-  // 2026-07-27 预览回归修复）；上传路径不产生新 URL，用 uploadTick bump。
+  // M4: 本地帧缩略图破缓存——本地帧走本地路由，src 字符串不变时 <img loading="lazy"> 不重取。
+  // 版本号由 frame.visual_url 与 frame.local_visual_path 派生：预览/重生都落操作专属路径
+  // （img_NNNN_<tag>，2026-12-03 分镜画面隔离），Provider 返回相同 URL 时本地路径仍必变；
+  // 上传路径（固定文件名）不产生新 URL/路径，用 uploadTick bump。
   const [uploadTick, setUploadTick] = useState(0);
-  const visualVersion = visualUrlVersion(frame.visual_url, uploadTick);
+  const visualVersion = visualUrlVersion(
+    frame.visual_url,
+    uploadTick,
+    frame.local_visual_path,
+  );
   const [imgFailed, setImgFailed] = useState(false);
   // 本地文件缺失/URL 过期裂图后，visualVersion 变化（重生成功新图落盘）→
   // 复位重试本地源（产品评审 P2-6：不复位会永久落到 visual_url 分支绕路）。
