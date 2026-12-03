@@ -18,6 +18,7 @@ test.describe("Sidebar navigation", () => {
     await expect(
       sidebar.locator("a[href='/workspace/video-gen']"),
     ).toContainText("我的作品");
+    await expect(sidebar.locator("a[href='/workspace/usage']")).toBeVisible();
     await expect(sidebar.locator("a[href='/workspace/console']")).toBeVisible();
 
     for (const href of [

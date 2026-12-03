@@ -94,8 +94,7 @@ export function ConsoleStatCards({ stats, isLoading, error, onRetry }: Props) {
 
   // Three-state unpriced_calls: omitted != 0
   const unpriced = stats?.unpriced_calls;
-  const unpricedValue =
-    unpriced === undefined ? "—" : formatInteger(unpriced);
+  const unpricedValue = unpriced === undefined ? "—" : formatInteger(unpriced);
   const unpricedHint =
     unpriced === undefined
       ? c.unpricedCardUnknown

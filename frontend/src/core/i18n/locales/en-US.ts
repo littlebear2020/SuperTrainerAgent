@@ -224,7 +224,8 @@ export const enUS: Translations = {
     currencyUnknown: "Currency unknown",
     overviewGoAllTimeRuns: "View all-time runs",
     overviewFailedActionHint: "Filter error / timeout separately inside",
-    overviewHighTokenActionHint: "Sorted by tokens desc (all-time, ignores window)",
+    overviewHighTokenActionHint:
+      "Sorted by tokens desc (all-time, ignores window)",
     overviewUnpricedAction: "Open media pricing",
     usersTableTitle: "User run overview (all-time)",
     usersTableSubtitle:

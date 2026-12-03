@@ -208,7 +208,7 @@ describe("A1 console page: scroll container", () => {
     // Guard against asserting on the wrong node if the tree ever gains a
     // wrapper: the page root is the element that owns the title header.
     expect(
-      el.querySelector("header"),
+      el.querySelector<HTMLElement>("header"),
       "expected the first child to be the page root (the element holding <header>)",
     ).not.toBeNull();
     return el;
@@ -239,9 +239,9 @@ describe("A1 console page: scroll container", () => {
     // Sanity: proves the component really rendered (a broken mock or an early
     // error return would otherwise let the class assertions pass vacuously).
     const pageRoot = await renderPage();
-    const runsTab = pageRoot.querySelector(
+    const runsTab = pageRoot.querySelector<HTMLElement>(
       '[data-testid="console-tab-runs"]',
-    ) as HTMLElement | null;
+    );
     expect(runsTab).not.toBeNull();
     await act(async () => {
       runsTab!.click();
@@ -252,7 +252,9 @@ describe("A1 console page: scroll container", () => {
       });
     }
 
-    expect(pageRoot.querySelector("table")).not.toBeNull();
-    expect(container.querySelector('[data-testid="console-error"]')).toBeNull();
+    expect(pageRoot.querySelector<HTMLElement>("table")).not.toBeNull();
+    expect(
+      container.querySelector<HTMLElement>('[data-testid="console-error"]'),
+    ).toBeNull();
   });
 });

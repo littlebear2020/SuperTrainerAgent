@@ -251,14 +251,16 @@ describe("C6/C6b console redesign", () => {
     const cards = page.querySelectorAll('[data-testid^="stat-card-"]');
     expect(cards.length).toBe(4);
     expect(
-      page.querySelector('[data-testid="stat-card-cost-all"]'),
+      page.querySelector<HTMLElement>('[data-testid="stat-card-cost-all"]'),
     ).not.toBeNull();
     expect(
-      page.querySelector('[data-testid="stat-card-tokens"]'),
+      page.querySelector<HTMLElement>('[data-testid="stat-card-tokens"]'),
     ).not.toBeNull();
-    expect(page.querySelector('[data-testid="stat-card-runs"]')).not.toBeNull();
     expect(
-      page.querySelector('[data-testid="stat-card-unpriced"]'),
+      page.querySelector<HTMLElement>('[data-testid="stat-card-runs"]'),
+    ).not.toBeNull();
+    expect(
+      page.querySelector<HTMLElement>('[data-testid="stat-card-unpriced"]'),
     ).not.toBeNull();
     // C3: the headline figure is total_cost_all (30.9), not legacy total_cost
     expect(page.textContent).toContain("30.90");
@@ -266,7 +268,9 @@ describe("C6/C6b console redesign", () => {
 
   it("failed/threshold counts moved to the runs panel headline (C6b-2)", async () => {
     const page = await renderPage();
-    const headline = page.querySelector('[data-testid="runs-panel-headline"]');
+    const headline = page.querySelector<HTMLElement>(
+      '[data-testid="runs-panel-headline"]',
+    );
     expect(headline).not.toBeNull();
     expect(headline!.textContent).toContain("2"); // failed_runs
     expect(headline!.textContent).toContain("1"); // over_threshold_runs
@@ -276,16 +280,20 @@ describe("C6/C6b console redesign", () => {
     const page = await renderPage();
     // Default tab = usage; cost chart absent, note absent
     expect(
-      page.querySelector('[data-testid="chart-tab-usage"]'),
+      page.querySelector<HTMLElement>('[data-testid="chart-tab-usage"]'),
     ).not.toBeNull();
-    expect(page.querySelector('[data-testid="console-cost-chart"]')).toBeNull();
+    expect(
+      page.querySelector<HTMLElement>('[data-testid="console-cost-chart"]'),
+    ).toBeNull();
     expect(page.textContent).not.toContain(
       rendered.console.priceFixBoundaryNote,
     );
 
-    const costTab = page.querySelector('[data-testid="chart-tab-cost"]')!;
+    const costTab = page.querySelector<HTMLElement>(
+      '[data-testid="chart-tab-cost"]',
+    )!;
     await act(async () => {
-      (costTab as HTMLElement).click();
+      costTab.click();
     });
     for (let i = 0; i < 3; i++) {
       await act(async () => {
@@ -293,7 +301,7 @@ describe("C6/C6b console redesign", () => {
       });
     }
     expect(
-      page.querySelector('[data-testid="console-cost-chart"]'),
+      page.querySelector<HTMLElement>('[data-testid="console-cost-chart"]'),
     ).not.toBeNull();
     // 单价修正分界标注在花费 tab 可见
     expect(page.textContent).toContain(rendered.console.priceFixBoundaryNote);
@@ -303,9 +311,9 @@ describe("C6/C6b console redesign", () => {
     page: HTMLElement,
     tab: "overview" | "runs" | "cost" | "pricing",
   ) => {
-    const btn = page.querySelector(
+    const btn = page.querySelector<HTMLElement>(
       `[data-testid="console-tab-${tab}"]`,
-    ) as HTMLElement | null;
+    );
     if (!btn) throw new Error(`missing console-tab-${tab}`);
     await act(async () => {
       btn.click();
@@ -321,23 +329,25 @@ describe("C6/C6b console redesign", () => {
     const page = await renderPage();
     await clickTab(page, "cost");
     expect(
-      page.querySelector('[data-testid="composition-tab-model"]'),
+      page.querySelector<HTMLElement>('[data-testid="composition-tab-model"]'),
     ).not.toBeNull();
     expect(
-      page.querySelector('[data-testid="composition-tab-provider"]'),
+      page.querySelector<HTMLElement>(
+        '[data-testid="composition-tab-provider"]',
+      ),
     ).not.toBeNull();
     expect(
-      page.querySelector('[data-testid="composition-tab-type"]'),
+      page.querySelector<HTMLElement>('[data-testid="composition-tab-type"]'),
     ).not.toBeNull();
 
     // Provider tab renders the C4 real/estimated split rows
-    const providerTab = page.querySelector(
+    const providerTab = page.querySelector<HTMLElement>(
       '[data-testid="composition-tab-provider"]',
     )!;
     await act(async () => {
-      (providerTab as HTMLElement).click();
+      providerTab.click();
     });
-    const providerView = page.querySelector(
+    const providerView = page.querySelector<HTMLElement>(
       '[data-testid="composition-provider"]',
     );
     expect(providerView).not.toBeNull();
@@ -348,75 +358,83 @@ describe("C6/C6b console redesign", () => {
     const page = await renderPage("admin");
     for (const tab of ["overview", "runs", "cost", "pricing"] as const) {
       expect(
-        page.querySelector(`[data-testid="console-tab-${tab}"]`),
+        page.querySelector<HTMLElement>(`[data-testid="console-tab-${tab}"]`),
       ).not.toBeNull();
     }
     // Default = overview: stat cards + headline + user picker + window picker + refresh bar
     expect(
-      page.querySelector('[data-testid="stat-card-cost-all"]'),
+      page.querySelector<HTMLElement>('[data-testid="stat-card-cost-all"]'),
     ).not.toBeNull();
     expect(
-      page.querySelector('[data-testid="runs-panel-headline"]'),
+      page.querySelector<HTMLElement>('[data-testid="runs-panel-headline"]'),
     ).not.toBeNull();
     expect(
-      page.querySelector('[data-testid="console-user-picker"]'),
+      page.querySelector<HTMLElement>('[data-testid="console-user-picker"]'),
     ).not.toBeNull();
     expect(
-      page.querySelector('[data-testid="console-window-picker"]'),
+      page.querySelector<HTMLElement>('[data-testid="console-window-picker"]'),
     ).not.toBeNull();
     expect(
-      page.querySelector('[data-testid="console-freshness"]'),
+      page.querySelector<HTMLElement>('[data-testid="console-freshness"]'),
     ).not.toBeNull();
     expect(
-      page.querySelector('[data-testid="console-refresh"]'),
+      page.querySelector<HTMLElement>('[data-testid="console-refresh"]'),
     ).not.toBeNull();
-    expect(page.querySelector('[data-testid="composition-model"]')).toBeNull();
+    expect(
+      page.querySelector<HTMLElement>('[data-testid="composition-model"]'),
+    ).toBeNull();
 
     // Switch to runs: no window picker, no runs-panel-headline, user picker + refresh bar remain
     await clickTab(page, "runs");
-    expect(page.querySelector('[data-testid="stat-card-cost-all"]')).toBeNull();
     expect(
-      page.querySelector('[data-testid="runs-panel-headline"]'),
+      page.querySelector<HTMLElement>('[data-testid="stat-card-cost-all"]'),
     ).toBeNull();
     expect(
-      page.querySelector('[data-testid="console-window-picker"]'),
+      page.querySelector<HTMLElement>('[data-testid="runs-panel-headline"]'),
     ).toBeNull();
     expect(
-      page.querySelector('[data-testid="console-user-picker"]'),
+      page.querySelector<HTMLElement>('[data-testid="console-window-picker"]'),
+    ).toBeNull();
+    expect(
+      page.querySelector<HTMLElement>('[data-testid="console-user-picker"]'),
     ).not.toBeNull();
     expect(
-      page.querySelector('[data-testid="console-freshness"]'),
+      page.querySelector<HTMLElement>('[data-testid="console-freshness"]'),
     ).not.toBeNull();
     expect(
-      page.querySelector('[data-testid="console-refresh"]'),
+      page.querySelector<HTMLElement>('[data-testid="console-refresh"]'),
     ).not.toBeNull();
 
     // Switch to cost: window picker + user picker + refresh bar
     await clickTab(page, "cost");
     expect(
-      page.querySelector('[data-testid="console-window-picker"]'),
+      page.querySelector<HTMLElement>('[data-testid="console-window-picker"]'),
     ).not.toBeNull();
     expect(
-      page.querySelector('[data-testid="console-user-picker"]'),
+      page.querySelector<HTMLElement>('[data-testid="console-user-picker"]'),
     ).not.toBeNull();
     expect(
-      page.querySelector('[data-testid="console-freshness"]'),
+      page.querySelector<HTMLElement>('[data-testid="console-freshness"]'),
     ).not.toBeNull();
     expect(
-      page.querySelector('[data-testid="console-refresh"]'),
+      page.querySelector<HTMLElement>('[data-testid="console-refresh"]'),
     ).not.toBeNull();
 
     // Switch to pricing: no user picker, no window picker, no freshness/refresh, no new users fetch
     const usersCallsBeforePricing = apiFns.fetchConsoleUsers.mock.calls.length;
     await clickTab(page, "pricing");
     expect(
-      page.querySelector('[data-testid="console-user-picker"]'),
+      page.querySelector<HTMLElement>('[data-testid="console-user-picker"]'),
     ).toBeNull();
     expect(
-      page.querySelector('[data-testid="console-window-picker"]'),
+      page.querySelector<HTMLElement>('[data-testid="console-window-picker"]'),
     ).toBeNull();
-    expect(page.querySelector('[data-testid="console-freshness"]')).toBeNull();
-    expect(page.querySelector('[data-testid="console-refresh"]')).toBeNull();
+    expect(
+      page.querySelector<HTMLElement>('[data-testid="console-freshness"]'),
+    ).toBeNull();
+    expect(
+      page.querySelector<HTMLElement>('[data-testid="console-refresh"]'),
+    ).toBeNull();
     expect(apiFns.fetchConsoleUsers.mock.calls.length).toBe(
       usersCallsBeforePricing,
     );
@@ -426,9 +444,9 @@ describe("C6/C6b console redesign", () => {
     const page = await renderPage("admin");
     const statsBefore = apiFns.fetchConsoleStats.mock.calls.length;
     await act(async () => {
-      (
-        page.querySelector('[data-testid="console-refresh"]') as HTMLElement
-      ).click();
+      page
+        .querySelector<HTMLElement>('[data-testid="console-refresh"]')!
+        .click();
     });
     for (let i = 0; i < 5; i++) {
       await act(async () => {
@@ -440,9 +458,9 @@ describe("C6/C6b console redesign", () => {
     await clickTab(page, "runs");
     const runsBefore = apiFns.fetchConsoleRuns.mock.calls.length;
     await act(async () => {
-      (
-        page.querySelector('[data-testid="console-refresh"]') as HTMLElement
-      ).click();
+      page
+        .querySelector<HTMLElement>('[data-testid="console-refresh"]')!
+        .click();
     });
     for (let i = 0; i < 5; i++) {
       await act(async () => {
@@ -478,7 +496,8 @@ describe("C6/C6b console redesign", () => {
         });
       }
       expect(
-        page.querySelector('[data-testid="console-freshness"]')?.textContent,
+        page.querySelector<HTMLElement>('[data-testid="console-freshness"]')
+          ?.textContent,
       ).toContain(rendered.console.justNow);
       expect(apiFns.fetchConsoleUsers).toHaveBeenCalledTimes(1);
     } finally {
@@ -523,7 +542,8 @@ describe("C6/C6b console redesign", () => {
         });
       }
       expect(
-        page.querySelector('[data-testid="console-freshness"]')?.textContent,
+        page.querySelector<HTMLElement>('[data-testid="console-freshness"]')
+          ?.textContent,
       ).toContain(rendered.console.justNow);
       expect(apiFns.fetchConsoleLlmUsage).toHaveBeenCalledTimes(1);
     } finally {
@@ -535,32 +555,32 @@ describe("C6/C6b console redesign", () => {
     const page = await renderPage();
     await clickTab(page, "cost");
     await act(async () => {
-      (
-        page.querySelector(
-          '[data-testid="composition-tab-provider"]',
-        ) as HTMLElement
-      ).click();
+      page
+        .querySelector<HTMLElement>('[data-testid="composition-tab-provider"]')!
+        .click();
     });
     // Unfiltered: totals = 30 calls
-    const panel = page.querySelector('[data-testid="external-calls-panel"]')!;
+    const panel = page.querySelector<HTMLElement>(
+      '[data-testid="external-calls-panel"]',
+    )!;
     const tfootCalls = () =>
-      panel.querySelector("tfoot td:nth-child(3)")!.textContent;
+      panel.querySelector<HTMLElement>("tfoot td:nth-child(3)")!.textContent;
 
     expect(tfootCalls()).toContain("30");
 
-    const imageTab = page.querySelector(
+    const imageTab = page.querySelector<HTMLElement>(
       '[data-testid="external-calls-tab-image"]',
     )!;
     await act(async () => {
-      (imageTab as HTMLElement).click();
+      imageTab.click();
     });
     expect(tfootCalls()).toContain("20");
 
-    const videoTab = page.querySelector(
+    const videoTab = page.querySelector<HTMLElement>(
       '[data-testid="external-calls-tab-video"]',
     )!;
     await act(async () => {
-      (videoTab as HTMLElement).click();
+      videoTab.click();
     });
     expect(tfootCalls()).toContain("10");
   });
@@ -569,13 +589,13 @@ describe("C6/C6b console redesign", () => {
     const page = await renderPage();
     await clickTab(page, "cost");
     await act(async () => {
-      (
-        page.querySelector(
-          '[data-testid="composition-tab-provider"]',
-        ) as HTMLElement
-      ).click();
+      page
+        .querySelector<HTMLElement>('[data-testid="composition-tab-provider"]')!
+        .click();
     });
-    const panel = page.querySelector('[data-testid="external-calls-panel"]')!;
+    const panel = page.querySelector<HTMLElement>(
+      '[data-testid="external-calls-panel"]',
+    )!;
     const markerCells = Array.from(
       panel.querySelectorAll("tbody tr td:nth-child(6)"),
     );
@@ -621,37 +641,37 @@ describe("C6/C6b console redesign", () => {
     const page = await renderPage();
     await clickTab(page, "cost");
     await act(async () => {
-      (
-        page.querySelector(
-          '[data-testid="composition-tab-provider"]',
-        ) as HTMLElement
-      ).click();
+      page
+        .querySelector<HTMLElement>('[data-testid="composition-tab-provider"]')!
+        .click();
     });
-    const panel = page.querySelector('[data-testid="external-calls-panel"]')!;
+    const panel = page.querySelector<HTMLElement>(
+      '[data-testid="external-calls-panel"]',
+    )!;
     const tfootCalls = () =>
-      panel.querySelector("tfoot td:nth-child(3)")!.textContent;
+      panel.querySelector<HTMLElement>("tfoot td:nth-child(3)")!.textContent;
     const tfootCost = () =>
-      panel.querySelector("tfoot td:nth-child(6)")!.textContent;
+      panel.querySelector<HTMLElement>("tfoot td:nth-child(6)")!.textContent;
 
     expect(panel.querySelectorAll("tbody tr").length).toBe(2);
     expect(tfootCalls()).toContain("3");
     expect(tfootCost()).toContain("3.50");
 
-    const videoTab = page.querySelector(
+    const videoTab = page.querySelector<HTMLElement>(
       '[data-testid="external-calls-tab-video"]',
     )!;
     await act(async () => {
-      (videoTab as HTMLElement).click();
+      videoTab.click();
     });
     expect(panel.querySelectorAll("tbody tr").length).toBe(1);
     expect(tfootCalls()).toContain("2");
     expect(tfootCost()).toContain("3.00");
 
-    const imageTab = page.querySelector(
+    const imageTab = page.querySelector<HTMLElement>(
       '[data-testid="external-calls-tab-image"]',
     )!;
     await act(async () => {
-      (imageTab as HTMLElement).click();
+      imageTab.click();
     });
     expect(panel.querySelectorAll("tbody tr").length).toBe(1);
     expect(tfootCalls()).toContain("1");
@@ -691,34 +711,37 @@ describe("C6/C6b console redesign", () => {
     const page = await renderPage();
     await clickTab(page, "cost");
     await act(async () => {
-      (
-        page.querySelector(
-          '[data-testid="composition-tab-provider"]',
-        ) as HTMLElement
-      ).click();
+      page
+        .querySelector<HTMLElement>('[data-testid="composition-tab-provider"]')!
+        .click();
     });
-    const panel = page.querySelector('[data-testid="external-calls-panel"]')!;
+    const panel = page.querySelector<HTMLElement>(
+      '[data-testid="external-calls-panel"]',
+    )!;
     // Row 2 has null cost -> renders "—", never "Unpriced"
     expect(panel.textContent).not.toContain(
       rendered.console.pricingSourceUnpriced,
     );
     // Estimated column subtotal is "—" when all rows are null
-    expect(panel.querySelector("tfoot td:nth-child(5)")!.textContent).toBe("—");
+    expect(
+      panel.querySelector<HTMLElement>("tfoot td:nth-child(5)")!.textContent,
+    ).toBe("—");
     // Accounted subtotal is ¥5.00 and notes 1 excluded row
-    const costFoot = panel.querySelector("tfoot td:nth-child(6)")!.textContent;
+    const costFoot = panel.querySelector<HTMLElement>(
+      "tfoot td:nth-child(6)",
+    )!.textContent;
     expect(costFoot).toContain("5.00");
     expect(costFoot).toContain("1");
 
     // Switching to image tab shows emptyTypeNoCalls (not emptyUnpricedOnly)
     await act(async () => {
-      (
-        page.querySelector(
-          '[data-testid="external-calls-tab-image"]',
-        ) as HTMLElement
-      ).click();
+      page
+        .querySelector<HTMLElement>('[data-testid="external-calls-tab-image"]')!
+        .click();
     });
     expect(
-      page.querySelector('[data-testid="external-calls-empty"]')?.textContent,
+      page.querySelector<HTMLElement>('[data-testid="external-calls-empty"]')
+        ?.textContent,
     ).toBe(rendered.console.emptyTypeNoCalls);
   });
 
@@ -746,7 +769,9 @@ describe("C6/C6b console redesign", () => {
     });
     const page = await renderPage();
     await clickTab(page, "cost");
-    const llmPanel = page.querySelector('[data-testid="llm-usage-panel"]')!;
+    const llmPanel = page.querySelector<HTMLElement>(
+      '[data-testid="llm-usage-panel"]',
+    )!;
     expect(llmPanel.textContent).toContain("new_pipeline");
     expect(llmPanel.textContent).toContain(
       rendered.console.llmUsageDomainUnknown,
@@ -757,12 +782,16 @@ describe("C6/C6b console redesign", () => {
     // F1（2026-08-27 评审修复）：花费 tab 的口径说明必须是媒体口径
     // （costPanelNote），修前固定显示 usagePanelNote（"不含媒体生成"）与图表相反。
     const page = await renderPage();
-    const note = page.querySelector('[data-testid="chart-panel-note"]')!;
+    const note = page.querySelector<HTMLElement>(
+      '[data-testid="chart-panel-note"]',
+    )!;
     expect(note.textContent).toBe(rendered.console.usagePanelNote);
 
-    const costTab = page.querySelector('[data-testid="chart-tab-cost"]')!;
+    const costTab = page.querySelector<HTMLElement>(
+      '[data-testid="chart-tab-cost"]',
+    )!;
     await act(async () => {
-      (costTab as HTMLElement).click();
+      costTab.click();
     });
     for (let i = 0; i < 3; i++) {
       await act(async () => {
@@ -770,7 +799,8 @@ describe("C6/C6b console redesign", () => {
       });
     }
     expect(
-      page.querySelector('[data-testid="chart-panel-note"]')!.textContent,
+      page.querySelector<HTMLElement>('[data-testid="chart-panel-note"]')!
+        .textContent,
     ).toBe(rendered.console.costPanelNote);
   });
 
@@ -778,7 +808,9 @@ describe("C6/C6b console redesign", () => {
     // F5（2026-08-27 评审修复）：拆分行与主数值同币种——修前传 null 币种，
     // 主值 "¥30.90" 对小字裸数字。
     const page = await renderPage();
-    const card = page.querySelector('[data-testid="stat-card-cost-all"]')!;
+    const card = page.querySelector<HTMLElement>(
+      '[data-testid="stat-card-cost-all"]',
+    )!;
     expect(card.textContent).toContain("¥30.90");
     expect(card.textContent).toContain("¥25.00");
     expect(card.textContent).toContain("¥5.90");
@@ -786,9 +818,9 @@ describe("C6/C6b console redesign", () => {
 
   it("overview anomaly actions navigate to all-time runs or pricing media", async () => {
     const page = await renderPage("admin");
-    const highTokenBtn = page.querySelector(
+    const highTokenBtn = page.querySelector<HTMLElement>(
       '[data-testid="overview-action-high-token"]',
-    ) as HTMLElement | null;
+    );
     expect(highTokenBtn).not.toBeNull();
     await act(async () => {
       highTokenBtn!.click();
@@ -809,9 +841,9 @@ describe("C6/C6b console redesign", () => {
 
     // Go back to overview and click failed action: no status preset
     await clickTab(page, "overview");
-    const failedBtn = page.querySelector(
+    const failedBtn = page.querySelector<HTMLElement>(
       '[data-testid="overview-action-failed"]',
-    ) as HTMLElement | null;
+    );
     expect(failedBtn).not.toBeNull();
     await act(async () => {
       failedBtn!.click();
@@ -830,9 +862,9 @@ describe("C6/C6b console redesign", () => {
 
     // Go back to overview and click unpriced action -> pricing module
     await clickTab(page, "overview");
-    const unpricedBtn = page.querySelector(
+    const unpricedBtn = page.querySelector<HTMLElement>(
       '[data-testid="overview-action-unpriced"]',
-    ) as HTMLElement | null;
+    );
     expect(unpricedBtn).not.toBeNull();
     await act(async () => {
       unpricedBtn!.click();
@@ -843,7 +875,7 @@ describe("C6/C6b console redesign", () => {
       });
     }
     expect(
-      page.querySelector('[data-testid="console-user-picker"]'),
+      page.querySelector<HTMLElement>('[data-testid="console-user-picker"]'),
     ).toBeNull();
   });
 
@@ -867,16 +899,16 @@ describe("C6/C6b console redesign", () => {
       ],
     });
     const page = await renderPage("admin");
-    const usersTable = page.querySelector(
+    const usersTable = page.querySelector<HTMLElement>(
       '[data-testid="console-users-table"]',
     );
     expect(usersTable).not.toBeNull();
     expect(usersTable!.textContent).toContain("bob@example.com");
     expect(usersTable!.textContent).toContain("u-3");
 
-    const drillBtn = usersTable!.querySelector(
+    const drillBtn = usersTable!.querySelector<HTMLElement>(
       '[data-testid="console-user-row-u-2"]',
-    ) as HTMLElement | null;
+    );
     expect(drillBtn).not.toBeNull();
     await act(async () => {
       drillBtn!.click();
@@ -905,10 +937,10 @@ describe("C6/C6b console redesign", () => {
     await clickTab(page, "runs");
 
     expect(
-      page.querySelector('[data-testid="console-window-picker"]'),
+      page.querySelector<HTMLElement>('[data-testid="console-window-picker"]'),
     ).toBeNull();
     expect(
-      page.querySelector('[data-testid="runs-panel-headline"]'),
+      page.querySelector<HTMLElement>('[data-testid="runs-panel-headline"]'),
     ).toBeNull();
     expect(page.textContent).not.toContain("selected window");
     expect(page.textContent).toContain(rendered.console.noRuns);

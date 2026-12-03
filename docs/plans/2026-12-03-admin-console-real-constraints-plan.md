@@ -1,6 +1,6 @@
 # 运营后台真实约束版实施计划
 
-> **状态**：未执行（实施中，2026-12-04 启动）；定稿日 2026-12-03；基准 commit `4a86cfc8`（原 `ae39eb2b` 相对本计划范围零漂移，执行日以最新 main `4a86cfc8` 重新 pin）。
+> **状态**：已执行（2026-12-04，任务 0–7 全部完成；changelog 见 `docs/changelog/changelog-2026-12-04-admin-console-real-constraints.md`）；定稿日 2026-12-03；基准 commit `4a86cfc8`。
 > **TL;DR**：不新增后端接口/表/配置/生产依赖，为管理员补回独立「我的用量」，并把运营台重组为「运营总览 / Agent 运行 / 用量与成本 / 定价管理」。关键决策 = 数值语义一律按后端真实时间窗与 null 语义对齐（「指标契约矩阵」），页头控件与查询所有权按模块收敛（定价模块不出现对它无作用的用户筛选 / 刷新 / 新鲜度），并修掉「混币时把对话 LLM 成本显示成全链路成本」的既有缺陷；定价三条写路径保持现状。影响面 = 仅 frontend（console/usage 组件、导航、i18n、测试）+ 执行文档，不动后端与部署。
 > **For agentic workers:** REQUIRED SUB-SKILL：使用 `executing-plans`（单执行者、单工作区）或用户明确选择的 `subagent-driven-development` 逐任务实施；每个任务先写失败测试并保留 RED 证据，再最小实现、定向回归、独立提交。未经用户评审本计划，不得开始产品代码修改。
 
@@ -330,15 +330,15 @@
 - 两个 Playwright 配置的 webServer 都执行 `pnpm build` 且没有独立 `distDir`，**两条 lane 共用同一个 `.next`：必须串行，前一条结束后再启动下一条**，不扩 scope 改构建系统。
 - changelog 必须含 TL;DR、`## 验收记录`、部署注意项、已知边界；每行记录“命令 → 实际关键输出”。
 
-- [ ] **Step 1：先写管理员行为 E2E 并做反向验证**（默认 mock lane，合成 admin）。覆盖：四模块切换；90 天时 stats / usage / external-calls / **llm-usage（同时断言 `days=90` 与 `tz_offset_minutes` 精确等于页面内 `-new Date().getTimezoneOffset()` 的值，不只断言非空）** 四个请求的查询参数；用户下钻；Token/媒体趋势；Agent error/timeout 独立筛选；`offset=20` 分页；成本三维度且供应商维度对同 ID 双类型出两行；**定价模块不存在 `console-user-picker` / `console-refresh` / `console-freshness`，且停留在定价模块期间零 `/api/console/users` 请求**；定价视图切换后 `not.toBeVisible()` / `toBeVisible()` 成立且切换后输入值仍在；断言页面不存在导出、通知红点、定价历史、固定 1M 和统一六能力文案。临时破坏一个模块入口，确认 E2E 变红后立即恢复。
-- [ ] **Step 2：补个人页路由行为**（`playwright.personal-usage.config.ts` lane，真实鉴权）。`openPersonalUsage` 改为打开 `/workspace/usage`；regular 打开旧 `/workspace/console` 后 `page.url()` 最终落在 `/workspace/usage`，且**网络层零 `/api/console/*`、零 `/api/admin/*` 请求**；把该 lane 的 `/api/v1/auth/me` mock 换成 `system_role: "admin"` 后打开 `/workspace/usage`，只看到本人 `/api/usage` 且不发送 console/admin 查询；普通用户导航没有运营后台链接。保留既有筛选、分页、删除作品历史费用等回归。
-- [ ] **Step 3：串行运行 E2E**。先运行默认 mock lane 的 `console-real-constraints`、`console-usage-chart`、`sidebar`，待其完全退出后再运行 `pnpm exec playwright test -c playwright.personal-usage.config.ts`；不并行共享 `.next`。
-- [ ] **Step 4：运行全量前端门禁**。执行 `cd frontend && pnpm test`、`pnpm check`，随后根目录 `make check`；另跑 `git diff --check`。所有测试与检查必须全绿，不能用定向绿代替全量绿。
-- [ ] **Step 5：证明未改后端契约**。`cd backend && uv run pytest tests/test_console_router.py tests/test_personal_usage_router.py -q`；本批无 Python diff，不运行 live。若出现失败先核对漂移，不得修改无关后端行为凑绿。
-- [ ] **Step 6：行为级视觉验收**。用浏览器分别验证 1440px 与 390px：四模块可达、表格可横向滚动、分页可操作、导航双入口正确、无页面级横向溢出；保存实际结果供 changelog 引用。
-- [ ] **Step 7：完成执行文档**。将本计划状态改为已执行并链接 changelog；changelog 写明无新后端接口/表/config_version/生产依赖，部署只需常规 frontend 构建发布，并把「已知边界与范围外发现」如实带入；若届时 `docs/findings-backlog.md` 没有其他会话的未提交改动，将范围外发现逐条登记进去（格式 `- [ ] YYYY-MM-DD 一句话 + 指针`）；运行 `python3 scripts/check_docs_convention.py`。
-- [ ] **Step 8：检查交付目录与在途任务**。`git status --short --branch`，删除本次测试产生的临时日志/截图产物中无需保留部分，不删除既有或陌生文件；确认无后台任务。
-- [ ] **Step 9：走 PR 评审流**。push `admin-console-real-constraints`，`gh` 设置 `GH_REPO` 后创建带计划/changelog 链接的 PR；等待 OCR 与 CI，Critical/Important 修复后重推，全部通过后 `gh pr merge --rebase`，不得直推 main。
+- [x] **Step 1：先写管理员行为 E2E 并做反向验证**（默认 mock lane，合成 admin）。覆盖：四模块切换；90 天时 stats / usage / external-calls / **llm-usage（同时断言 `days=90` 与 `tz_offset_minutes` 精确等于页面内 `-new Date().getTimezoneOffset()` 的值，不只断言非空）** 四个请求的查询参数；用户下钻；Token/媒体趋势；Agent error/timeout 独立筛选；`offset=20` 分页；成本三维度且供应商维度对同 ID 双类型出两行；**定价模块不存在 `console-user-picker` / `console-refresh` / `console-freshness`，且停留在定价模块期间零 `/api/console/users` 请求**；定价视图切换后 `not.toBeVisible()` / `toBeVisible()` 成立且切换后输入值仍在；断言页面不存在导出、通知红点、定价历史、固定 1M 和统一六能力文案。临时破坏一个模块入口，确认 E2E 变红后立即恢复。
+- [x] **Step 2：补个人页路由行为**（`playwright.personal-usage.config.ts` lane，真实鉴权）。`openPersonalUsage` 改为打开 `/workspace/usage`；regular 打开旧 `/workspace/console` 后 `page.url()` 最终落在 `/workspace/usage`，且**网络层零 `/api/console/*`、零 `/api/admin/*` 请求**；把该 lane 的 `/api/v1/auth/me` mock 换成 `system_role: "admin"` 后打开 `/workspace/usage`，只看到本人 `/api/usage` 且不发送 console/admin 查询；普通用户导航没有运营后台链接。保留既有筛选、分页、删除作品历史费用等回归。
+- [x] **Step 3：串行运行 E2E**。先运行默认 mock lane 的 `console-real-constraints`、`console-usage-chart`、`sidebar`，待其完全退出后再运行 `pnpm exec playwright test -c playwright.personal-usage.config.ts`；不并行共享 `.next`。
+- [x] **Step 4：运行全量前端门禁**。执行 `cd frontend && pnpm test`、`pnpm check`，随后根目录 `make check`；另跑 `git diff --check`。所有测试与检查必须全绿，不能用定向绿代替全量绿。
+- [x] **Step 5：证明未改后端契约**。`cd backend && uv run pytest tests/test_console_router.py tests/test_personal_usage_router.py -q`；本批无 Python diff，不运行 live。若出现失败先核对漂移，不得修改无关后端行为凑绿。
+- [x] **Step 6：行为级视觉验收**。用浏览器分别验证 1440px 与 390px：四模块可达、表格可横向滚动、分页可操作、导航双入口正确、无页面级横向溢出；保存实际结果供 changelog 引用。
+- [x] **Step 7：完成执行文档**。将本计划状态改为已执行并链接 changelog；changelog 写明无新后端接口/表/config_version/生产依赖，部署只需常规 frontend 构建发布，并把「已知边界与范围外发现」如实带入；若届时 `docs/findings-backlog.md` 没有其他会话的未提交改动，将范围外发现逐条登记进去（格式 `- [ ] YYYY-MM-DD 一句话 + 指针`）；运行 `python3 scripts/check_docs_convention.py`。
+- [x] **Step 8：检查交付目录与在途任务**。`git status --short --branch`，删除本次测试产生的临时日志/截图产物中无需保留部分，不删除既有或陌生文件；确认无后台任务。
+- [x] **Step 9：走 PR 评审流**。push `admin-console-real-constraints`，`gh` 设置 `GH_REPO` 后创建带计划/changelog 链接的 PR；等待 OCR 与 CI，Critical/Important 修复后重推，全部通过后 `gh pr merge --rebase`，不得直推 main。
 
 ## 完成定义
 
