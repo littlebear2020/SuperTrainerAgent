@@ -43,7 +43,11 @@ function useConsoleDataScope(): string {
   return isAdmin ? "admin" : `user:${user?.id ?? "anonymous"}`;
 }
 
-export function useConsoleStats(userId?: string, days?: number) {
+export function useConsoleStats(
+  userId?: string,
+  days?: number,
+  options?: { enabled?: boolean },
+) {
   const scope = useConsoleDataScope();
   return useQuery({
     // `days` is part of the key: without it, switching the day selector would
@@ -51,6 +55,7 @@ export function useConsoleStats(userId?: string, days?: number) {
     queryKey: ["console", scope, "stats", userId ?? null, days ?? null],
     queryFn: () => fetchConsoleStats(userId, days),
     staleTime: STALE_TIME_MS,
+    enabled: options?.enabled ?? true,
   });
 }
 
