@@ -42,7 +42,7 @@ export function ConsolePage() {
   const [sortBy, setSortBy] = useState<ConsoleRunSortKey>("created_at");
   const [sortDir, setSortDir] = useState<SortDirection>("desc");
   const [offset, setOffset] = useState(0);
-  const [_pricingSection, setPricingSection] =
+  const [pricingSection, setPricingSection] =
     useState<PricingSection>("model");
 
   const userId = selectedUser !== ALL_USERS_VALUE ? selectedUser : undefined;
@@ -185,7 +185,13 @@ export function ConsolePage() {
           onOpenPricing={handleOpenPricing}
         />
       )}
-      {activeTab === "pricing" && <ConsolePricingPanel enabled={true} />}
+      {activeTab === "pricing" && (
+        <ConsolePricingPanel
+          enabled={true}
+          section={pricingSection}
+          onSectionChange={setPricingSection}
+        />
+      )}
     </div>
   );
 }

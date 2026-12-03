@@ -314,6 +314,8 @@ export const zhCN: Translations = {
     pricingSaveSuccess: "定价已保存",
     pricingSaveError: "保存失败",
     pricingNoDatabase: "定价需要 SQL 数据库后端",
+    pricingModelsRosterError: "模型名册加载失败，未定价模型可能未显示",
+    mediaPricingEmpty: "暂无媒体价目配置",
     // LLM usage panel (C2)
     llmUsageTitle: "非对话 LLM 调用",
     llmUsageSubtitle: "AI 生成脚本、分镜、旁白等文字内容时的用量与花费",

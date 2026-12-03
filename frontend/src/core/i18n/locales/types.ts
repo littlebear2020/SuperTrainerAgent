@@ -289,6 +289,8 @@ export interface Translations {
     pricingSaveSuccess: string;
     pricingSaveError: string;
     pricingNoDatabase: string;
+    pricingModelsRosterError: string;
+    mediaPricingEmpty: string;
     pricingDeleteConfirm: (count: number, names: string) => string;
     // LLM usage panel (C2)
     llmUsageTitle: string;
