@@ -238,7 +238,7 @@ async def test_late_preview_yields_to_real_upload_route(tmp_path):
     f = _frame_dict(task_dir, 0)
     assert f["local_visual_path"] == "visuals/frame_000.png" and f["visual_url"] is None, "上传结果须保留"
     assert (task_dir / "visuals/frame_000.png").exists()
-    assert f["preview_state"] == "error" and _YIELD_VISUAL in f["preview_error"]
+    assert f["preview_state"] == "error" and f["preview_error"] == _YIELD_VISUAL, "让位文案须原样可读，不带异常类名前缀"
     assert _tagged_files(task_dir) == [], "让位的预览文件须删除"
     svc.repo.add_dirty_frame.assert_not_awaited()
     assert provider.calls == ["p0"]
@@ -262,7 +262,7 @@ async def test_late_preview_yields_to_lock_free_full_file_writeback(tmp_path):
 
     f = _frame_dict(task_dir, 0)
     assert f["visual_url"] == "http://other/0.png" and f["local_visual_path"] == "visuals/img_0100_x.png", "他方写回须保留"
-    assert f["preview_state"] == "error" and _YIELD_VISUAL in f["preview_error"]
+    assert f["preview_state"] == "error" and f["preview_error"] == _YIELD_VISUAL, "让位文案须原样可读，不带异常类名前缀"
     assert _tagged_files(task_dir) == []
 
 
@@ -284,7 +284,7 @@ async def test_late_preview_yields_when_generation_input_changed(tmp_path, field
     f = _frame_dict(task_dir, 0)
     assert f[field] == value
     assert f["visual_url"] == "http://old/0.png" and f["local_visual_path"] == "visuals/img_0000.png" and f["visual_type"] == "image", "视觉三字段未被改写"
-    assert f["preview_state"] == "error" and _YIELD_INPUT in f["preview_error"]
+    assert f["preview_state"] == "error" and f["preview_error"] == _YIELD_INPUT, "让位文案须原样可读，不带异常类名前缀"
     assert _tagged_files(task_dir) == []
     assert provider.calls == ["p0"]
 
