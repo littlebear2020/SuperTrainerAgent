@@ -721,13 +721,14 @@ async def test_regenerate_route_rejects_vimax(tmp_path):
     assert exc.value.status_code == 422
 
 
-# ── Task 6 (H7): image_reuse 复用帧跟随源帧重生 ────────────────────────────
+# ── Task 6 (H7 → 2026-12-03 分镜画面隔离): image_reuse 复用帧保持独立 ─────────
 
 
 @pytest.mark.asyncio
-async def test_regenerate_frame_updates_reuse_frames(tmp_path):
-    """H7: image_reuse 复用帧必须跟随源帧重生——否则共享文件被同路径覆盖（或扩展名
-    变化成孤儿）后，复用帧的缓存 segment 仍旧图，增量 recompose 出「帧 N 新图、帧 N+1 旧图」。
+async def test_regenerate_frame_leaves_reuse_frame_untouched(tmp_path):
+    """2026-12-03 分镜画面隔离（推翻 H7「复用帧跟随源帧」）：复用帧不被源帧重生改写、不进 dirty——
+    单镜视觉操作只改变目标帧，复用帧继续引用旧文件。fake_render 把新画面写回同一路径，故本用例只断言
+    非目标不被改写与 dirty 集合，不承担哈希断言（哈希与旧文件保留见 test_frame_regenerate_visual_isolation.py）。
     """
     svc = _make_service(tmp_path)
     sb = Storyboard(
@@ -777,10 +778,10 @@ async def test_regenerate_frame_updates_reuse_frames(tmp_path):
         await svc._regenerate_frame("vg_ru", "u1", 0, task_dir)
 
     updated = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
-    # 复用帧的 local_visual_path 必须仍指向源帧的新 local（同路径场景=不变，但 dirty 必须标）
+    # 复用帧的视觉引用与类型不变，且不进 dirty（service 级直调：成功路径本身不标 dirty，路由层才标）
     assert updated["frames"][1]["local_visual_path"] == "visuals/img_0000.png"
-    dirty_marked = {c.args[1] for c in svc.repo.add_dirty_frame.await_args_list}
-    assert 1 in dirty_marked  # 修复前：只有路由标帧 0，复用帧 1 不标 → 缓存 segment 仍旧图
+    assert updated["frames"][1]["visual_type"] == "image_reuse"
+    assert {c.args for c in svc.repo.add_dirty_frame.await_args_list} == set(), "复用帧不得进 dirty"
 
 
 # ── Task 7 (M7): 帧级 visual_source 分派 ────────────────────────────────────
