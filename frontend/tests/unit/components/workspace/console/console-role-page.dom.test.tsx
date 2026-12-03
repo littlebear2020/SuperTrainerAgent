@@ -2,7 +2,22 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const h = vi.hoisted(() => ({ isAdmin: false, pricingMounts: 0 }));
+const h = vi.hoisted(() => ({
+  isAuthenticated: true,
+  isAdmin: false,
+  pricingMounts: 0,
+  replace: vi.fn(),
+}));
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ replace: h.replace }),
+}));
+vi.mock("@/core/auth/AuthProvider", () => ({
+  useAuth: () => ({
+    isAuthenticated: h.isAuthenticated,
+    isAdmin: h.isAdmin,
+  }),
+}));
 
 vi.mock("@/core/console/hooks", () => ({
   useIsConsoleAdmin: () => h.isAdmin,
@@ -103,8 +118,10 @@ describe("ConsoleRolePage", () => {
 
   beforeEach(() => {
     document.cookie = "locale=en-US; path=/";
+    h.isAuthenticated = true;
     h.isAdmin = false;
     h.pricingMounts = 0;
+    h.replace.mockReset();
     vi.clearAllMocks();
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -126,16 +143,13 @@ describe("ConsoleRolePage", () => {
     });
   }
 
-  it("mounts only personal usage and no legacy console or pricing queries for regular users", async () => {
+  it("redirects regular users to /workspace/usage without mounting console or usage queries", async () => {
     await renderPage();
 
-    expect(
-      container.querySelector("[data-testid='personal-usage-page']"),
-    ).not.toBeNull();
-    expect(
-      container.querySelector("[data-testid='admin-analysis']"),
-    ).toBeNull();
-    expect(usePersonalUsage).toHaveBeenCalled();
+    expect(h.replace).toHaveBeenCalledTimes(1);
+    expect(h.replace).toHaveBeenCalledWith("/workspace/usage");
+    expect(container.innerHTML).toBe("");
+    expect(usePersonalUsage).not.toHaveBeenCalled();
     expect(useConsoleStats).not.toHaveBeenCalled();
     expect(useConsoleUsage).not.toHaveBeenCalled();
     expect(useConsoleExternalCalls).not.toHaveBeenCalled();
@@ -144,15 +158,29 @@ describe("ConsoleRolePage", () => {
     expect(useMediaPricing).not.toHaveBeenCalled();
   });
 
-  it("keeps admin on the legacy page and unmounts pricing and old queries on admin-to-user", async () => {
+  it("renders nothing and does not redirect when unauthenticated", async () => {
+    h.isAuthenticated = false;
+    h.isAdmin = false;
+    await renderPage();
+
+    expect(h.replace).not.toHaveBeenCalled();
+    expect(container.innerHTML).toBe("");
+    expect(usePersonalUsage).not.toHaveBeenCalled();
+    expect(useConsoleStats).not.toHaveBeenCalled();
+    expect(useConsoleUsage).not.toHaveBeenCalled();
+    expect(useConsoleExternalCalls).not.toHaveBeenCalled();
+    expect(useConsoleRuns).not.toHaveBeenCalled();
+    expect(useModelPricing).not.toHaveBeenCalled();
+    expect(useMediaPricing).not.toHaveBeenCalled();
+  });
+
+  it("mounts admin console without redirect and redirects on admin-to-user", async () => {
     h.isAdmin = true;
     await renderPage();
+    expect(h.replace).not.toHaveBeenCalled();
     expect(
       container.querySelector("[data-testid='admin-analysis']"),
     ).not.toBeNull();
-    expect(
-      container.querySelector("[data-testid='personal-usage-page']"),
-    ).toBeNull();
     expect(usePersonalUsage).not.toHaveBeenCalled();
     expect(useConsoleStats).toHaveBeenCalledTimes(1);
     expect(useConsoleUsage).toHaveBeenCalledTimes(1);
@@ -178,18 +206,17 @@ describe("ConsoleRolePage", () => {
     h.isAdmin = false;
     await renderPage();
 
+    expect(h.replace).toHaveBeenCalledTimes(1);
+    expect(h.replace).toHaveBeenCalledWith("/workspace/usage");
     expect(container.querySelector("[data-testid='pricing-panel']")).toBeNull();
     expect(
       container.querySelector("[data-testid='admin-analysis']"),
     ).toBeNull();
-    expect(
-      container.querySelector("[data-testid='personal-usage-page']"),
-    ).not.toBeNull();
     expect(h.pricingMounts).toBe(1);
     expect(useConsoleStats).toHaveBeenCalledTimes(legacyCallCounts[0]!);
     expect(useConsoleUsage).toHaveBeenCalledTimes(legacyCallCounts[1]!);
     expect(useConsoleExternalCalls).toHaveBeenCalledTimes(legacyCallCounts[2]!);
     expect(useConsoleRuns).toHaveBeenCalledTimes(legacyCallCounts[3]!);
-    expect(usePersonalUsage).toHaveBeenCalled();
+    expect(usePersonalUsage).not.toHaveBeenCalled();
   });
 });

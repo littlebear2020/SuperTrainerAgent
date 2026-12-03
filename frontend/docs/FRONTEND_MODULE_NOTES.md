@@ -15,7 +15,7 @@ App Router，route page 多为薄壳，实际 UI 在 `src/components/workspace/*
 | `/workspace`            | `src/app/workspace/layout.tsx`          | 壳层 `WorkspaceLayout`：Server Component 内五态分流（authenticated → AuthProvider+内容；needs_setup → /setup；unauthenticated → 登录跳转；gateway_unavailable → 整页不可用态）；`force-dynamic` |
 | `/share/writer/[token]` | `src/app/share/writer/[token]/page.tsx` | 公开分享（目前仅 writer）                                                                                                                                                                       |
 
-workspace 子路由：`chats`（+`[thread_id]`）、`agents`（+`new`、`[agent_name]/chats/[thread_id]`）、`console`、`gallery`、`assets`、`video-gen`（+`[taskId]`、`[taskId]/storyboard`）、`writer`（+`[doc_id]`）、`twins/voice`。全集以 `src/app/**/page.tsx` 为准。
+workspace 子路由：`chats`（+`[thread_id]`）、`agents`（+`new`、`[agent_name]/chats/[thread_id]`）、`usage`、`console`、`gallery`、`assets`、`video-gen`（+`[taskId]`、`[taskId]/storyboard`）、`writer`（+`[doc_id]`）、`twins/voice`。全集以 `src/app/**/page.tsx` 为准。
 
 注意：全仓**无** `error.tsx`/`not-found.tsx` 约定文件——错误态不走 App Router 约定，见 §2.4。
 

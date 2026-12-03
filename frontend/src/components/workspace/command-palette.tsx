@@ -26,7 +26,7 @@ import {
 } from "@/components/ui/dialog";
 import { useIsConsoleAdmin } from "@/core/console/hooks";
 import { useI18n } from "@/core/i18n/hooks";
-import { PALETTE_NAV_ITEMS } from "@/core/workspace/nav-routes";
+import { navItemsForRole } from "@/core/workspace/nav-routes";
 import { useGlobalShortcuts } from "@/hooks/use-global-shortcuts";
 
 import { SettingsDialog } from "./settings";
@@ -46,18 +46,19 @@ export function CommandPalette() {
     setOpen(false);
   }, [router]);
 
-  // DSN-002（2026-09-14）：⌘K 页面导航——从 nav-routes 单一事实源 map 渲染
-  //（默认 6 页，2026-09-14 产品拍板；搜索按 label/href 匹配由 cmdk 自动完成）。
+  // DSN-002（2026-09-14）：⌘K 页面导航——从 nav-routes 单一事实源按角色过滤渲染
   const pageItems = useMemo(
     () =>
-      PALETTE_NAV_ITEMS.map((item) => ({
-        ...item,
-        onSelect: () => {
-          router.push(item.href);
-          setOpen(false);
-        },
-      })),
-    [router],
+      navItemsForRole(isAdmin)
+        .filter((item) => item.includeInPalette)
+        .map((item) => ({
+          ...item,
+          onSelect: () => {
+            router.push(item.href);
+            setOpen(false);
+          },
+        })),
+    [isAdmin, router],
   );
 
   const handleOpenSettings = useCallback(() => {
@@ -121,11 +122,7 @@ export function CommandPalette() {
               return (
                 <CommandItem key={item.href} onSelect={item.onSelect}>
                   <Icon className="mr-2 h-4 w-4" />
-                  {item.labelRole === "console"
-                    ? isAdmin
-                      ? t.sidebar.consoleAdmin
-                      : t.sidebar.consoleSelf
-                    : t.sidebar[item.labelKey]}
+                  {t.sidebar[item.labelKey]}
                 </CommandItem>
               );
             })}

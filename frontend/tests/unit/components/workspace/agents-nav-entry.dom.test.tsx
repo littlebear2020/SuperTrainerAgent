@@ -70,20 +70,22 @@ describe("侧边栏可见入口收敛", () => {
     });
   }
 
-  it("exposes works, assets and console in route navigation", async () => {
+  it("exposes works, assets and usage to regular users and hides console", async () => {
     await renderNav();
     expect(WORKSPACE_NAV_ITEMS.map((item) => item.href)).toEqual([
       "/workspace/video-gen",
       "/workspace/video-gen?tab=assets",
+      "/workspace/usage",
       "/workspace/console",
     ]);
     for (const href of [
       "/workspace/video-gen",
       "/workspace/video-gen?tab=assets",
-      "/workspace/console",
+      "/workspace/usage",
     ]) {
       expect(container.querySelector(`a[href="${href}"]`)).not.toBeNull();
     }
+    expect(container.querySelector('a[href="/workspace/console"]')).toBeNull();
     for (const href of [
       "/workspace/chats",
       "/workspace/agents",
@@ -107,6 +109,7 @@ describe("侧边栏可见入口收敛", () => {
     expect(PALETTE_NAV_ITEMS.map((item) => item.href)).toEqual([
       "/workspace/video-gen",
       "/workspace/video-gen?tab=assets",
+      "/workspace/usage",
       "/workspace/console",
     ]);
   });

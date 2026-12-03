@@ -1,5 +1,5 @@
 import type { LucideIcon } from "lucide-react";
-import { FolderIcon, GaugeIcon, Video } from "lucide-react";
+import { BarChart3Icon, FolderIcon, GaugeIcon, Video } from "lucide-react";
 
 import {
   parseVideoAssetsRoute,
@@ -23,6 +23,7 @@ export interface WorkspaceNavItem {
     | "assets"
     | "myWorks"
     | "myAssets"
+    | "consoleSelf"
     | "consoleAdmin";
   href: string;
   icon: LucideIcon;
@@ -34,8 +35,8 @@ export interface WorkspaceNavItem {
   tab?: VideoAssetsTab;
   /** 侧栏 Beta 徽标（⌘K 不需要徽标） */
   badge?: "beta";
-  /** console 标签随角色变化（regular: consoleSelf / admin: consoleAdmin） */
-  labelRole?: "console";
+  /** 仅管理员可见 */
+  adminOnly?: boolean;
   /** 是否进 ⌘K 页面组 */
   includeInPalette?: boolean;
 }
@@ -59,14 +60,25 @@ export const WORKSPACE_NAV_ITEMS: WorkspaceNavItem[] = [
     includeInPalette: true,
   },
   {
+    labelKey: "consoleSelf",
+    href: "/workspace/usage",
+    icon: BarChart3Icon,
+    match: "prefix",
+    includeInPalette: true,
+  },
+  {
     labelKey: "consoleAdmin",
     href: "/workspace/console",
     icon: GaugeIcon,
     match: "prefix",
-    labelRole: "console",
+    adminOnly: true,
     includeInPalette: true,
   },
 ];
+
+export function navItemsForRole(isAdmin: boolean): WorkspaceNavItem[] {
+  return WORKSPACE_NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin);
+}
 
 export function isNavItemActive(
   item: WorkspaceNavItem,
