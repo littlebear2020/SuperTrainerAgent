@@ -200,8 +200,9 @@ def test_build_run_config_default_recursion_limit_unchanged():
 
 
 def test_build_run_config_clamps_runaway_client_recursion_limit():
-    """C-03: a client-supplied 3000 must be clamped to max_recursion_limit (2500)
-    instead of being passed through verbatim (runaway super-steps / cost)."""
+    """C-03: a client-supplied value above the configured ceiling must be
+    clamped to the ceiling instead of being passed through verbatim (runaway
+    super-steps / cost)."""
     from unittest.mock import patch
 
     from app.gateway.services import build_run_config
@@ -212,7 +213,7 @@ def test_build_run_config_clamps_runaway_client_recursion_limit():
 
 
 def test_build_run_config_client_recursion_limit_at_max_passes_through():
-    """The web frontend sends recursion_limit=2500 on every chat run; it must
+    """A client sending exactly the configured ceiling on every chat run must
     pass the clamp unchanged (behavior-preserving for the main chat path)."""
     from unittest.mock import patch
 
@@ -244,18 +245,65 @@ def test_clamp_recursion_limit_caps_valid_values():
     assert _clamp_recursion_limit(3000, 2500) == 2500
 
 
-def test_default_max_recursion_limit_fallback_is_2500():
+def test_default_max_recursion_limit_fallback_is_5000():
     """When AppConfig cannot be loaded, the gateway fallback ceiling must match
-    the product-approved budget (2026-09-22: raised from 1000 to 2500)."""
+    the product-approved budget (2026-11-30: raised from 2500 to 5000; G4
+    evidence showed the truncated runs were normal long tasks)."""
     from app.gateway import services
 
-    assert services._DEFAULT_MAX_RECURSION_LIMIT == 2500
+    assert services._DEFAULT_MAX_RECURSION_LIMIT == 5000
 
 
-def test_app_config_max_recursion_limit_defaults_to_2500():
+def test_app_config_max_recursion_limit_defaults_to_5000():
     from deerflow.config.app_config import AppConfig
 
-    assert AppConfig.model_fields["max_recursion_limit"].default == 2500
+    assert AppConfig.model_fields["max_recursion_limit"].default == 5000
+
+
+def test_web_recursion_limit_is_paired_across_layers():
+    """The web recursion budget must move as one number across every layer:
+    the frontend literal, the AppConfig schema default, the gateway fallback
+    constant and ``config.example.yaml``.  Changing only one side silently
+    defeats the raise (frontend keeps the old value) or the clamp (server caps
+    at the old value)."""
+    import re
+    from pathlib import Path
+
+    import yaml
+
+    from app.gateway import services
+    from deerflow.config.app_config import AppConfig
+
+    repo_root = Path(__file__).resolve().parents[2]
+    hooks_source = (repo_root / "frontend/src/core/threads/hooks.ts").read_text(encoding="utf-8")
+    match = re.search(r"recursion_limit:\s*(\d+)", hooks_source)
+    assert match is not None, "hooks.ts no longer sets a literal recursion_limit"
+    frontend_value = int(match.group(1))
+
+    example_config = yaml.safe_load((repo_root / "config.example.yaml").read_text(encoding="utf-8"))
+    schema_default = AppConfig.model_fields["max_recursion_limit"].default
+
+    assert frontend_value == schema_default
+    assert example_config["max_recursion_limit"] == schema_default
+    assert services._DEFAULT_MAX_RECURSION_LIMIT == schema_default
+
+
+def test_build_run_config_accepts_web_default():
+    """The web default must pass the clamp untouched, while one step above it
+    is clamped.  The ceiling comes from the schema default — not a literal, and
+    not the real ``get_app_config()``, which may read a developer's local
+    ``config.yaml`` and differ across machines."""
+    from unittest.mock import patch
+
+    from app.gateway.services import build_run_config
+    from deerflow.config.app_config import AppConfig
+
+    web_default = AppConfig.model_fields["max_recursion_limit"].default
+    with patch("app.gateway.services._resolve_max_recursion_limit", return_value=web_default):
+        config = build_run_config("thread-1", {"recursion_limit": web_default}, None)
+        clamped = build_run_config("thread-1", {"recursion_limit": web_default + 1}, None)
+    assert config["recursion_limit"] == web_default
+    assert clamped["recursion_limit"] == web_default
 
 
 def test_build_run_config_with_overrides():

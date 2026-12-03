@@ -917,7 +917,7 @@ export function useThreadStream({
               streamSubgraphs: true,
               streamResumable: true,
               config: {
-                recursion_limit: 2500,
+                recursion_limit: 5000,
               },
               context: {
                 ...extraContext,

@@ -26,6 +26,7 @@ const h = vi.hoisted(() => {
   type RunCreated = { run_id: string; thread_id?: string };
   type StreamOptions = {
     signal?: AbortSignal;
+    config?: Record<string, unknown>;
     context?: Record<string, unknown>;
     onRunCreated?: (meta: RunCreated) => void;
   };
@@ -396,6 +397,9 @@ describe("受理契约：accepted 以 onCreated 为准", () => {
     expect(h.stream.mock.calls[0]?.[2]?.context).toMatchObject({
       mode: "standard",
       thread_id: "t-1",
+    });
+    expect(h.stream.mock.calls[0]?.[2]?.config).toMatchObject({
+      recursion_limit: 5000,
     });
   });
 

@@ -1,6 +1,6 @@
 # 部署容量与镜像清理实施计划（沙箱内存/暖池 · legacy 服务门控 · recursion_limit）
 
-> **状态**：未执行（定稿 2026-11-30；调研基准 commit `08393158`；两个串行 PR + 四份服务器 runbook（R0–R2、R4）；2026-12-03 服务器取证后六个决策门全部回填——部署走 deploy compose（Compose v2.6.0）、沙箱实际 3g、线上无 remotion 任务、撞步数墙的 run 约 1.3% 且续作后都能完成、PPT 备用服务 7 天零请求、worker 槽位不饱和；因此 worker 扩容不在本批执行，已拆出到 `docs/plans/pending/2026-12-03-production-worker-scale-out-plan.md`；2026-12-03 用户拍板：先做 PR 2、再做 PR 1，loop 检测公式不改，PR 开发由 agent 执行、服务器部署与操作由用户执行——计划已确认，可以开工；本计划不含部署动作，部署由用户按 runbook 另行下达）。
+> **状态**：未执行（定稿 2026-11-30；调研基准 commit `08393158`；两个串行 PR + 四份服务器 runbook（R0–R2、R4）；2026-12-03 服务器取证后六个决策门全部回填——部署走 deploy compose（Compose v2.6.0）、沙箱实际 3g、线上无 remotion 任务、撞步数墙的 run 约 1.3% 且续作后都能完成、PPT 备用服务 7 天零请求、worker 槽位不饱和；因此 worker 扩容不在本批执行，已拆出到 `docs/plans/pending/2026-12-03-production-worker-scale-out-plan.md`；2026-12-03 用户拍板：先做 PR 2、再做 PR 1，loop 检测公式不改，PR 开发由 agent 执行、服务器部署与操作由用户执行——计划已确认，可以开工；2026-12-03 执行进展：PR 2（recursion_limit 5000）已完成开发、门禁全绿并提交 PR（待合入），PR 1 待开工；本计划不含部署动作，部署由用户按 runbook 另行下达）。
 > **TL;DR**：本批做三件事——沙箱 `mem_limit: 6g` / `replicas: 6`（服务器 config + 示例/文档）、`ppt-converter` 与 `remotion-worker` 改 `profiles: [legacy]` 默认不构建不启动（定义与镜像全保留，一条命令回滚）、Web 端 `recursion_limit` 2500→5000（前后端成对）。关键决策 = legacy 服务门控而非删除；`:?` 硬校验必须连同 legacy 服务**自身**一起摘除（实证：未激活 profile 的服务照样参与插值）；remotion 可干净下线（用户确认线上无存量任务；若日后重新启用该池，须先补上非 create 入口的池探测，否则存量作品点「重新合成」会永久卡死——未认领的 composing 行**永不收尸**）；recursion 提升已由取证证实（被截断的 run 续作后都能完成，是正常长任务）；worker 扩容经取证不触发（约 3 天仅 5 个合成任务），已拆出到 `docs/plans/pending/2026-12-03-production-worker-scale-out-plan.md`。影响面 = PR 1 零业务代码（`docker/`、`scripts/`、`.env.example`、`config.example.yaml`、`backend/tests/`、部署文档、根 `AGENTS.md`），PR 2 是唯一业务代码改动（`frontend/src/core/threads/hooks.ts` + 网关钳制常量/schema 默认）；不递增 `config_version`（仅值变化，无 schema 字段增减）。
 
 **Goal:** 在不动业务链路的前提下完成四项部署形态调整，并为每项给出可审计的验证与回滚路径：① 沙箱容器内存上限 6g、暖池软上限 6；② 默认部署不再构建/启动 `ppt-converter` 与 `remotion-worker`，功能保留（PPT 走网关本地 LibreOffice；remotion 池可一条命令拉回）；③ worker 扩容——取证后判定不触发，拆出为 pending 计划（保留编号以便与任务书对照）；④ Web 端单次 run 的步数预算提升到 5000。
@@ -70,7 +70,7 @@
 
 **changelog 约定（每个实际执行的 PR 一份，放 `docs/changelog/`，日期 = 执行日；批次字母沿用本计划的编号）**
 
-- [ ] PR 2 → `changelog-<执行日>-deployment-capacity-and-image-cleanup-batch-b.md`
+- [x] PR 2 → `changelog-<执行日>-deployment-capacity-and-image-cleanup-batch-b.md`（2026-12-03）
 - [ ] PR 1 → `changelog-<执行日>-deployment-capacity-and-image-cleanup-batch-a.md`
 
 每份都要有：状态头之后的 TL;DR（≤5 行）、改动清单的勾选、以及「验收记录」节（每行 = `命令 → 实际输出关键行`，只贴关键行）；新增后跑 `python3 scripts/check_docs_convention.py`。PR 的执行结果回填到本计划对应任务的勾选与状态头（改原行，不新增状态行）。
@@ -166,32 +166,32 @@ G5 已回填 0（备用转换服务 7 天零请求），本批**不做**。留�
 **共享基座触达:** 否。
 
 **T2.1 前端**
-- [ ] `frontend/src/core/threads/hooks.ts:920`：`recursion_limit: 2500` → `5000`。
-- [ ] 前端行为级断言：`frontend/tests/unit/core/threads/stream-submission-lifecycle.dom.test.tsx:396` 已经在检查真实 SDK `useStream` 发出的 `stream()` 调用参数（`h.stream.mock.calls[0]?.[2]?.context`），在旁边加一条 `expect(h.stream.mock.calls[0]?.[2]?.config).toMatchObject({ recursion_limit: 5000 })`。它随 `pnpm test` 运行，落在默认门禁内；不另写 Playwright 用例（`pnpm test` 只跑 Vitest，Playwright 要单独 `pnpm test:e2e`，写进去也不会被门禁执行）。
+- [x] `frontend/src/core/threads/hooks.ts:920`：`recursion_limit: 2500` → `5000`。
+- [x] 前端行为级断言：`frontend/tests/unit/core/threads/stream-submission-lifecycle.dom.test.tsx:396` 已经在检查真实 SDK `useStream` 发出的 `stream()` 调用参数（`h.stream.mock.calls[0]?.[2]?.context`），在旁边加一条 `expect(h.stream.mock.calls[0]?.[2]?.config).toMatchObject({ recursion_limit: 5000 })`。它随 `pnpm test` 运行，落在默认门禁内；不另写 Playwright 用例（`pnpm test` 只跑 Vitest，Playwright 要单独 `pnpm test:e2e`，写进去也不会被门禁执行）。
 - 测试命令：`cd frontend && pnpm check && pnpm test`。
 
 **T2.2 网关钳制与 schema 默认**
-- [ ] `backend/app/gateway/services.py:170`：`_DEFAULT_MAX_RECURSION_LIMIT = 5000`。
-- [ ] `backend/packages/harness/deerflow/config/app_config.py:185`：`default=5000`。`_DEFAULT_RECURSION_LIMIT = 100`（客户端不下发时的默认）不变。
+- [x] `backend/app/gateway/services.py:170`：`_DEFAULT_MAX_RECURSION_LIMIT = 5000`。
+- [x] `backend/packages/harness/deerflow/config/app_config.py:185`：`default=5000`。`_DEFAULT_RECURSION_LIMIT = 100`（客户端不下发时的默认）不变。
 
 **T2.3 配置示例**
-- [ ] `config.example.yaml:26` 改 `5000`，`:20-25` 注释追加一行「2026-11-30：2500 → 5000（依据 G4 取证）」并更新「前端发 2500」的表述。**不递增 `config_version`**：没有字段增减或语义变化，只有取值；服务器 `config.yaml` 不入库，由 R4 手改。
+- [x] `config.example.yaml:26` 改 `5000`，`:20-25` 注释追加一行「2026-11-30：2500 → 5000（依据 G4 取证）」并更新「前端发 2500」的表述。**不递增 `config_version`**：没有字段增减或语义变化，只有取值；服务器 `config.yaml` 不入库，由 R4 手改。
 
 **T2.4 测试（`backend/tests/test_gateway_services.py`）**
-- [ ] `:247-252`、`:255-258` 两个默认值用例改名改值（5000）。
-- [ ] `:203`、`:215` docstring 里的具体数字改为「上限」措辞；其余 patch 了 `return_value=2500` 的算术用例不动（D6）。
-- [ ] 新增成对守卫 `test_web_recursion_limit_is_paired_across_layers`：读 `hooks.ts` 源码里的 `recursion_limit: N`，断言等于 `AppConfig.model_fields["max_recursion_limit"].default`、等于 `config.example.yaml` 的值、等于 `_DEFAULT_MAX_RECURSION_LIMIT`（只改一侧即红）。
-- [ ] 新增 `test_build_run_config_accepts_web_default`：patch `app.gateway.services._resolve_max_recursion_limit`，让它返回 `AppConfig.model_fields["max_recursion_limit"].default`（不写字面量；也不要走真实的 `get_app_config()`——测试环境里它可能读到开发者本机的 `config.yaml`，换台机器就变），断言 5000 原样通过、5001 被钳到 5000。
+- [x] `:247-252`、`:255-258` 两个默认值用例改名改值（5000）。
+- [x] `:203`、`:215` docstring 里的具体数字改为「上限」措辞；其余 patch 了 `return_value=2500` 的算术用例不动（D6）。
+- [x] 新增成对守卫 `test_web_recursion_limit_is_paired_across_layers`：读 `hooks.ts` 源码里的 `recursion_limit: N`，断言等于 `AppConfig.model_fields["max_recursion_limit"].default`、等于 `config.example.yaml` 的值、等于 `_DEFAULT_MAX_RECURSION_LIMIT`（只改一侧即红）。
+- [x] 新增 `test_build_run_config_accepts_web_default`：patch `app.gateway.services._resolve_max_recursion_limit`，让它返回 `AppConfig.model_fields["max_recursion_limit"].default`（不写字面量；也不要走真实的 `get_app_config()`——测试环境里它可能读到开发者本机的 `config.yaml`，换台机器就变），断言 5000 原样通过、5001 被钳到 5000。
 - 测试命令：`cd backend && PYTHONPATH=. uv run pytest tests/test_gateway_services.py tests/test_run_worker_recursion_error.py tests/test_stop_reason_stamping.py tests/test_loop_detection_middleware.py -q`
 - 验证：实现级 = 上述绿 + 成对守卫；行为级 = ① 前端：T2.1 的 Vitest 断言（随 `pnpm test` 运行）；② 部署侧（R4）：`get_app_config().max_recursion_limit` 输出 5000，浏览器 Network 里请求体为 5000，日志里 `clamped recursion_limit` 不再出现 `-> 2500`。
 - 回滚：三级，从软到硬——① 服务器 `config.yaml` 改回 2500 + 重启网关（前端即使仍发 5000 也会被钳回，**服务端钳制是总闸，立即止血**）；② 回退 frontend 镜像；③ revert PR 2。
 - 风险：**中高**。(1) loop 检测频次硬上限 1250→2500（D5），而 `token_budget.enabled=false` 没有硬成本闸——失控循环的最坏成本翻倍——基数很小，服务器上撞线的 run 约 1.3%（7 条，2026-12-03 快照），放大的是这约 1%；Layer 1（相同调用哈希、窗口 20）与频次告警（60 次）不受影响。(2) 单 run 更长：沙箱占用更久、网关内存中的 run 状态更久。(3) 成对漏改：只改服务端 = 前端仍发 2500 无效；只改前端 = 被钳回 2500；服务器 `config.yaml` 仍是 2500 则前两处都白改——由成对守卫 + R4 的三处核对兜住。
 
 **T2.5 文档与注释**
-- [ ] `backend/docs/BACKEND_MODULE_NOTES.md:124`；`sandbox_circuit_breaker_middleware.py:4` docstring 里的 `recursion_limit=2500`；`docs/plans/2026-11-18-model-mode-ladder-plan.md:21` 在既有勘误后追加「2026-11-30：上限 2500 → 5000，三档仍同受该上限」（追加而非改写）。`docs/plans/2026-11-26-usage-ultra-todos-glm-remediation-plan.md` 与对应 changelog 是历史记录，不改。
+- [x] `backend/docs/BACKEND_MODULE_NOTES.md:124`；`sandbox_circuit_breaker_middleware.py:4` docstring 里的 `recursion_limit=2500`；`docs/plans/2026-11-18-model-mode-ladder-plan.md:21` 在既有勘误后追加「2026-11-30：上限 2500 → 5000，三档仍同受该上限」（追加而非改写）。`docs/plans/2026-11-26-usage-ultra-todos-glm-remediation-plan.md` 与对应 changelog 是历史记录，不改。
 
 **T2.6 PR 流程**
-- [ ] **先做**：从最新 main 开分支 `run-budget-recursion-limit-5000`；门禁 `make check`、后端全量、`cd frontend && pnpm check && pnpm test`；PR 标题 `feat(run-budget): Web 端 recursion_limit 2500→5000 成对提升（前端/网关钳制/schema 默认/配置示例/测试）`；正文写明 G4 结论、loop 联动风险、回滚总闸是服务器 `config.yaml`。
+- [x] **先做**：从最新 main 开分支 `run-budget-recursion-limit-5000`；门禁 `make check`、后端全量、`cd frontend && pnpm check && pnpm test`；PR 标题 `feat(run-budget): Web 端 recursion_limit 2500→5000 成对提升（前端/网关钳制/schema 默认/配置示例/测试）`；正文写明 G4 结论、loop 联动风险、回滚总闸是服务器 `config.yaml`。
 
 ### PR 3 —— 未触发（原「条件 PR：remotion 池不可用时提交前快速失败」）
 
@@ -262,7 +262,7 @@ G3 判定不饱和，扩容及其服务器步骤整体随 `docs/plans/pending/20
 **实现级（进 pytest，拦回归）**
 - [ ] `test_metrics.py`：legacy 服务 `profiles` 断言（三文件 × 两服务）；全文无 `PPT_CONVERTER_SECRET:?`（三文件）；现有 `replicas: 3` 与 grace 公式断言保持绿。
 - [ ] `test_worker_probe_url.py`：不改且保持绿（网关 `WORKER_HEALTH_URL` 行未动）。
-- [ ] `test_gateway_services.py`：两个默认值用例改 5000；成对守卫（前端字面量 = schema 默认 = 示例配置 = 网关兜底常量）；上限为 schema 默认值时 5000 通过、5001 被钳。
+- [x] `test_gateway_services.py`：两个默认值用例改 5000；成对守卫（前端字面量 = schema 默认 = 示例配置 = 网关兜底常量）；上限为 schema 默认值时 5000 通过、5001 被钳。
 
 **行为级（用户/运维可感知）**
 - [ ] `docker compose -f docker/docker-compose-deploy.yaml config --services` 在无 `PPT_CONVERTER_SECRET` 环境下 exit 0 且只有四个服务。
@@ -271,7 +271,7 @@ G3 判定不饱和，扩容及其服务器步骤整体随 `docs/plans/pending/20
 - [ ] PPT 转视频全流程出片，且无 sidecar 回退日志。
 - [ ] `POST /api/video/create`（`remotion_course`）→ 503 中文提示。
 - [ ] `get_app_config().max_recursion_limit` = 5000；`runs/stream` 请求体为 5000；钳制日志不再出现 `-> 2500`。
-- [ ] 前端：Vitest 断言 `stream()` 调用参数的 `config.recursion_limit === 5000`（随 `pnpm test` 运行）。
+- [x] 前端：Vitest 断言 `stream()` 调用参数的 `config.recursion_limit === 5000`（随 `pnpm test` 运行）。
 
 ---
 
