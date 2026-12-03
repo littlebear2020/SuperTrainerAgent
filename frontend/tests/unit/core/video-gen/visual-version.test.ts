@@ -25,6 +25,22 @@ test("upload path (no new url) falls back to tick", () => {
   expect(visualUrlVersion(null, 3)).not.toBe(visualUrlVersion(null, 4));
 });
 
+test("same url + different local_visual_path changes version (D3: preview lands a new tagged file)", () => {
+  // 2026-12-03 分镜画面隔离：Provider 可能对两次预览返回相同 URL，但本地路径每次预览必变
+  // （img_NNNN_<tag>）——版本只看 URL 尾段时浏览器会继续显示旧图；有本地路径时版本并入路径。
+  const url = "https://tos.example.com/same.png?sig=aaa";
+  const v1 = visualUrlVersion(url, 0, "visuals/img_0000_aaaa.png");
+  const v2 = visualUrlVersion(url, 0, "visuals/img_0000_bbbb.png");
+  expect(v1).not.toBe(v2);
+});
+
+test("same url + same local_visual_path yields stable version", () => {
+  const url = "https://tos.example.com/same.png?sig=aaa";
+  expect(visualUrlVersion(url, 0, "visuals/img_0000_aaaa.png")).toBe(
+    visualUrlVersion(url, 0, "visuals/img_0000_aaaa.png"),
+  );
+});
+
 test("FrameCard local-frame src uses visualUrlVersion, not raw thumbVersion", () => {
   // 源码级守卫（heartbeat.test.ts / download-url.test.tsx 同款模式）：
   // 防止回退到 state-only 版本号导致同名文件覆盖后不刷新。
@@ -39,4 +55,10 @@ test("FrameCard local-frame src uses visualUrlVersion, not raw thumbVersion", ()
   );
   expect(src).toContain("visualUrlVersion(");
   expect(src).not.toContain("?v=${thumbVersion}");
+  // 2026-12-03 分镜画面隔离：调用点必须把 frame.local_visual_path 传进去（同 URL 新本地路径也要刷新）。
+  // 先抹掉全部空白与折行尾逗号再匹配——prettier 会把长调用折成多行，裸字面量会被折行绕过。
+  const compact = src.replace(/\s+/g, "").replace(/,\)/g, ")");
+  expect(compact).toContain(
+    "visualUrlVersion(frame.visual_url,uploadTick,frame.local_visual_path)",
+  );
 });
