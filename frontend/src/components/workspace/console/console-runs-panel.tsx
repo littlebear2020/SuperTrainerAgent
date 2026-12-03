@@ -1,5 +1,7 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
+
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -50,6 +52,7 @@ export function ConsoleRunsPanel({
 }: ConsoleRunsPanelProps) {
   const { t } = useI18n();
   const c = t.console;
+  const queryClient = useQueryClient();
   const statusFilter = status === ALL_STATUS_VALUE ? undefined : status;
 
   const runsQuery = useConsoleRuns({
@@ -60,6 +63,14 @@ export function ConsoleRunsPanel({
     sortDir,
     userId,
   });
+
+  // Reuse currency from cached stats/usage without issuing extra queries in runs tab.
+  // Query keys are ["console", scope, "stats"|"usage", ...]; scan all console
+  // cache entries and take the first one carrying a currency.
+  const cachedCurrency = queryClient
+    .getQueriesData<{ currency?: string | null }>({ queryKey: ["console"] })
+    .find(([, data]) => Boolean(data?.currency))?.[1]?.currency;
+  const currency = cachedCurrency ?? null;
 
   const runsCount = runsQuery.data?.runs.length ?? 0;
 
@@ -96,7 +107,7 @@ export function ConsoleRunsPanel({
         sortBy={sortBy}
         sortDir={sortDir}
         onSort={onSort}
-        currency={null}
+        currency={currency}
         error={runsQuery.error}
         onRetry={() => runsQuery.refetch()}
       />

@@ -95,12 +95,14 @@ export function ConsoleStatCards({ stats, isLoading, error, onRetry }: Props) {
   // Three-state unpriced_calls: omitted != 0
   const unpriced = stats?.unpriced_calls;
   const unpricedValue = unpriced === undefined ? "—" : formatInteger(unpriced);
-  const unpricedHint =
-    unpriced === undefined
-      ? c.unpricedCardUnknown
-      : unpriced > 0
-        ? c.unpricedCardHint.replace("{n}", String(unpriced))
-        : c.unpricedCardZero;
+  let unpricedHint: string;
+  if (unpriced === undefined) {
+    unpricedHint = c.unpricedCardUnknown;
+  } else if (unpriced > 0) {
+    unpricedHint = c.unpricedCardHint.replace("{n}", String(unpriced));
+  } else {
+    unpricedHint = c.unpricedCardZero;
+  }
 
   const cards = [
     {
