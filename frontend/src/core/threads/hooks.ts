@@ -917,6 +917,9 @@ export function useThreadStream({
               streamSubgraphs: true,
               streamResumable: true,
               config: {
+                // 与后端 AppConfig.max_recursion_limit 默认值成对维护（5000，
+                // 由 tests/test_gateway_services.py 的成对守卫钉住）；部署侧以
+                // 服务器 config.yaml 为总闸，调低时前端请求会被服务端静默钳制。
                 recursion_limit: 5000,
               },
               context: {

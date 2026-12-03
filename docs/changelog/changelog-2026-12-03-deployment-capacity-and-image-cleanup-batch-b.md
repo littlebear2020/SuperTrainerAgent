@@ -20,6 +20,10 @@
 - RED（先证测试有效）：前端断言在改 `hooks.ts` 前 → `expected { recursion_limit: 2500 } to match object { recursion_limit: 5000 }`；后端定向 → `3 failed, 172 passed`（两个默认值用例 + 成对守卫；守卫在只有前端侧为 5000 时报 `assert 5000 == 2500`）
 - GREEN（定向）：`cd backend && PYTHONPATH=. uv run pytest tests/test_gateway_services.py tests/test_run_worker_recursion_error.py tests/test_stop_reason_stamping.py tests/test_loop_detection_middleware.py -q` → `175 passed, 1 warning in 1.15s`
 
+## PR 评审处置（OCR 第 1 轮）
+
+- low（maintainability，路由到汇总）：建议把 `recursion_limit` 抽为具名常量并注明与后端钳制上限的对齐关系；可选由后端 `/config` 下发。处置：采纳注释——在 `hooks.ts` 的 `recursion_limit: 5000` 处注明与 `AppConfig.max_recursion_limit` 成对维护、服务器 `config.yaml` 是总闸；不抽常量（计划的成对守卫按字面量 `recursion_limit: N` 读取源码，T2.4，抽常量会偏离钉住的形态）；后端下发属扩面设计，不在本批。
+
 ## 行为级验证（服务器，R4，用户执行）
 
 - 主计划 R4：`get_app_config().max_recursion_limit` 输出 `5000`；浏览器 Network 中 `runs/stream` 请求体 `config.recursion_limit` 为 5000；`docker logs deer-flow-gateway 2>&1 | grep "clamped recursion_limit"` 不再出现 `-> 2500`。
