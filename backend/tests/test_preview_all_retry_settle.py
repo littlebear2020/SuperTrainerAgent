@@ -192,3 +192,44 @@ async def test_concurrent_preview_all_starts_single_loop(tmp_path):
 
     preview_p.release.set()
     await _drain(vg._preview_all_running, "rs3_atomic")
+
+
+# ── OCR R3：清错后被跳过的帧恢复旧错误（写盘到派发之间的在途登记竞态）────────────
+
+
+@pytest.mark.asyncio
+async def test_frame_skipped_after_clear_restores_old_error(tmp_path):
+    from app.gateway.routers import video_gen as vg
+
+    svc, task_dir, preview_p = _svc_with(tmp_path, "rs3_race")
+    _seed_old_errors(task_dir, [0, 1, 2])
+
+    orig_update = svc._update_storyboard
+    calls = {"n": 0}
+    restored = asyncio.Event()
+
+    async def _spy(target_dir, updater):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            # 写盘期间（_will_dispatch 已算完）并发启动画面重生 → _one 会跳过帧 2
+            vg._regen_visual_inflight.add(("rs3_race", 2))
+        await orig_update(target_dir, updater)
+        if calls["n"] >= 2:
+            restored.set()
+
+    svc._update_storyboard = _spy  # type: ignore[method-assign]
+
+    r = await vg.preview_all_frames(_make_route_request(svc), "rs3_race")
+    assert r["status"] == "started"
+
+    await asyncio.wait_for(preview_p.entered.wait(), _WAIT)  # 帧 0/1 在跑
+    await asyncio.wait_for(restored.wait(), _WAIT)  # 帧 2 的恢复写盘已落盘
+
+    skipped = _frame(task_dir, 2)
+    assert skipped.get("preview_error") == "上一轮失败", "被跳过且不写新终态的帧须恢复本批清掉的旧错误"
+    assert skipped.get("preview_state") == "error"
+    assert skipped.get("preview_state_at") == "2026-12-04T05:00:00.000000+00:00"
+
+    preview_p.release.set()
+    await _drain(vg._preview_all_running, "rs3_race")
+    vg._regen_visual_inflight.discard(("rs3_race", 2))

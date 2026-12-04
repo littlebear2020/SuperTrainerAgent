@@ -24,6 +24,7 @@
 - **决策：空提示词跳过态沿用既有 `preview_error` 文案**（带 `RuntimeError: ` 前缀）——`_write_preview_error` 的既有口径，本批不改用户可见文案。
 - **决策：「数据未加载」腿的覆盖方式**——`isSuccess` guard 保证不误判；初始加载完成前页面上不存在可点的预览按钮，未单独构造 dom 用例（dom 用例覆盖「已加载 + 帧消失」主路径）。
 - **测试口径**：后端用例用 `_CountingGateProvider` 的 `entered_all` / `_write_preview_error` 包装的事件等待，不靠 sleep 猜时序；原子性用例人为占住 `svc._sb_write_lock` 后并发两个 `/preview-all`。
+- **allow 外相邻文件**：`frontend/src/core/video-gen/previewAll.ts` 仅新增 `PreviewErrorSig` / `PreviewErrorSnapshot` 两个类型别名（OCR R3 low：快照类型去重），**不动**三个计数函数的实现与语义。
 
 ## 验收记录
 
@@ -35,12 +36,25 @@
 - 变异验证（M9/M10 各自 RED、还原后 GREEN、`git status --short` 干净）：M9 去掉 `_preview_all_bg` 的清错写 → 后端 `2 failed`（清旧错 + 对照），还原后 `3 passed`；M10 去掉 `usePreviewAll.onSuccess` 的乐观清错 → 前端 `1 failed`（回读前 `unresolvedPreviewCount` 归 0），还原后 GREEN
 - `pre-commit run --files <改动文件>`（本机未装 hooks，手动）→ `ruff lint / ruff format / eslint / prettier / gitleaks 全部 Passed`
 - OCR R1 修复：竞态用例（回读抢先返回旧错误）修前 `1 failed`（回读把乐观清错盖回去 → `unresolvedPreviewCount` 归 0）→ 修后 `13 passed`（两文件）；`tsc --noEmit` 0 errors
+- OCR R2 修复：后端 `test_preview_all_retry_settle.py` → `3 passed`（新增「重生在途帧保留旧错误」「成对清状态」断言）；前端两文件 → `17 passed`（持续兜底竞态）；定向 88 files / 666 passed；`tsc --noEmit` 0 errors
+- OCR R3 修复：后端新增「写盘期间启动重生 → 跳过帧恢复旧错误」确定性用例 → `4 passed`；定向 6 文件 → `37 passed`；前端两文件 → `17 passed`、`tests/unit/core/video-gen + components/workspace/video-gen` → `88 files / 666 passed`；`tsc --noEmit` 0 errors
 - `python3 scripts/check_docs_convention.py` → `OK 仓库治理约定全过`
 
 ## AI 评审记录（OCR）
 
 - **第 1 轮（run 47303567911，CI 七项绿）**：1 条 medium（内联），无 low。
   - medium·已修（`d3b88d9b`）：`hooks.ts` L710 bug·medium——乐观清错后立刻 `invalidateQueries` 存在时序竞争：后端清错在 `_preview_all_bg` 后台任务里，回读若抢在写盘之前落地会用旧 `preview_error` 覆盖乐观值（`unresolvedPreviewCount` 回 0、批量 banner 消失、轮询停，本次缺陷在竞态窗口内复现）。修法：回读落地后只对「仍是点击时那条旧错误（`preview_error` 文案与 `preview_state_at` 均未变）」的帧再清一次；本轮新写的错误（文案/时间戳不同）保留。新增/改写 dom 竞态断言（修前 RED）。
+
+- **第 2 轮（run 47306308997，CI 七项绿）**：1 条 medium（内联）+ 2 条 low（汇总），均已修（`a9d07d80`）。
+  - medium（`hooks.ts` L745）：二次清错只跑一次，3s 轮询若再带回同一旧错误就没有清理机会——修法：`usePreviewAll.onStarted` 携带点击时旧错误快照，分镜页在批量进行中**每次数据更新**按快照持续兜底（只清「文案 + `preview_state_at` 都未变」的旧错误）。
+  - low（`routers/video_gen.py` L2850）：清错对全量 `frame_indices` 生效而 `_one` 有几条「跳过且不写新终态」的提前 return——清错收窄为「确定会派发」的帧，后端用例补「重生在途帧保留旧错误」断言。
+  - low（`routers/video_gen.py` L2854）：只 pop `preview_error` 留 `preview_state=error` 半清理态——改为成对清三个键。
+
+- **第 3 轮（run 47311368253，CI 七项绿）**：2 条 medium（内联）+ 2 条 low（汇总），本轮已修；按用户指示，此后各轮评审只记录处置、不再改代码，CI 绿即合入。
+  - medium（`routers/video_gen.py` L2865）：`_will_dispatch` 基于快照判定，而清错写盘是让出点——写盘完成到 `_one` 执行之间并发的单帧预览 / 画面重生可登记在途，帧被清错后 `_one` 却跳过 →「无图无错」悬空。修法：记录被清掉的旧值，`_one` 的两条在途跳过分支原样恢复旧错误（不写新错误）；新增「写盘期间启动重生」的确定性用例（修前 RED）。
+  - medium（`video-gen-storyboard.tsx` L1134）：前端兜底清错没有「是否真会派发」判别，会把后端刻意保留的旧错误（重生在途被跳过的帧）长期反复抹掉。修法：兜底清错加 30 秒时间窗（`BULK_STALE_CLEAR_WINDOW_MS`），窗外不再清，服务端保留的旧错误原样生效、批量照常结案；批量结束/超时清空快照。
+  - low（`hooks.ts` L714）：`setQueryData` updater 内写外部 Map 属副作用——改为先 `getQueryData` 构建快照，再调用纯 updater。
+  - low（`hooks.ts` L694）：旧错误快照类型重复 4 处——`previewAll.ts` 导出 `PreviewErrorSig` / `PreviewErrorSnapshot`，各引用点统一。
 
 ## 未验证边界
 

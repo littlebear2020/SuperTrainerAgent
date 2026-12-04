@@ -58,7 +58,11 @@ import {
   uploadBGM,
   uploadFrameVisual,
 } from "./api";
-import { clearFramePreviewError, pendingPreviewFrames } from "./previewAll";
+import {
+  clearFramePreviewError,
+  pendingPreviewFrames,
+  type PreviewErrorSnapshot,
+} from "./previewAll";
 import { clearFrameRegenState, hasRunningRegen } from "./regenTrack";
 import { MAX_SSE_RETRIES, nextBackoffMs } from "./sse-backoff";
 import type {
@@ -691,9 +695,7 @@ export function usePreviewAll(
   opts?: {
     /** 批量受理回调：携带点击时各待生成帧的旧错误快照（error + preview_state_at），页面在批量进行中
      *  按它持续兜底清错（回读可能抢在后端后台任务清错之前把旧错误带回来）。 */
-    onStarted?: (
-      staleErrors: Map<number, { error: string | null; at: string | null }>,
-    ) => void;
+    onStarted?: (staleErrors: PreviewErrorSnapshot) => void;
   },
 ) {
   const qc = useQueryClient();
@@ -707,19 +709,22 @@ export function usePreviewAll(
       // 竞态（OCR R1/R2）：后端清错在后台任务里，回读可能在写盘前落地并把旧错误带回来——点击时快照
       // 交给页面，在批量进行中的每次数据更新上持续兜底（只清「文案 + preview_state_at 都未变」的旧错误；
       // 本轮新写的错误/新时间戳、有图、帧消失即从快照移除）。
-      const stale = new Map<
-        number,
-        { error: string | null; at: string | null }
-      >();
-      qc.setQueryData<StoryboardData>([STORYBOARD_KEY, taskId], (old) => {
-        if (!old?.frames) return old;
-        let next = old;
-        for (const idx of pendingPreviewFrames(old.frames)) {
-          const f = old.frames.find((fr) => fr.index === idx);
+      // OCR R3：快照在 updater 之外构建——setQueryData 的 updater 应为纯函数，不依赖其调用次数。
+      const current = qc.getQueryData<StoryboardData>([STORYBOARD_KEY, taskId]);
+      const stale: PreviewErrorSnapshot = new Map();
+      if (current?.frames) {
+        for (const idx of pendingPreviewFrames(current.frames)) {
+          const f = current.frames.find((fr) => fr.index === idx);
           stale.set(idx, {
             error: f?.preview_error ?? null,
             at: f?.preview_state_at ?? null,
           });
+        }
+      }
+      qc.setQueryData<StoryboardData>([STORYBOARD_KEY, taskId], (old) => {
+        if (!old?.frames) return old;
+        let next = old;
+        for (const idx of pendingPreviewFrames(old.frames)) {
           next = clearFramePreviewError(next, idx) ?? next;
         }
         return next;

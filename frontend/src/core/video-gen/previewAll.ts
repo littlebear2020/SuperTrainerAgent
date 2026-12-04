@@ -11,6 +11,14 @@ export type FrameLite = {
 };
 
 /**
+ * 批量重试的旧错误快照（2026-12-04 Task 3 / OCR R3）：单帧的点击时错误文案 + 时间戳。
+ * 页面据此在批量进行中持续兜底清错（只清「两条都未变」的旧错误；本轮新写的错误保留）。
+ */
+export type PreviewErrorSig = { error: string | null; at: string | null };
+/** 帧 index → 旧错误快照。`usePreviewAll.onStarted` 传给页面。 */
+export type PreviewErrorSnapshot = Map<number, PreviewErrorSig>;
+
+/**
  * 用户上传/替换的画面（visuals/frame_ 前缀，与后端 frame_has_user_visual 同判据）。
  *
  * 2026-07-29：上传帧的 visual_url 被显式置 None，恰好命中下面三个计数器原本的
