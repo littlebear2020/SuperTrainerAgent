@@ -31,7 +31,7 @@
 - **既有用例迁移**：`test_video_gen_preview_state.py`「bg 开始即写 running」按计划改为「路由受理即写 running」；响应形状断言加 `started_at`、路由级 `_Svc` 桩补 `_set_preview_state`——涉及 `test_preview_async_endpoint.py`（计划内）与 `test_preview_failed_recovery.py` / `test_video_gen_status_gates.py` / `test_frame_visual_operation_conflicts.py` / `test_task_level_preview_guard.py`（**计划 allow 未列的同模块相邻测试文件**，同一原因的断言迁移，按「allow 外的同模块相邻文件可改、记入 changelog」处理）。
 - **前端测试（真实 QueryClient）**：分镜页 dom 用例改为真 `useStoryboardWithAudioPolling`（`useQuery` + 轮询）+ 只桩 `api.getStoryboard`（每次调用返回服务端盘面快照）与 `api.previewFrame`，假 `setInterval` + 假 `Date` 推进 3s 轮询 / 5s 时钟 / 10s 确认窗 / 5 分钟兜底；在途判据用预览按钮的禁用态（pending tracker 驱动），不数 spinner 图标。覆盖计划 ①–⑦ 加「正常 202 + started_at：上一轮 done 不结案」与保留的「409 立即释放」对照。详情页重生确认窗另建 `video-gen-detail-regen-confirm.dom.test.tsx`（计划建议改写既有 release 用例的 harness；`vi.mock` 是文件级的，两种 mock 形态放不进同一文件——既有 release 用例保持原样），面板 mock 内用真实 `useRegenerateFrame` 复刻四路接线，真实面板的透传由源码断言钉住。
 - **决策：锚点与超时起点分开存**——计划写「把 `started_at` 记进 `previewStartedAtRef`（5 分钟超时仍用它作起点）」，但 Review Focus 禁止浏览器时间与服务端时间比大小；故 `previewAnchorRef`（服务端 `started_at`，判代）与 `previewStartedAtRef`（本地毫秒，超时起点）分开。
-- **决策：确认窗回调的透传面**——重生入口在面板里按任务类型分两条链（AI 管线：`FrameOpsPanel` 自持 `useRegenerateFrame`；remotion：`FrameOpsPanel → RemotionCourseFrameOps → RemotionCourseAssetArea`）。要让详情页的确认窗对两类任务都生效、且 `useRegenerateFrame`「只对 4xx 调 `onSyncError`」的契约在接了确认窗的调用方成立，三个组件各加一个可选 `onRegenUnconfirmed` prop（**计划 allow 未列的同模块相邻组件**）；未传的调用方维持旧行为。
+- **决策：确认窗回调的透传面**——重生入口在面板里按任务类型分两条链（AI 管线：`FrameOpsPanel` 自持 `useRegenerateFrame`；remotion：`FrameOpsPanel → RemotionCourseFrameOps → RemotionCourseAssetArea`）。要让详情页的确认窗对两类任务都生效、且 `useRegenerateFrame`「只对 4xx 调 `onSyncError`」的契约在接了确认窗的调用方成立，三个组件各加一个可选 `onRegenUnconfirmed` prop（**计划 allow 未列的同模块相邻组件**）；未传的调用方维持旧行为。透传形态在评审第 2 轮订正为**有条件**：`onUnconfirmed: onRegenUnconfirmed && ((i) => onRegenUnconfirmed(i))`——hook 以 `onUnconfirmed` 是否存在区分「交确认窗」与「维持旧行为」，无条件传包装函数会让未接确认窗的调用方也走进确认窗分支（`onSyncError` 永不触发）。
 - **决策：`usePreviewFrame` / `useRegenerateFrame` 未接 `onUnconfirmed` 时非 4xx 退回旧行为**（预览立即 toast 失败但不释放、重生立即释放）——计划只描述接了确认窗的分镜页/详情页，这里保住其余调用方零变化。
 
 ## 验收记录
@@ -47,6 +47,8 @@
 - 变异验证（四点各自 RED、还原后 GREEN、`git status --short` 干净）：M1 路由不写 running → `4 failed`（202 时盘面 running / 占位等待 / 写失败 / 受理即 running）；M2 终态写入不刷新 `preview_state_at` → `3 failed`；M3 `isPreviewResolved` 忽略 `startedAt` → `2 failed`（node 判代 + dom 正常 202）；M4 非 4xx 立即释放（去掉确认窗）→ `4 failed`（①②③④）
 - OCR R1 修复：新增 dom 用例 ⑨（旧后端指纹腿）修前 `1 failed | 9 passed` → 修后 `10 passed`；后端定向（round_settle / preview_state / async_endpoint / conflicts）→ `26 passed`；前端定向（node + 分镜页 + 详情页）→ `71 passed`；`tsc --noEmit` 0 errors
 - 评审修复后全量门禁重跑（`141441ad`，后台）→ 后端全量 `11141 passed, 105 skipped, 564 warnings`（78.70s）；`pnpm check` → `0 errors, 120 warnings`（存量）+ Prettier 通过；`pnpm test` → `Test Files 327 passed (327)`、`Tests 2619 passed (2619)`
+- OCR R2 修复：hook 契约用例 `frame-mutation-error-routing.dom.test.tsx`（7 条）——对「预览未接确认窗即释放」的回归做变异（临时恢复立即释放）→ `1 failed`，还原后 `7 passed`；分镜页 ② 增补「期限处预约 10s 一次性唤醒」断言；定向 dom（契约 + 分镜页 + 详情页）→ `27 passed`；node `tests/unit/core/video-gen` → `303 passed`；video-gen 全部 dom → `49 files, 325 passed`；`tsc --noEmit` 0 errors
+- 评审第 2 轮修复后全量门禁重跑（`5e15acd8`，后台）→ 后端全量 `11141 passed, 105 skipped, 564 warnings`（145.37s）；`pnpm check` → `0 errors, 120 warnings`（存量）+ Prettier 通过；`pnpm test` → `Test Files 328 passed (328)`、`Tests 2626 passed (2626)`
 - `pre-commit run --files <改动文件>`（本机未装 hooks，手动）→ `ruff lint / ruff format / eslint / prettier / gitleaks 全部 Passed`
 - `python3 scripts/check_docs_convention.py` → `OK 仓库治理约定全过`
 
@@ -62,6 +64,11 @@
   - 婉拒：
     - `hooks.ts` L487 maintainability·low（两个 hook 的 `onError` 同构，建议抽公共分发 helper）、`video-gen-storyboard.tsx` L999 / `video-gen-detail.tsx` L515 maintainability·low（确认窗三分支与 ref 清理清单建议抽 helper）——三条都是结构重构，本批约束「只做行为修复，不做结构重构」；同构在修前即存在，本批只是各加了一路分支。
     - `video-gen-storyboard.tsx` L1010 bug·low——到期判「未送达」后若服务端第 11 秒才写 running，页面不再跟踪。计划风险表明示接受的残余（「图照常落盘、不重复计费，只是页面不再跟踪，不再加长窗口」）；且用户按提示重试时拿到的是带 `started_at` 的 202 `already_running`（不是 409）并被正常跟踪到终态，不是死路。分镜页加「首见 running」跟踪属新行为，不在本批。
+
+- **第 2 轮（run 47276035033，CI 七项绿）**：11 条——2 条 medium（内联）+ 9 条 low。
+  - medium·已修（`5e15acd8`）：`hooks.ts` L681 bug·medium——`usePreviewFrame`「未接确认窗」兜底写成了立即释放，而它修前对非 4xx 是**不释放**（交轮询/超时兜底）→ 改回；`video-gen-storyboard.tsx` L992 maintainability·medium——结案 effect 的 `now` 取自 `Date.now()`、依赖里的 `previewClock` 未被读取（`exhaustive-deps` 会提示多余依赖，被后人按提示删掉则到期判定永不执行）→ 改以 `previewClock` 为「现在」。
+  - low·已修：三个中间组件（`FrameOpsPanel` / `RemotionCourseFrameOps` / `RemotionCourseAssetArea`）曾**无条件**传 `onUnconfirmed: (i) => onRegenUnconfirmed?.(i)`——父组件未接确认窗时（remotion 分镜页）hook 仍走确认窗分支、`onSyncError` 永不触发、toast「确认中」后无人结案（评审标 maintainability，实为回归）→ 改为只在父组件传入时才传，并以 hook 契约用例钉住；确认窗到期只落在 5s tick 上、实际 10~15s 才提示 → 开窗时在期限那一刻预约一次性 `setTimeout` 推进时钟（两页；结案/卸载时清掉）；`trackRegenAccepted` 同步删点击基线；`REGEN_/PREVIEW_CONFIRM_WINDOW_MS` 两个同义常量合并为 `ACCEPT_CONFIRM_WINDOW_MS`；`isAcceptedAfterBaseline` 注释标注「基线缺失 + 他标签页在点击前刚写入、本地缓存未刷新的终态会被当本轮」的已知边界（不为此加「必须先看到 running」前提——轮次在两次轮询间走完的正常受理会被误杀）。
+  - low·婉拒：确认窗内帧被删要等 10 秒才以「未送达」释放——计划 Task 3（PR3）就是「结案循环补帧已消失立即收口」，在那批实现并覆盖确认窗内的帧；「后端折算 stale running → error 时不带 `regen_state_at`」与事实不符（POST 入口的 `_expire_stale_running_state` 落盘时写 `_at`，GET 侧 `fold_stale_running_states` 只改响应、保留 running 时的 `_at`），不构成「基线有值而终态无时间戳」的路径；确认窗三分支 / ref 清理清单抽公共 hook 或 helper——结构重构，本批不做（同第 1 轮口径）。
 
 ## 未验证边界
 
