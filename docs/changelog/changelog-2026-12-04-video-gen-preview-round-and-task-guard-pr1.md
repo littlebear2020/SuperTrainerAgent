@@ -7,7 +7,7 @@
 
 - **根因**（计划 §2.1 P5、§2.4 #3）：任务级入口的预检只查 `_regen_inflight`（`/render` 连预检都没有），预览入口只在入口读一次任务状态；管线要等远程探测/信号量才写 running、`_active_tasks` 登记在 service 内 DB 读取之后——只靠任务状态兜不住「预检通过 → 等探测（状态仍是 ready）→ 预览插入」的窗口。
 - **修法（D1/D11，双向原子）**：
-  - 任务级三入口：鉴权之后、与既有 `_regen_inflight` 预检同一段同步代码里做预览检查——`_task_level_preview_guard_detail(task_id, action)`：批量在途（`_preview_all_running`）用任务级口径「本任务正在批量生成预览图，请等待完成后再…」；否则列单帧在途镜号（`_preview_inflight` 的键，1 基升序、「、」分隔）「第 N 镜正在生成预览图，请等待完成后再…」。通过后**同一同步段**登记 `_task_level_starting.add(task_id)`，持有到 service 调用返回（此时管线已登记 `svc._active_tasks`，三个方法都经 `_register_active_task` 同步登记）再 `discard`。
+  - 任务级三入口：鉴权之后、与既有 `_regen_inflight` 预检同一段同步代码里做预览检查——`_task_level_preview_guard_detail(task_id, action)`：批量在途（`_preview_all_running`）用任务级口径「本任务正在批量生成预览图，请等待完成后再…」；否则列单帧在途镜号（`_preview_inflight` 的键，1 基升序、「、」分隔）「第 N 镜正在生成预览图，请等待完成后再…」。通过后**同一同步段**登记 `_task_level_starting`（`dict[str, int]` 计数：同任务并发请求各自 +1、返回 -1、归零即摘），持有到 service 调用返回（此时管线已登记 `svc._active_tasks`，三个方法都经 `_register_active_task` 同步登记）。
   - 预览两入口：单帧在 `key in _preview_inflight` 检查的同一段同步代码里、批量在 `_preview_all_running` 检查的同一段里（路由读盘不 await），同步检查 `_task_level_pipeline_active(svc, task_id)`（启动中标记 或 `_active_tasks` 里未完成的管线）→ 409「任务正在合成中，请等待完成后再生成预览图」，命中不登记。
   - `/render` 补 `svc.get_task` 归属校验（不存在/非属主 → 404 `Task not found`，与 `/recompose`、`/re-render` 对齐），先于任何含镜号的文案——防向非属主泄露「第 N 镜正在生成预览」。
   - `audio_only` 与批量配音不进新 guard：`_regen_inflight` 既有预检保持原样与原文案（`/recompose`、`/re-render` 对任何重生在途含 `audio_only` 仍 409 原文案；`/render` 本就没有 regen 预检，照常）。
@@ -27,9 +27,17 @@
 - `cd backend && uv run pytest tests/test_task_level_preview_guard.py tests/test_preview_async_endpoint.py tests/test_preview_all_endpoint.py tests/test_video_gen_status_gates.py tests/test_frame_visual_operation_conflicts.py tests/test_frame_regenerate.py tests/test_frame_regenerate_target_outcome.py -q -n auto --dist loadfile` → `127 passed`（基线 107 + 新增 20）
 - `cd backend && CI=true PYTHONPATH=. uv run pytest tests/ -q -n auto --dist loadfile`（全量，= `make test`，后台；**首轮** 134.92s）→ `2 failed, 11130 passed, 105 skipped`——2 条即上文 `test_preview_failed_recovery.py` 的桩缺属性；补桩后定向 `uv run pytest tests/test_preview_failed_recovery.py tests/test_task_level_preview_guard.py tests/test_preview_async_endpoint.py tests/test_preview_all_endpoint.py -q` → `40 passed`
 - 同全量命令（**补桩后重跑**，后台 79.98s，`53aa163e`）→ `11132 passed, 105 skipped, 564 warnings`（基线 11112 + 新增 20）
+- OCR R1 修复：`uv run pytest tests/test_task_level_preview_guard.py -q -k starting_mark_held`（set 实现）→ `1 failed`（`DID NOT RAISE`）；改计数后全文件 → `21 passed`；回归清单（含 `test_preview_failed_recovery.py`）→ `133 passed`
+- 同全量命令（**计数修复后重跑**，后台，`70e66552`）→ `11133 passed, 105 skipped, 564 warnings`（基线 11112 + 新增 21；76.40s）
 - 变异验证：M1 把三处 `_preview_blocked = _task_level_preview_guard_detail(...)` 改为 `None` → `test_task_level_preview_guard.py` `6 failed, 14 passed`（(a)(b) 用例）；`git checkout -- backend/app/gateway/routers/video_gen.py` 还原后 `20 passed`。M2 把两处 `if _task_level_pipeline_active(svc, task_id):` 改为 `if False:` → `4 failed, 16 passed`（(c) 用例）；还原后 `20 passed`、`git status --short` 干净
 - `pre-commit run --files <改动文件>`（本机未装 hooks，手动）→ `ruff lint Passed / ruff format Passed / gitleaks Passed`
 - `python3 scripts/check_docs_convention.py` → `OK 仓库治理约定全过`
+
+## AI 评审记录（OCR）
+
+- **第 1 轮（run 47266886460）**：2 条，均 low。
+  - `routers/video_gen.py` L2490 bug·low——**成立，已修**（`70e66552`）：`_task_level_starting` 原为 `set`、`finally` 无条件 `discard`；同任务两个任务级请求并发时，先返回者会清掉后到者仍在 service 内（远程探测/写库，管线尚未登记 `_active_tasks`）那段窗口的保护，若先返回者的管线恰在此期间完成并弹出，预览即可插入。改为计数字典；新增 `test_starting_mark_held_until_all_concurrent_task_level_calls_return`（set 实现 RED `DID NOT RAISE` → 计数实现 GREEN）。
+  - `routers/video_gen.py` L2457 maintainability·low——**婉拒**：建议把 `svc._active_tasks` 的读取收进 service 方法（`is_pipeline_active`）。`service.py` 是 PR1 的禁改路径；同文件既有 3 处 guard（单帧重生 / 放弃重生 / 批量配音，`:3015`、`:3145`、`:3591`）本就直接读 `svc._active_tasks` 且用同一表达式，本批只是把表达式收进路由内的 `_task_level_pipeline_active` 一处；路由层对 service 私有登记表的既有读法不在本批「只做行为修复、不做结构重构」范围内，待那几处 guard 下次被触及时一并上提。
 
 ## 未验证边界与部署注意
 
