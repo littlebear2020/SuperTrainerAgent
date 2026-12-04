@@ -82,7 +82,10 @@ export function isAcceptedAfterBaseline(
   if (baselineAt === undefined || baselineAt === null) return true;
   const at = parseServerIso(frame.at);
   const base = parseServerIso(baselineAt);
-  if (Number.isNaN(at) || Number.isNaN(base)) return false;
+  // 解析失败（格式意外变化）→ 与 isRegenResolved / isPreviewResolved 同款退化：不阻止「已受理」判定。
+  // 若这里 fail-closed，确认窗会在 10 秒后把服务端其实已受理并计费的结果判成「未送达」并停轮询——
+  // 正是 D3 要避免的丢结果场景；无法比较时宁可多认本轮，也不丢已付费的跟踪。
+  if (Number.isNaN(at) || Number.isNaN(base)) return true;
   return at > base;
 }
 

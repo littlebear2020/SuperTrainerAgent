@@ -310,17 +310,33 @@ export function VideoGenDetailPage() {
   );
   // 2026-12-04 D3：POST 响应丢失（网络失败 / 5xx）——服务端可能已受理，不释放；开 10 秒受理确认窗，释放 effect 在
   // 每次数据更新与时钟 tick 复核：running 或严格晚于点击基线的终态 → 已受理；到期仍无变化 → 释放并提示失败。
-  const handleRegenUnconfirmed = useCallback((i: number) => {
-    regenConfirmRef.current.set(i, {
-      baselineAt: regenClickBaselineRef.current.get(i),
-      deadline: Date.now() + ACCEPT_CONFIRM_WINDOW_MS,
-    });
-    // 期限那一刻精确唤醒时钟，不靠 5s tick 的相位
-    regenConfirmTimersRef.current.set(
-      i,
-      setTimeout(() => setRegenClock(Date.now()), ACCEPT_CONFIRM_WINDOW_MS),
-    );
-  }, []);
+  const handleRegenUnconfirmed = useCallback(
+    (i: number) => {
+      // 同帧重复开窗（mutation 重试 / 父组件重复触发）：先清掉旧期限的定时器，
+      // 否则旧句柄被覆盖后无人清理，到期会在已结案后白推进一次时钟。
+      dropRegenConfirm(i);
+      regenConfirmRef.current.set(i, {
+        baselineAt: regenClickBaselineRef.current.get(i),
+        deadline: Date.now() + ACCEPT_CONFIRM_WINDOW_MS,
+      });
+      // 期限那一刻精确唤醒时钟，不靠 5s tick 的相位
+      regenConfirmTimersRef.current.set(
+        i,
+        setTimeout(() => setRegenClock(Date.now()), ACCEPT_CONFIRM_WINDOW_MS),
+      );
+    },
+    [dropRegenConfirm],
+  );
+  // 2026-12-04 R3 评审：同步 4xx 释放走 onSyncError，不经过下方结案 effect 的清理分支——
+  // 在这里把确认窗与点击基线一并清掉，与分镜页 settlePreview 同口径收口（防基线残留到下次点击）。
+  const releaseRegenSync = useCallback(
+    (i: number) => {
+      dropRegenConfirm(i);
+      regenClickBaselineRef.current.delete(i);
+      releaseRegen(i);
+    },
+    [dropRegenConfirm, releaseRegen],
+  );
   // FP1-10: draft 任务音频在后台生成——audioGenerating=false 时也要轮询到就绪，
   // 否则详情页 AudioPreviewBar 永远显示「旁白音频未准备」。
   // storyboardRefetchInterval 在 audio_ready/audio_error 后自停，不会空转。
@@ -1224,7 +1240,7 @@ export function VideoGenDetailPage() {
                       batchAudioRunning={batchAudioRunning}
                       onRegenStart={trackRegen}
                       onRegenAccepted={trackRegenAccepted}
-                      onRegenSyncError={releaseRegen}
+                      onRegenSyncError={releaseRegenSync}
                       onRegenUnconfirmed={handleRegenUnconfirmed}
                       onVisualChanged={() => {
                         // 面板以 key={f.index} 挂载：闭包绑定的是上传时的那一帧，没有选帧漂移

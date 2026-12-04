@@ -349,6 +349,20 @@ describe("isAcceptedAfterBaseline（受理确认窗，2026-12-04 D3）", () => {
     expect(isAcceptedAfterBaseline({ state: "error" }, null)).toBe(false);
   });
 
+  test("时间戳解析失败（格式意外变化）→ 按已受理处理，与兄弟判代函数的退化口径一致", () => {
+    // 解析失败时无法比较先后；若这里 fail-closed，确认窗会在 10 秒后把「服务端其实已受理并计费」的
+    // 结果判成「未送达」并停轮询——正是 D3 要避免的丢结果场景。与 isRegenResolved / isPreviewResolved 同款退化。
+    expect(
+      isAcceptedAfterBaseline({ state: "done", at: "not-a-date" }, base),
+    ).toBe(true);
+    expect(
+      isAcceptedAfterBaseline(
+        { state: "done", at: "2026-12-04T05:00:30.000000+00:00" },
+        "not-a-date",
+      ),
+    ).toBe(true);
+  });
+
   test("无状态 / undefined 帧 → 未受理", () => {
     expect(isAcceptedAfterBaseline({}, base)).toBe(false);
     expect(isAcceptedAfterBaseline(undefined, base)).toBe(false);
