@@ -149,10 +149,10 @@
 
 ### Task 0：执行基线与前置确认（不新增 PR）
 
-- [ ] **Step 1：取得用户授权并记录基线。** 按约定把本计划从 `docs/plans/pending/` 移到 `docs/plans/`（纯 docs 提交直推 main），在干净 main 记录 `EXEC_BASE_SHA=$(git rev-parse HEAD)`；执行 `git diff 4a86cfc8 --stat` 与 `git status --short` 评估漂移；确认 §2.2 中需用户拍板的 D6（存本地失败丢弃已付费图）结论。
-- [ ] **Step 2：确认单进程前提。** 向用户确认部署侧 `GATEWAY_WORKERS` 仍为 1；若已大于 1，Task 1 的双向 admission 与 Task 2 的受理确认同样失效，先停止并升级方案（跨进程登记）。
-- [ ] **Step 3：复核本计划引用的写入点与测试消费者。** 重查 `_preview_inflight` / `_preview_all_running` / `_active_tasks` 的全部读写点、`preview_state_at` 的全部写入点、`isPreviewResolved` / `isRegenResolved` 的全部调用点、上传端点的固定名断言；确认 pending 代际计划未合入（若已合入，先修订 Task 1 与 D10）。
-- [ ] **Step 4：建立隔离工作区并过计划门禁。** 使用 `using-git-worktrees`；运行 `python3 scripts/check_docs_convention.py`，预期 `OK`。
+- [x] **Step 1：取得用户授权并记录基线。** 按约定把本计划从 `docs/plans/pending/` 移到 `docs/plans/`（纯 docs 提交直推 main），在干净 main 记录 `EXEC_BASE_SHA=$(git rev-parse HEAD)`；执行 `git diff 4a86cfc8 --stat` 与 `git status --short` 评估漂移；确认 §2.2 中需用户拍板的 D6（存本地失败丢弃已付费图）结论。
+- [x] **Step 2：确认单进程前提。** 向用户确认部署侧 `GATEWAY_WORKERS` 仍为 1；若已大于 1，Task 1 的双向 admission 与 Task 2 的受理确认同样失效，先停止并升级方案（跨进程登记）。
+- [x] **Step 3：复核本计划引用的写入点与测试消费者。** 重查 `_preview_inflight` / `_preview_all_running` / `_active_tasks` 的全部读写点、`preview_state_at` 的全部写入点、`isPreviewResolved` / `isRegenResolved` 的全部调用点、上传端点的固定名断言；确认 pending 代际计划未合入（若已合入，先修订 Task 1 与 D10）。
+- [x] **Step 4：建立隔离工作区并过计划门禁。** 使用 `using-git-worktrees`；运行 `python3 scripts/check_docs_convention.py`，预期 `OK`。
 
 ### Task 1（PR1）：任务级与预览入口双向原子 admission
 
@@ -171,13 +171,13 @@
 - 只认预览在途：`_regen_inflight` 既有预检保持原样与原文案；`audio_only`、批量配音不进新 guard。
 - 前端零改动：三处 mutation 与两处预览 mutation 的 `onError` 已直接 toast 后端 detail。
 
-- [ ] **Step 1：写失败测试。** 走真实路由，用 Event 挂起 Provider 或 bg：(a) 单帧预览在途时 `/recompose`、`/re-render`、`/render` 各返回 409，文案含镜号，`svc._active_tasks` 无新增、`_task_level_starting` 无残留；(b) 批量预览在途时三入口 409 且文案为批量口径；(c) 反方向：`/recompose` 通过预检后挂在 service 调用上（桩住 `svc.recompose_task`），期间单帧与批量预览各返回 409 且不登记；`_active_tasks` 已有未完成管线时同样 409；(d) 对照：`audio_only` 在途不触发新 guard；**批量配音在途仍被既有 `_regen_inflight` 预检 409（原文案）**，不是「正常受理」；无预览在途时三入口行为与修前一致；(e) `/render` 对非属主任务返回 404 而非 409。不得依赖 sleep 猜时序。
-- [ ] **Step 2：确认 RED。** 执行 `cd backend && uv run pytest tests/test_task_level_preview_guard.py -q`；必须看到两方向都未拒绝的真实失败。
-- [ ] **Step 3：实现。** 按 Interfaces 加 helper、标记与两方向同步检查；不改 service、不改前端。
-- [ ] **Step 4：确认 GREEN 并跑相关回归。** 重跑 Step 2，再执行 `cd backend && uv run pytest tests/test_task_level_preview_guard.py tests/test_preview_async_endpoint.py tests/test_preview_all_endpoint.py tests/test_video_gen_status_gates.py tests/test_frame_visual_operation_conflicts.py tests/test_frame_regenerate.py tests/test_frame_regenerate_target_outcome.py -q`。
-- [ ] **Step 5：本地提交。** `fix(video-gen): 任务级入口与预览入口互为原子准入，遇对方在途即 409`。
-- [ ] **Step 6：全量门禁与变异验证。** 后台执行 `cd backend && uv run pytest tests/ -q` 全绿、`python3 scripts/check_docs_convention.py` 为 `OK`；变异：移除任一方向检查 → 对应用例 RED，还原后 GREEN。记录关键输出行。
-- [ ] **Step 7：changelog、勾选、推送与合入。** 写 `docs/changelog/changelog-<执行日>-video-gen-preview-round-and-task-guard-pr1.md`（含「验收记录」与未验证边界：单进程前提、`run_pipeline_for_tool` 未纳入、未部署）；勾选本计划；按 PR 评审流合入。
+- [x] **Step 1：写失败测试。** 走真实路由，用 Event 挂起 Provider 或 bg：(a) 单帧预览在途时 `/recompose`、`/re-render`、`/render` 各返回 409，文案含镜号，`svc._active_tasks` 无新增、`_task_level_starting` 无残留；(b) 批量预览在途时三入口 409 且文案为批量口径；(c) 反方向：`/recompose` 通过预检后挂在 service 调用上（桩住 `svc.recompose_task`），期间单帧与批量预览各返回 409 且不登记；`_active_tasks` 已有未完成管线时同样 409；(d) 对照：`audio_only` 在途不触发新 guard；**批量配音在途仍被既有 `_regen_inflight` 预检 409（原文案）**，不是「正常受理」；无预览在途时三入口行为与修前一致；(e) `/render` 对非属主任务返回 404 而非 409。不得依赖 sleep 猜时序。
+- [x] **Step 2：确认 RED。** 执行 `cd backend && uv run pytest tests/test_task_level_preview_guard.py -q`；必须看到两方向都未拒绝的真实失败。
+- [x] **Step 3：实现。** 按 Interfaces 加 helper、标记与两方向同步检查；不改 service、不改前端。
+- [x] **Step 4：确认 GREEN 并跑相关回归。** 重跑 Step 2，再执行 `cd backend && uv run pytest tests/test_task_level_preview_guard.py tests/test_preview_async_endpoint.py tests/test_preview_all_endpoint.py tests/test_video_gen_status_gates.py tests/test_frame_visual_operation_conflicts.py tests/test_frame_regenerate.py tests/test_frame_regenerate_target_outcome.py -q`。
+- [x] **Step 5：本地提交。** `fix(video-gen): 任务级入口与预览入口互为原子准入，遇对方在途即 409`。
+- [x] **Step 6：全量门禁与变异验证。** 后台执行 `cd backend && uv run pytest tests/ -q` 全绿、`python3 scripts/check_docs_convention.py` 为 `OK`；变异：移除任一方向检查 → 对应用例 RED，还原后 GREEN。记录关键输出行。
+- [x] **Step 7：changelog、勾选、推送与合入。** 写 `docs/changelog/changelog-<执行日>-video-gen-preview-round-and-task-guard-pr1.md`（含「验收记录」与未验证边界：单进程前提、`run_pipeline_for_tool` 未纳入、未部署）；勾选本计划；按 PR 评审流合入。
 
 ### Task 2（PR2）：同步受理 + 单帧预览与重生按轮次结案
 
