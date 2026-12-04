@@ -2861,12 +2861,19 @@ async def _preview_all_bg(svc, task_id: str, frame_indices: list[int], user_id: 
             return True
 
         _pending_indices = {i for i in frame_indices if _will_dispatch(i)}
+        # OCR R3：_will_dispatch 基于快照判定，而下面的写盘是真实让出点——写盘完成到 _one 真正执行之间，
+        # 并发的单帧预览 / 画面重生可以登记在途集合，帧被清错后 _one 却走跳过分支 → 「无图无错」悬空。
+        # 记录被清掉的旧值，跳过时原样恢复（只恢复我们清掉的，不写新错误）。
+        cleared_old_errors: dict[int, dict] = {}
 
         def _clear_old_errors(d: dict) -> None:
             for f in d.get("frames", []):
                 if isinstance(f, dict) and f.get("index") in _pending_indices:
                     # 成对清理（OCR R2）：只 pop preview_error 会留下「state=error 但无文案」的半清理态，
                     # 与单帧路径的双清、_write_preview_error 的成对写入约定不一致。
+                    old = {k: f.get(k) for k in ("preview_error", "preview_state", "preview_state_at")}
+                    if old["preview_error"] is not None:
+                        cleared_old_errors[f["index"]] = old
                     f.pop("preview_error", None)
                     f.pop("preview_state", None)
                     f.pop("preview_state_at", None)
@@ -2876,13 +2883,33 @@ async def _preview_all_bg(svc, task_id: str, frame_indices: list[int], user_id: 
         except Exception as e:  # noqa: BLE001
             logger.warning("preview-all clear-old-errors failed (task %s): %s", task_id, e)
 
+        async def _restore_cleared_old_error(idx: int) -> None:
+            """跳过且不写新终态的帧：把本批清掉的旧错误原样恢复，避免「无图无错」悬空（OCR R3）。"""
+            old = cleared_old_errors.pop(idx, None)
+            if not old:
+                return
+
+            def _up(d: dict) -> None:
+                for f in d.get("frames", []):
+                    if isinstance(f, dict) and f.get("index") == idx and not f.get("visual_url"):
+                        for k, v in old.items():
+                            if v is not None:
+                                f[k] = v
+
+            try:
+                await svc._update_storyboard(task_dir, _up)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("preview-all restore-cleared-error failed (task %s frame %d): %s", task_id, idx, e)
+
         async def _one(idx: int) -> None:
             key = (task_id, idx)
             if key in _preview_inflight:
+                await _restore_cleared_old_error(idx)
                 return
             if key in _regen_visual_inflight:
                 # D4 派发前重查：入口检查通过后才启动的画面重生 → 跳过，不调 Provider、不写 preview_error
                 logger.info("preview-all frame %d skipped: visual regen in flight (task %s)", idx, task_id)
+                await _restore_cleared_old_error(idx)
                 return
             frame = frames_by_index.get(idx)
             if frame is None or frame.get("visual_url") or frame_has_user_visual(frame):

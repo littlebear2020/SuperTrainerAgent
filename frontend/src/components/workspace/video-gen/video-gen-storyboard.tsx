@@ -77,6 +77,7 @@ import {
   isPreviewTimedOut,
   pendingPreviewFrames,
   unresolvedPreviewCount,
+  type PreviewErrorSnapshot,
 } from "@/core/video-gen/previewAll";
 import {
   ACCEPT_CONFIRM_WINDOW_MS,
@@ -887,11 +888,13 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
   const [bulkBannerDismissed, setBulkBannerDismissed] = useState(false);
   const bulkLastProgressAtRef = useRef(0);
   const bulkPrevPendingCountRef = useRef(-1);
-  // OCR R2（2026-12-04）：批量受理时的旧错误快照（帧 → error + preview_state_at）。后端清错在后台任务里，
+  // OCR R2/R3（2026-12-04）：批量受理时的旧错误快照（帧 → error + preview_state_at）。后端清错在后台任务里，
   // 回读可能抢在写盘前把旧错误带回来——批量进行中每次数据更新按快照持续兜底清错（见结案 effect）。
-  const bulkStaleErrorsRef = useRef(
-    new Map<number, { error: string | null; at: string | null }>(),
-  );
+  // 时间窗（OCR R3）：兜底只覆盖「写盘尚未落地」的短窗口；窗外不再反复抹掉服务端刻意保留的旧错误
+  // （如画面重生在途被 _one 跳过的帧——重生失败不写 preview 错误，无差别清会让它长期「无图无错」）。
+  const bulkStaleErrorsRef = useRef<PreviewErrorSnapshot>(new Map());
+  const bulkStaleUntilRef = useRef(0);
+  const BULK_STALE_CLEAR_WINDOW_MS = 30_000;
   // D14（2026-12-04）：结案 effect 的 5 分钟兜底与受理确认期限都要「时间推进」才判定——服务端数据长期不变
   // （后台丢失）时 effect 不会重跑。在途预览或批量进行中每 5s 推进一次本地时钟（与详情页 regenClock 同款）。
   const hasPreviewWork = previewPending.size > 0 || bulkPreviewActive;
@@ -925,10 +928,11 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
   // 被同步调用，编译器证不了它只在事件后触发）；storyboardQuery 在此定义，故整块
   // 随迁（TDZ）。
   const handlePreviewAllStarted = useCallback(
-    (staleErrors: Map<number, { error: string | null; at: string | null }>) => {
+    (staleErrors: PreviewErrorSnapshot) => {
       bulkPrevPendingCountRef.current = -1;
       bulkLastProgressAtRef.current = Date.now();
       bulkStaleErrorsRef.current = new Map(staleErrors);
+      bulkStaleUntilRef.current = Date.now() + BULK_STALE_CLEAR_WINDOW_MS;
       // 2026-07-28 产品评审：记录初始 pending 总数，banner 显示「已生成 X/N」
       setBulkTotal(
         pendingPreviewFrames(storyboardQuery.data?.frames ?? []).length,
@@ -1116,6 +1120,10 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
       // 每次数据更新按受理时快照兜底：只清「文案与 preview_state_at 都未变」的旧错误；本轮新写的错误 /
       // 新时间戳、有图、帧消失即从快照移除。needsClear 时写回缓存并等下一轮渲染再结案（不用未清数据算计数）。
       const stale = bulkStaleErrorsRef.current;
+      if (stale.size > 0 && Date.now() > bulkStaleUntilRef.current) {
+        // 窗外不再兜底：服务端刻意保留的旧错误（如画面重生在途被跳过的帧）原样生效，不长期抹成「无图无错」
+        stale.clear();
+      }
       if (stale.size > 0) {
         const framesNow = storyboardQuery.data?.frames ?? [];
         let needsClear = false;
@@ -1157,6 +1165,7 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
       );
       if (unresolvedCnt === 0) {
         bulkStaleErrorsRef.current.clear();
+        bulkStaleUntilRef.current = 0;
         setBulkPreviewActive(false);
       } else {
         // 批量进度 / 停滞兜底用墙钟：bulkLastProgressAtRef 的起点在 onStarted 记的是 Date.now()，
@@ -1169,6 +1178,8 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
           bulkLastProgressAtRef.current = wallNow;
         }
         if (isPreviewTimedOut(bulkLastProgressAtRef.current, wallNow)) {
+          bulkStaleErrorsRef.current.clear();
+          bulkStaleUntilRef.current = 0;
           setBulkPreviewActive(false);
           toast.error("批量预览超时（5 分钟无进展），请重试");
         }
