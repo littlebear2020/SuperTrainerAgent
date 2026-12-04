@@ -6,10 +6,10 @@
 ## 根因与修法
 
 - **根因**（计划 §2.1 P1/P2、§2.4 #1/#2/#7）：`running` 由后台任务调度后才写、还要等写锁，路由 202 不带任何时间戳；成功/失败两个终态写入点都不刷新 `preview_state_at`；分镜页结案只看「有没有终态」，且结案 effect 没有时钟依赖。
-- **后端受理（D2）**：`preview_frame_visual` 改为重生入口同款的占位形态——`_PreviewStarting`（= `_RegenStarting`）占位登记先于任何 await（检查与登记原子）；之后 `await svc._expire_stale_running_state(...)`（在途帧不再经过这里，与重生入口一致）、`await svc._set_preview_state(..., "running")`（写 `preview_state_at`、清旧 `preview_error`），再派发后台任务；`started` 与 `already_running` 都返回 `started_at`（= 该帧当前 `running` 的 `preview_state_at`；批量占位/读不到时为 null）。并发请求遇到占位时等占位拿真实 `started_at`（沿用重生入口的取消处理）。写 running 失败 → 摘占位、不派发、抛错。`_preview_frame_bg` 不再写 running。批量路径不经过此段（D4）。
+- **后端受理（D2）**：`preview_frame_visual` 改为重生入口同款的占位形态——`_PreviewStarting`（= `_RegenStarting`）占位登记先于任何 await（检查与登记原子）；之后 `await svc._expire_stale_running_state(...)`（在途帧不再经过这里，与重生入口一致）、`await svc._set_preview_state(..., "running")`（写 `preview_state_at`、清旧 `preview_error`），再派发后台任务；`started` 与 `already_running` 都返回 `started_at`（= 该帧当前 `running` 的 `preview_state_at`；批量占位/读不到时为 null）。并发请求遇到占位时等占位拿真实 `started_at`（沿用重生入口的取消处理）。写 running 失败 → 摘占位、不派发、抛错；派发在 `try` 之外——写盘之后到派发之间没有让出点，任何异常路径都只会在写盘之前介入，不存在「盘面有 running 却没有后台任务跟进」的窗口。`_preview_frame_bg` 不再写 running。批量路径不经过此段（D4）。
 - **后端终态**：成功 updater 与 `_write_preview_error` 写终态时同刷 `preview_state_at`（与 `_set_preview_state` 同格式 `datetime.now(UTC).isoformat()`）；`_set_preview_state` 额外返回写入的时间戳（语义不变）。重生侧后端不改（本就如此）。
 - **前端判代**：`isPreviewResolved(f, startedAt?)` 沿用 `isRegenResolved` 的 `≥` 判代——终态且 `preview_state_at ≥ startedAt` 才结案；不传 / 为 null（`already_running` 读不到 running 时间戳）/ 帧无 `preview_state_at`（旧后端）→ 旧语义。`usePreviewFrame.onSuccess(accepted, i)` → `onAccepted(i, accepted)`，分镜页把 `started_at` 记为本轮锚点；5 分钟超时兜底仍用本地点击时间作起点（两个时间域从不比较）。
-- **受理确认窗（D3）**：非 4xx 失败（网络层 / 5xx）→ `onError` 不释放，toast「网络异常，正在确认预览是否已受理…」，记该帧 10 秒确认期限与点击时的 `preview_state_at` 基线（在乐观清空之前记录）；结案 effect 在每次数据更新与时钟 tick 复核：帧为 `running`、或终态且 `preview_state_at` 严格晚于基线 → 已受理（running 转正常跟踪，已终态则直接结案并提示）；到期仍无变化 → 释放并 toast「分镜 N 预览请求未送达，请重试」。确认窗期间旧后端兼容腿对本帧不生效（批量留下的无时间戳终态不得假成功）；回读本身失败不触发判定（只读轮询落地后的缓存，`refetchQueries` 吞掉的取数失败由到期兜底）。
+- **受理确认窗（D3）**：非 4xx 失败（网络层 / 5xx）→ `onError` 不释放，toast「网络异常，正在确认预览是否已受理…」，记该帧 10 秒确认期限与点击时的 `preview_state_at` 基线（在乐观清空之前记录）；结案 effect 在每次数据更新与时钟 tick 复核：帧为 `running`、或终态且 `preview_state_at` 严格晚于基线 → 已受理（running 转正常跟踪，已终态则直接结案并提示）；到期仍无变化 → 释放并 toast「分镜 N 预览请求未送达，请重试」。确认窗期间旧后端兼容腿（「无 `preview_state_at` 的终态即结案」）对本帧不生效（批量留下的无时间戳终态不得假成功），但「画面指纹变化且无状态」这条旧后端探测腿仍生效（新图确已写回的证据；点击时图已在的存量终态指纹不会变）；回读本身失败不触发判定（只读轮询落地后的缓存，`refetchQueries` 吞掉的取数失败由到期兜底）。非 4xx 的 toast 按有无 HTTP status 区分「网络异常」与「服务异常（N）」。
 - **分镜页时钟（D14）**：结案 effect 加 `previewClock` 依赖（`setInterval` 5 秒 tick，在途预览或批量进行中才跑），数据长期不变时 5 分钟兜底、批量「5 分钟无进展」与确认窗到期也能触发。
 - **重生（同口径）**：`regenerateFrame` 改抛 `VideoApiError(detail, status)`（message 不变）；`useRegenerateFrame.onError` 只对 4xx 调 `onSyncError`，非 4xx 交详情页确认窗（复用 `regenClock`）：`regen_state === "running"` 或终态且 `regen_state_at` 严格晚于点击基线 → 已受理；到期无变化 → 释放并提示「帧 N 重新生成请求未送达，请重试」。点击基线只用于确认窗的严格大于，**不**传给 `isRegenResolved`。未接确认窗的调用方（remotion 分镜页）维持旧行为。
 - **共用纯函数**：`isAcceptedAfterBaseline(state, at, baselineAt)`（`regenTrack.ts`）——两页的确认窗同一判定：running → 已受理；终态且时间戳严格晚于基线 → 已受理；基线缺失时带时间戳的终态即算本轮、无时间戳的存量终态不算。
@@ -45,8 +45,23 @@
 - `pnpm exec tsc --noEmit -p tsconfig.json` → 0 errors；`pnpm exec vitest run --project node tests/unit/core/video-gen` → `30 passed (30 files), 303 passed`；`pnpm exec vitest run --project dom tests/unit/components/workspace/video-gen` → `43 passed (43 files), 296 passed`
 - `cd frontend && pnpm check`（后台）→ eslint `0 errors, 120 warnings`（均为存量未用 import 等告警，本批文件无新增）+ `All matched files use Prettier code style!`；`pnpm test`（后台）→ `Test Files 327 passed (327)`、`Tests 2618 passed (2618)`
 - 变异验证（四点各自 RED、还原后 GREEN、`git status --short` 干净）：M1 路由不写 running → `4 failed`（202 时盘面 running / 占位等待 / 写失败 / 受理即 running）；M2 终态写入不刷新 `preview_state_at` → `3 failed`；M3 `isPreviewResolved` 忽略 `startedAt` → `2 failed`（node 判代 + dom 正常 202）；M4 非 4xx 立即释放（去掉确认窗）→ `4 failed`（①②③④）
+- OCR R1 修复：新增 dom 用例 ⑨（旧后端指纹腿）修前 `1 failed | 9 passed` → 修后 `10 passed`；后端定向（round_settle / preview_state / async_endpoint / conflicts）→ `26 passed`；前端定向（node + 分镜页 + 详情页）→ `71 passed`；`tsc --noEmit` 0 errors
+- 评审修复后全量门禁重跑（`141441ad`，后台）→ 后端全量 `11141 passed, 105 skipped, 564 warnings`（78.70s）；`pnpm check` → `0 errors, 120 warnings`（存量）+ Prettier 通过；`pnpm test` → `Test Files 327 passed (327)`、`Tests 2619 passed (2619)`
 - `pre-commit run --files <改动文件>`（本机未装 hooks，手动）→ `ruff lint / ruff format / eslint / prettier / gitleaks 全部 Passed`
 - `python3 scripts/check_docs_convention.py` → `OK 仓库治理约定全过`
+
+## AI 评审记录（OCR）
+
+- **第 1 轮（run 47273953864，CI 七项绿）**：9 条，均 low。
+  - 已修（`141441ad`）：
+    - `video-gen-storyboard.tsx` L1015 bug·low——确认窗内 `continue` 跳过了「画面指纹变化且无状态」的旧后端探测腿，旧后端 + POST 响应丢失时 10 秒后必判「未送达」而图其实已写回。计划 D3 只要求窗内停用「无时间戳终态即结案」那条兼容腿（防批量存量终态假成功），指纹腿是「画面确实换了」的证据、与 ④ 不冲突（点击时图已在，指纹不会变）——窗内启用。新增 dom 用例 ⑨（修前 RED）。
+    - `hooks.ts` L499 maintainability·low——非 4xx 分支把 5xx 也说成「网络异常」：按有无 HTTP status 区分「网络异常，正在确认…」与「服务异常（N），正在确认…」。
+    - `types.ts` L161 maintainability·low——`StoryboardFrameData.preview_state_at` 与 `FrameLite` / `PreviewAccepted` 的可空口径不一致：统一为 `string | null`。
+    - `video-gen-storyboard.tsx` L1011 maintainability·low——到期分支在 `settlePreview` 之前的冗余 `delete`：去掉，结案路径只在 `settlePreview` 一处收口。
+    - `routers/video_gen.py` L2706 bug·low——「请求在写 running 与派发之间被取消会留孤儿 running」：**核实为不可达**（`_update_storyboard` 持锁后的读改写没有让出点，取消只能在写盘之前的等锁处送达），仍把派发移到 `try` 之外，让该不变量成为结构性保证。
+  - 婉拒：
+    - `hooks.ts` L487 maintainability·low（两个 hook 的 `onError` 同构，建议抽公共分发 helper）、`video-gen-storyboard.tsx` L999 / `video-gen-detail.tsx` L515 maintainability·low（确认窗三分支与 ref 清理清单建议抽 helper）——三条都是结构重构，本批约束「只做行为修复，不做结构重构」；同构在修前即存在，本批只是各加了一路分支。
+    - `video-gen-storyboard.tsx` L1010 bug·low——到期判「未送达」后若服务端第 11 秒才写 running，页面不再跟踪。计划风险表明示接受的残余（「图照常落盘、不重复计费，只是页面不再跟踪，不再加长窗口」）；且用户按提示重试时拿到的是带 `started_at` 的 202 `already_running`（不是 409）并被正常跟踪到终态，不是死路。分镜页加「首见 running」跟踪属新行为，不在本批。
 
 ## 未验证边界
 
