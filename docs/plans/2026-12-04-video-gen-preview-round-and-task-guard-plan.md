@@ -281,13 +281,13 @@
 - 旧文件（D7）：**一律保留**，不扩任何清理 helper 的前缀；安全回收另立（§7）。
 - 兼容：旧前端与旧数据不受影响（旧文件名仍可读、仍被引用）；不做存量迁移。
 
-- [ ] **Step 1：写失败测试。** ① 两帧共享旧上传文件 `visuals/frame_000.png`（拆帧继承形态），对帧号与文件名一致的那一帧上传新图 → 目标帧指向新版本化文件、兄弟帧路径与字节不变、旧文件保留；② 提交时帧在途 409 / 分镜已删 → 正式文件被删、旧画面不动、无残留；③ rename 失败 → 分镜不改、无残留；④ `frame_has_user_visual` 对版本化路径仍判为用户素材（预览不得覆盖）。
-- [ ] **Step 2：确认 RED。** 执行 `cd backend && uv run pytest tests/test_upload_visual_versioning.py -q`；必须看到兄弟帧字节被改写的真实失败。
-- [ ] **Step 3：实现。** 按 Interfaces 改命名与提交顺序；不改 `service.py`。
-- [ ] **Step 4：确认 GREEN 并跑相关回归。** 重跑 Step 2，加全部上传相关既有用例并迁移固定名断言（允许路径所列文件）。
-- [ ] **Step 5：本地提交。** `fix(video-gen): 上传替换落操作专属文件并先落位再提交，不再覆盖共享该文件的兄弟帧`。
-- [ ] **Step 6：全量门禁与变异验证。** 后台 `cd backend && uv run pytest tests/ -q` 全绿；变异：恢复固定文件名 → 兄弟帧字节用例 RED；恢复「先提交后 rename」→ 悬空路径用例 RED。还原后 GREEN。
-- [ ] **Step 7：changelog、勾选、推送与合入。** changelog 写明旧上传文件保留（磁盘只增不减）与提交顺序变化。
+- [x] **Step 1：写失败测试。** ① 两帧共享旧上传文件 `visuals/frame_000.png`（拆帧继承形态），对帧号与文件名一致的那一帧上传新图 → 目标帧指向新版本化文件、兄弟帧路径与字节不变、旧文件保留；② 提交时帧在途 409 / 分镜已删 → 正式文件被删、旧画面不动、无残留；③ rename 失败 → 分镜不改、无残留；④ `frame_has_user_visual` 对版本化路径仍判为用户素材（预览不得覆盖）。
+- [x] **Step 2：确认 RED。** 执行 `cd backend && uv run pytest tests/test_upload_visual_versioning.py -q`；必须看到兄弟帧字节被改写的真实失败。
+- [x] **Step 3：实现。** 按 Interfaces 改命名与提交顺序；不改 `service.py`。
+- [x] **Step 4：确认 GREEN 并跑相关回归。** 重跑 Step 2，加全部上传相关既有用例并迁移固定名断言（允许路径所列文件）。
+- [x] **Step 5：本地提交。** `fix(video-gen): 上传替换落操作专属文件并先落位再提交，不再覆盖共享该文件的兄弟帧`。
+- [x] **Step 6：全量门禁与变异验证。** 后台 `cd backend && uv run pytest tests/ -q` 全绿；变异：恢复固定文件名 → 兄弟帧字节用例 RED；恢复「先提交后 rename」→ 悬空路径用例 RED。还原后 GREEN。
+- [x] **Step 7：changelog、勾选、推送与合入。** changelog 写明旧上传文件保留（磁盘只增不减）与提交顺序变化。
 
 ### Task 6（PR6，可独立裁剪）：静帧缓存 key 加元数据指纹
 
