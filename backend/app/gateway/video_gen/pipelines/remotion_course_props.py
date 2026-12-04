@@ -700,12 +700,26 @@ def build_still_props(
             }
         ],
     }
+    # D8（2026-12-04 Task 6）：本地素材路径并入 size + mtime_ns——同名同扩展名的上传替换后路径不变，
+    # 只哈希 path 会让静帧恒命中旧缓存。远程 URL / 文件不存在时保持原形状（不 stat）：它是元数据失效，
+    # 不是内容指纹（等长且 mtime 不变的替换不换 key；同字节重写会换 key）。
+    _visual_path = visual.get("path")
+    _visual_key: object = _visual_path or visual.get("kind")
+    if _visual_path:
+        _p = str(_visual_path)
+        if not _p.startswith(("http://", "https://")) and not Path(_p).is_absolute():
+            try:
+                _st = (task_dir / _p).stat()
+            except OSError:
+                pass
+            else:
+                _visual_key = {"path": _p, "size": _st.st_size, "mtime_ns": _st.st_mtime_ns}
     key_material = json.dumps(
         {
             "layout": layout,
             "brand": {k: brand.get(k) for k in ("themeName", "colors", "fontFamily", "logoPath")},
             "narration": frame.narration,
-            "visual": visual.get("path") or visual.get("kind"),
+            "visual": _visual_key,
             "spec": (frame.graphic_spec or {}).get("type"),
             # T5（独立管线计划）：layout_content 进 cache key——改内容必换 key，
             # 否则编辑器改结构化内容静帧不刷新。
