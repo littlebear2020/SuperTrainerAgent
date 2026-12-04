@@ -34,11 +34,13 @@
 - 前端 GREEN：同两文件 → `2 files / 13 passed`；定向 `pnpm exec vitest run tests/unit/core/video-gen tests/unit/components/workspace/video-gen` → `88 files / 666 passed`；`pnpm exec tsc --noEmit` → 0 errors
 - 变异验证（M9/M10 各自 RED、还原后 GREEN、`git status --short` 干净）：M9 去掉 `_preview_all_bg` 的清错写 → 后端 `2 failed`（清旧错 + 对照），还原后 `3 passed`；M10 去掉 `usePreviewAll.onSuccess` 的乐观清错 → 前端 `1 failed`（回读前 `unresolvedPreviewCount` 归 0），还原后 GREEN
 - `pre-commit run --files <改动文件>`（本机未装 hooks，手动）→ `ruff lint / ruff format / eslint / prettier / gitleaks 全部 Passed`
+- OCR R1 修复：竞态用例（回读抢先返回旧错误）修前 `1 failed`（回读把乐观清错盖回去 → `unresolvedPreviewCount` 归 0）→ 修后 `13 passed`（两文件）；`tsc --noEmit` 0 errors
 - `python3 scripts/check_docs_convention.py` → `OK 仓库治理约定全过`
 
 ## AI 评审记录（OCR）
 
-（待 PR 评审轮次回填）
+- **第 1 轮（run 47303567911，CI 七项绿）**：1 条 medium（内联），无 low。
+  - medium·已修（`d3b88d9b`）：`hooks.ts` L710 bug·medium——乐观清错后立刻 `invalidateQueries` 存在时序竞争：后端清错在 `_preview_all_bg` 后台任务里，回读若抢在写盘之前落地会用旧 `preview_error` 覆盖乐观值（`unresolvedPreviewCount` 回 0、批量 banner 消失、轮询停，本次缺陷在竞态窗口内复现）。修法：回读落地后只对「仍是点击时那条旧错误（`preview_error` 文案与 `preview_state_at` 均未变）」的帧再清一次；本轮新写的错误（文案/时间戳不同）保留。新增/改写 dom 竞态断言（修前 RED）。
 
 ## 未验证边界
 
