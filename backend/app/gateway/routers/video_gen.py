@@ -67,21 +67,9 @@ _preview_all_running: dict[str, asyncio.Task] = {}
 # 通过预检后在同一同步段登记，持有到 service 调用返回（此时管线已登记 svc._active_tasks）。预览两入口在与自身登记
 # 同一段同步代码里检查它 + _active_tasks——只查任务状态兜不住「预检通过 → 等远程探测/信号量（状态仍是 ready、
 # _active_tasks 尚无登记）→ 预览插入」的窗口。进程内结构，单 Gateway 进程下成立（GATEWAY_WORKERS 调大即失效）。
-# 值 = 在途任务级调用数（同任务并发请求各自 +1 / 返回 -1，归零即摘）：先返回者不得清掉后到者仍在 service 内那段
-# 窗口的保护（OCR R1：set 实现「finally 无条件 discard」在同任务两请求并发时留窗）。
-_task_level_starting: dict[str, int] = {}
-
-
-def _task_level_start(task_id: str) -> None:
-    _task_level_starting[task_id] = _task_level_starting.get(task_id, 0) + 1
-
-
-def _task_level_start_done(task_id: str) -> None:
-    n = _task_level_starting.get(task_id, 0) - 1
-    if n <= 0:
-        _task_level_starting.pop(task_id, None)
-    else:
-        _task_level_starting[task_id] = n
+# 同一任务至多一个任务级调用持有标记：三入口在登记前的同一同步段先做重复请求预检（_task_level_pipeline_active），
+# 并发的重复请求 409、不进 service——所以 finally 的无条件摘除不会清掉别人的标记。
+_task_level_starting: set[str] = set()
 
 
 # 单镜重生入口规则（2026-11-29 计划 R-11）：帧有未解决错误（regen_failed_stage）时只接受
@@ -2466,11 +2454,20 @@ def _task_level_preview_guard_detail(task_id: str, action: str) -> str | None:
 
 
 def _task_level_pipeline_active(svc, task_id: str) -> bool:
-    """预览两入口的反向预检（D11）：任务级管线「启动中」（已过预检、service 尚未登记 ``_active_tasks``）或在途未完成。"""
-    if _task_level_starting.get(task_id):
+    """任务级管线「启动中」（已过预检、service 尚未登记 ``_active_tasks``）或在途未完成。
+
+    两类调用方：预览两入口的反向预检（D11）；任务级三入口的重复请求预检（OCR R2）——后者必须挡在 service 之前：
+    ``resume_draft`` 先 ``repo.update(payload)`` 再登记管线，被 service 拒绝的重复请求已把自己的 frame_edits/quality
+    写进 DB（后续失败重试/续跑读到被拒请求的参数）。"""
+    if task_id in _task_level_starting:
         return True
     existing = svc._active_tasks.get(task_id)
     return existing is not None and not existing.done()
+
+
+# 任务级重复请求的路由层 409 文案：与 service 层 _register_active_task 被拒时的 ValueError 同款
+# （recompose_task / re_render_task / resume_draft），用户看到的结果与修前一致，只是不再先写库再被拒。
+_TASK_LEVEL_BUSY_DETAIL = "任务正在处理中，请等待当前渲染完成后再试"
 
 
 @router.post("/tasks/{task_id}/render")
@@ -2494,7 +2491,10 @@ async def render_from_draft(
     _preview_blocked = _task_level_preview_guard_detail(task_id, "开始渲染")
     if _preview_blocked is not None:
         raise HTTPException(status_code=409, detail=_preview_blocked)
-    _task_level_start(task_id)
+    # 重复请求预检（OCR R2）：同任务已有任务级调用启动中 / 管线在途 → 挡在 service 之前（见 _task_level_pipeline_active）。
+    if _task_level_pipeline_active(svc, task_id):
+        raise HTTPException(status_code=409, detail=_TASK_LEVEL_BUSY_DETAIL)
+    _task_level_starting.add(task_id)
     try:
         await svc.resume_draft(task_id, user_id, frame_edits=body.frame_edits, quality_override=body.quality)
     except ValueError as e:
@@ -2504,7 +2504,7 @@ async def render_from_draft(
         raise HTTPException(status_code=409, detail=str(e))
     finally:
         # service 返回/抛错时管线要么已登记 _active_tasks、要么没启动——两种情况预览都可据此正确判定。
-        _task_level_start_done(task_id)
+        _task_level_starting.discard(task_id)
 
     return {"ok": True}
 
@@ -2555,7 +2555,10 @@ async def recompose_task(
     _preview_blocked = _task_level_preview_guard_detail(task_id, "重新合成")
     if _preview_blocked is not None:
         raise HTTPException(status_code=409, detail=_preview_blocked)
-    _task_level_start(task_id)
+    # 重复请求预检（OCR R2）：同任务已有任务级调用启动中 / 管线在途 → 挡在 service 之前（见 _task_level_pipeline_active）。
+    if _task_level_pipeline_active(svc, task_id):
+        raise HTTPException(status_code=409, detail=_TASK_LEVEL_BUSY_DETAIL)
+    _task_level_starting.add(task_id)
     try:
         result = await svc.recompose_task(task_id, user_id)
     except ValueError as e:
@@ -2565,7 +2568,7 @@ async def recompose_task(
         raise HTTPException(status_code=409, detail=str(e))
     finally:
         # service 返回/抛错时管线要么已登记 _active_tasks、要么没启动。
-        _task_level_start_done(task_id)
+        _task_level_starting.discard(task_id)
 
     return result
 
@@ -2602,7 +2605,10 @@ async def re_render_task(
     _preview_blocked = _task_level_preview_guard_detail(task_id, "重新生成画面")
     if _preview_blocked is not None:
         raise HTTPException(status_code=409, detail=_preview_blocked)
-    _task_level_start(task_id)
+    # 重复请求预检（OCR R2）：同任务已有任务级调用启动中 / 管线在途 → 挡在 service 之前（见 _task_level_pipeline_active）。
+    if _task_level_pipeline_active(svc, task_id):
+        raise HTTPException(status_code=409, detail=_TASK_LEVEL_BUSY_DETAIL)
+    _task_level_starting.add(task_id)
     try:
         result = await svc.re_render_task(task_id, user_id)
     except ValueError as e:
@@ -2611,7 +2617,7 @@ async def re_render_task(
         status = 422 if ("segments" in msg or "not supported" in msg) else 409
         raise HTTPException(status_code=status, detail=msg)
     finally:
-        _task_level_start_done(task_id)
+        _task_level_starting.discard(task_id)
 
     return result
 

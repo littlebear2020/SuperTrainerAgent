@@ -223,14 +223,14 @@ async def test_preview_entries_rejected_while_task_pipeline_active(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_starting_mark_held_until_all_concurrent_task_level_calls_return(tmp_path):
-    """同任务两个任务级请求并发：先启动的 /render 仍挂在 service 内（远程探测/写库，管线尚未登记），
-    后启动的 /recompose 立即返回（其管线已结束并从 _active_tasks 弹出——此处桩不登记）→ 启动中标记
-    仍须成立，预览 409；全部任务级调用返回后才恢复受理。（OCR R1：set 实现「先返回者无条件 discard」留窗）"""
-    from app.gateway.routers.video_gen import _preview_inflight, preview_frame_visual
-
-    preview_p = _GateProvider()
-    svc, _task_dir = _svc(tmp_path, "tl_hold", [_fr(i) for i in range(3)], preview_provider=preview_p, regen_provider=_GateProvider())
+@pytest.mark.parametrize("entry,verb", _ENTRIES)
+async def test_duplicate_task_level_request_rejected_before_service(tmp_path, entry, verb):
+    """同任务重复的任务级请求在进入 service 之前 409（OCR R2·low）：resume_draft 先 repo.update(payload) 再登记
+    管线，被 service 拒绝的重复请求已把自己的 frame_edits/quality 写进 DB（后续失败重试/续跑读到被拒请求的参数）。
+    先到的请求挂在 service 内（启动中）与 _active_tasks 已有未完成管线两种情况都不得进入 service；文案沿用
+    service 既有拒绝文案。"""
+    tid = _slug(entry) + "_dup"
+    svc, _task_dir = _svc(tmp_path, tid, [_fr(i) for i in range(3)], preview_provider=_GateProvider(), regen_provider=_GateProvider())
     req = _make_route_request(svc)
     entered, release = asyncio.Event(), asyncio.Event()
 
@@ -239,28 +239,36 @@ async def test_starting_mark_held_until_all_concurrent_task_level_calls_return(t
         await release.wait()
         return {"ok": True}
 
-    svc.resume_draft = AsyncMock(side_effect=_hang)
-    first = asyncio.create_task(_call_entry("render", req, "tl_hold"))
+    pipeline = _stub_task_level(svc, side_effect=_hang)
+    first = asyncio.create_task(_call_entry(entry, req, tid))
     await asyncio.wait_for(entered.wait(), _WAIT)
-    svc.recompose_task = AsyncMock(return_value={"ok": True})
-    assert await _call_entry("recompose", req, "tl_hold") == {"ok": True}
-    assert svc._active_tasks == {}, "前提：先返回者的管线已结束并弹出"
-
     try:
         with pytest.raises(HTTPException) as ei:
-            await preview_frame_visual(req, "tl_hold", 1)
-        assert ei.value.status_code == 409 and PIPELINE_ACTIVE in ei.value.detail
-        assert ("tl_hold", 1) not in _preview_inflight, "被拒的预览不得登记"
-        assert preview_p.calls == []
+            await asyncio.wait_for(_call_entry(entry, req, tid), _WAIT)
+        assert ei.value.status_code == 409
+        assert "任务正在处理中，请等待当前渲染完成后再试" in ei.value.detail
+        assert pipeline.call_count == 1, "重复请求不得进入 service"
     finally:
         release.set()
         assert await asyncio.wait_for(first, _WAIT) == {"ok": True}
-        preview_p.release.set()
+    assert tid not in _starting()
 
-    assert "tl_hold" not in _starting(), "全部任务级调用返回即摘标记"
-    assert await preview_frame_visual(req, "tl_hold", 1) == {"status": "started"}, "此后预览恢复受理"
-    await _drain(_preview_inflight, ("tl_hold", 1))
-    assert preview_p.calls == ["p1"]
+    svc._active_tasks[tid] = asyncio.create_task(asyncio.Event().wait())
+    try:
+        with pytest.raises(HTTPException) as ei:
+            await asyncio.wait_for(_call_entry(entry, req, tid), _WAIT)
+        assert ei.value.status_code == 409
+        assert "任务正在处理中，请等待当前渲染完成后再试" in ei.value.detail
+        assert pipeline.call_count == 1, "管线在途时重复请求不得进入 service"
+    finally:
+        active = svc._active_tasks[tid]
+        active.cancel()
+        await asyncio.gather(active, return_exceptions=True)
+
+    # 先到请求已返回（标记摘除）、管线已结束：任务级入口恢复受理，且不留标记
+    svc.recompose_task = svc.re_render_task = svc.resume_draft = AsyncMock(return_value={"ok": True})
+    assert await _call_entry(entry, req, tid) == {"ok": True}
+    assert tid not in _starting()
 
 
 # ── (d) 对照：配音在途不进新 guard；无预览在途时三入口行为不变 ─────────────────
