@@ -85,14 +85,16 @@ def test_upload_frame_visual_success(tmp_path):
     assert resp.status_code == 200
     data = resp.json()
     assert data["ok"] is True
-    assert "frame_000.jpg" in data["path"]
+    # 2026-12-04 Task 5：上传替换落操作专属文件名（frame_NNN_<uuid4 hex>{ext}）
+    assert data["path"].startswith("visuals/frame_000_")
+    assert data["path"].endswith(".jpg")
 
     # Verify file was saved
-    assert (task_dir / "visuals" / "frame_000.jpg").exists()
+    assert (task_dir / data["path"]).exists()
 
     # Verify storyboard was updated
     sb = json.loads((task_dir / "storyboard.json").read_text())
-    assert sb["frames"][0]["local_visual_path"] == "visuals/frame_000.jpg"
+    assert sb["frames"][0]["local_visual_path"] == data["path"]
     assert sb["frames"][0]["visual_type"] == "image"
     assert sb["frames"][0]["visual_url"] is None
 
@@ -120,7 +122,10 @@ def test_upload_video_file(tmp_path):
         files={"file": ("clip.mp4", b"\x00\x00\x00\x20ftypmp42", "video/mp4")},
     )
     assert resp.status_code == 200
-    assert (task_dir / "visuals" / "frame_001.mp4").exists()
+    data = resp.json()
+    assert data["path"].startswith("visuals/frame_001_")
+    assert data["path"].endswith(".mp4")
+    assert (task_dir / data["path"]).exists()
     sb = json.loads((task_dir / "storyboard.json").read_text())
     assert sb["frames"][1]["visual_type"] == "video"
 
@@ -304,7 +309,8 @@ def test_upload_clears_regen_state_so_recompose_passes(tmp_path):
     # 验证 storyboard 清了 regen_state/regen_error/preview_error
     sb = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
     f0 = sb["frames"][0]
-    assert f0.get("local_visual_path") == "visuals/frame_000.jpg"
+    lvp = f0.get("local_visual_path") or ""
+    assert lvp.startswith("visuals/frame_000_") and lvp.endswith(".jpg"), lvp
     assert f0.get("visual_url") is None
     assert f0.get("regen_state") is None, "upload 必须清 regen_state，否则 D1 预检假阳性"
     assert f0.get("regen_error") is None, "upload 必须清 regen_error"

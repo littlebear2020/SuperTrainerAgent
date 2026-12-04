@@ -1378,10 +1378,12 @@ async def test_upload_visual_allows_stale_running_after_backend_restart(tmp_path
     png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x00\x03\x00\x01\x5c\xcd\xff\x69\x00\x00\x00\x00IEND\xaeB`\x82"
     up = UploadFile(filename="f.png", file=io.BytesIO(png), headers={"content-type": "image/png"})
     r = await router.upload_frame_visual(_make_route_request(svc), "vg_stale", 1, file=up)
-    assert r["ok"] is True and r["path"] == "visuals/frame_001.png"
+    # 2026-12-04 Task 5：上传替换落操作专属文件名（frame_NNN_<uuid4 hex>{ext}）
+    assert r["ok"] is True
+    assert r["path"].startswith("visuals/frame_001_") and r["path"].endswith(".png")
     f = _frame(task_dir, 1)
-    assert "regen_state" not in f and f["local_visual_path"] == "visuals/frame_001.png"
-    assert (task_dir / "visuals" / "frame_001.png").read_bytes() == png
+    assert "regen_state" not in f and f["local_visual_path"] == r["path"]
+    assert (task_dir / r["path"]).read_bytes() == png
     assert sorted(p.name for p in (task_dir / "visuals").iterdir() if p.name.startswith(".frame_")) == []
 
 

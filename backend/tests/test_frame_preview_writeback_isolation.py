@@ -228,7 +228,10 @@ async def test_late_preview_yields_to_real_upload_route(tmp_path):
     svc = _preview_service(tmp_path, provider, status="ready")
 
     bg = await _gated_preview(svc, "pv_yield_upload")
-    assert await upload_frame_visual(_make_route_request(svc), "pv_yield_upload", 0, file=_upload()) == {"ok": True, "path": "visuals/frame_000.png"}
+    up = await upload_frame_visual(_make_route_request(svc), "pv_yield_upload", 0, file=_upload())
+    # 2026-12-04 Task 5：上传替换落操作专属文件名（frame_NNN_<uuid4 hex>{ext}）
+    assert up["ok"] is True
+    assert up["path"].startswith("visuals/frame_000_") and up["path"].endswith(".png")
     svc.repo.add_dirty_frame.assert_awaited_once_with("pv_yield_upload", 0)  # 上传自身那一次
     svc.repo.add_dirty_frame.reset_mock()
 
@@ -236,8 +239,8 @@ async def test_late_preview_yields_to_real_upload_route(tmp_path):
     await bg
 
     f = _frame_dict(task_dir, 0)
-    assert f["local_visual_path"] == "visuals/frame_000.png" and f["visual_url"] is None, "上传结果须保留"
-    assert (task_dir / "visuals/frame_000.png").exists()
+    assert f["local_visual_path"] == up["path"] and f["visual_url"] is None, "上传结果须保留"
+    assert (task_dir / up["path"]).exists()
     assert f["preview_state"] == "error" and f["preview_error"] == _YIELD_VISUAL, "让位文案须原样可读，不带异常类名前缀"
     assert _tagged_files(task_dir) == [], "让位的预览文件须删除"
     svc.repo.add_dirty_frame.assert_not_awaited()
@@ -342,13 +345,16 @@ async def test_queued_preview_skips_frame_uploaded_while_queued(tmp_path, monkey
     svc = _preview_service(tmp_path, provider)
     bg, sem = await _queued_preview(monkeypatch, svc, provider, "pv_queue_upload")
 
-    assert await upload_frame_visual(_make_route_request(svc), "pv_queue_upload", 0, file=_upload()) == {"ok": True, "path": "visuals/frame_000.png"}
+    up = await upload_frame_visual(_make_route_request(svc), "pv_queue_upload", 0, file=_upload())
+    # 2026-12-04 Task 5：上传替换落操作专属文件名（frame_NNN_<uuid4 hex>{ext}）
+    assert up["ok"] is True
+    assert up["path"].startswith("visuals/frame_000_") and up["path"].endswith(".png")
     sem.release()
     await bg
 
     assert provider.calls == []
     f = _frame_dict(task_dir, 0)
-    assert f["local_visual_path"] == "visuals/frame_000.png" and f["visual_url"] is None, "上传结果保留"
+    assert f["local_visual_path"] == up["path"] and f["visual_url"] is None, "上传结果保留"
     assert f["preview_state"] == "error" and _UPLOAD_MSG in f["preview_error"]
     assert _tagged_files(task_dir) == []
 
