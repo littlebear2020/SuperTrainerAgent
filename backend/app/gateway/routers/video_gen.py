@@ -63,6 +63,11 @@ _regen_inflight: dict[tuple[str, int], asyncio.Task] = {}
 _regen_visual_inflight: set[tuple[str, int]] = set()
 # 在途 preview-all 循环（task_id → asyncio.Task），防同任务批量预览叠加。
 _preview_all_running: dict[str, asyncio.Task] = {}
+# 任务级「启动中」标记（2026-12-04 预览按轮次结案与任务级入口防护计划 Task 1 / D11）：/recompose、/re-render、/render
+# 通过预检后在同一同步段登记，持有到 service 调用返回（此时管线已登记 svc._active_tasks）。预览两入口在与自身登记
+# 同一段同步代码里检查它 + _active_tasks——只查任务状态兜不住「预检通过 → 等远程探测/信号量（状态仍是 ready、
+# _active_tasks 尚无登记）→ 预览插入」的窗口。进程内结构，单 Gateway 进程下成立（GATEWAY_WORKERS 调大即失效）。
+_task_level_starting: set[str] = set()
 
 # 单镜重生入口规则（2026-11-29 计划 R-11）：帧有未解决错误（regen_failed_stage）时只接受
 # 覆盖该阶段的操作。任一时刻最多一个未解决错误，不会被非覆盖操作的失败覆盖。
@@ -2427,6 +2432,32 @@ async def reparse_course_storyboard(request: Request, task_id: str, body: Repars
     }
 
 
+def _task_preview_inflight(task_id: str) -> list[int]:
+    """同任务在途的单帧预览镜号（升序）。批量在途由调用方按任务级（``_preview_all_running``）另报、不逐帧展开：
+    批量循环的 ``_one`` 也会往 ``_preview_inflight`` 登记当前帧，逐帧展开会把一次批量说成零散的单帧预览。"""
+    return sorted(i for (t, i) in _preview_inflight if t == task_id)
+
+
+def _task_level_preview_guard_detail(task_id: str, action: str) -> str | None:
+    """任务级三入口的预览预检（D1）：同任务有预览在途 → 用户向 409 文案（批量在途 = 任务级口径；否则列单帧镜号，
+    1 基升序、「、」分隔）；无在途 → None。只认预览：audio_only / 批量配音不进本 guard（仍由既有 ``_regen_inflight``
+    预检按原文案拒绝）。文案要说清在等什么——批量可能持续数分钟。"""
+    if task_id in _preview_all_running:
+        return f"本任务正在批量生成预览图，请等待完成后再{action}"
+    frames = _task_preview_inflight(task_id)
+    if frames:
+        return f"第 {'、'.join(str(i + 1) for i in frames)} 镜正在生成预览图，请等待完成后再{action}"
+    return None
+
+
+def _task_level_pipeline_active(svc, task_id: str) -> bool:
+    """预览两入口的反向预检（D11）：任务级管线「启动中」（已过预检、service 尚未登记 ``_active_tasks``）或在途未完成。"""
+    if task_id in _task_level_starting:
+        return True
+    existing = svc._active_tasks.get(task_id)
+    return existing is not None and not existing.done()
+
+
 @router.post("/tasks/{task_id}/render")
 async def render_from_draft(
     request: Request,
@@ -2437,6 +2468,18 @@ async def render_from_draft(
     svc = _get_service(request)
     user_id = get_effective_user_id()
 
+    # 归属校验先于任何含镜号的 409 文案（防向非属主泄露「第 N 镜正在生成预览」）；不存在/非属主 → 404，与
+    # /recompose、/re-render 同口径。
+    task = await svc.get_task(task_id, user_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    # 任务级 × 预览互斥（D1/D11）：草稿渲染按「已有期望类型视觉」跳过帧，预览在途时启动会让刚预览的帧被跳过、
+    # worker 读到旧 payload 或占位。预检通过 → 同一同步段登记启动中（见 _task_level_starting）。
+    _preview_blocked = _task_level_preview_guard_detail(task_id, "开始渲染")
+    if _preview_blocked is not None:
+        raise HTTPException(status_code=409, detail=_preview_blocked)
+    _task_level_starting.add(task_id)
     try:
         await svc.resume_draft(task_id, user_id, frame_edits=body.frame_edits, quality_override=body.quality)
     except ValueError as e:
@@ -2444,6 +2487,9 @@ async def render_from_draft(
         # ValueError 契约同 recompose_task——用户向、无内部信息），不再吞成英文 generic。
         logger.warning("SEC-M12: render from draft rejected (task=%s): %s", task_id, e)
         raise HTTPException(status_code=409, detail=str(e))
+    finally:
+        # service 返回/抛错时管线要么已登记 _active_tasks、要么没启动——两种情况预览都可据此正确判定。
+        _task_level_starting.discard(task_id)
 
     return {"ok": True}
 
@@ -2489,6 +2535,12 @@ async def recompose_task(
     if any(k[0] == task_id for k in _regen_inflight):
         raise HTTPException(status_code=409, detail="有帧正在重新生成，请等待完成后再重新合成")
 
+    # 任务级 × 预览互斥（D1/D11）：预览在途时合成会读到预览提交前的 payload，worker 读本地文件缺帧即回落远程
+    # 地址或出占位。预检通过 → 同一同步段登记启动中（见 _task_level_starting），持有到 service 返回。
+    _preview_blocked = _task_level_preview_guard_detail(task_id, "重新合成")
+    if _preview_blocked is not None:
+        raise HTTPException(status_code=409, detail=_preview_blocked)
+    _task_level_starting.add(task_id)
     try:
         result = await svc.recompose_task(task_id, user_id)
     except ValueError as e:
@@ -2496,6 +2548,9 @@ async def recompose_task(
         # （parseUnavailableFrames）与具体原因展示依赖它——不再吞成英文 generic。
         logger.warning("SEC-M12: recompose rejected (task=%s): %s", task_id, e)
         raise HTTPException(status_code=409, detail=str(e))
+    finally:
+        # service 返回/抛错时管线要么已登记 _active_tasks、要么没启动。
+        _task_level_starting.discard(task_id)
 
     return result
 
@@ -2527,6 +2582,12 @@ async def re_render_task(
     if any(k[0] == task_id for k in _regen_inflight):
         raise HTTPException(status_code=409, detail="有帧正在重新生成，请等待完成后再重新生成画面")
 
+    # 任务级 × 预览互斥（D1/D11）：预览在途时重跑视觉会拾取预览提交前的分镜，收尾整份写回还会把刚提交的
+    # 预览结果还原成旧图。预检通过 → 同一同步段登记启动中，持有到 service 返回。
+    _preview_blocked = _task_level_preview_guard_detail(task_id, "重新生成画面")
+    if _preview_blocked is not None:
+        raise HTTPException(status_code=409, detail=_preview_blocked)
+    _task_level_starting.add(task_id)
     try:
         result = await svc.re_render_task(task_id, user_id)
     except ValueError as e:
@@ -2534,6 +2595,8 @@ async def re_render_task(
         msg = str(e)
         status = 422 if ("segments" in msg or "not supported" in msg) else 409
         raise HTTPException(status_code=status, detail=msg)
+    finally:
+        _task_level_starting.discard(task_id)
 
     return result
 
@@ -2579,6 +2642,10 @@ async def preview_frame_visual(request: Request, task_id: str, frame_index: int)
     # 批量配音在途不拦。被拒的请求不登记——前端同步 409 即时释放 pending（onSyncError）。
     if key in _regen_visual_inflight:
         raise HTTPException(status_code=409, detail="该镜正在重新生成画面，请等待完成后再生成预览图")
+    # 任务级 × 预览互斥反方向（D11）：任务级管线启动中/在途 → 409。与下方登记同一段同步代码（本段无 await），
+    # 只查任务状态兜不住「预检通过 → 等远程探测/信号量 → 预览插入」的窗口。命中不登记。
+    if _task_level_pipeline_active(svc, task_id):
+        raise HTTPException(status_code=409, detail="任务正在合成中，请等待完成后再生成预览图")
     _preview_inflight[key] = asyncio.create_task(_preview_frame_bg(svc, task_id, frame_index, user_id))
     return {"status": "started"}
 
@@ -2642,6 +2709,9 @@ async def preview_all_frames(request: Request, task_id: str):
     _blocked = sorted(i for i in pending if (task_id, i) in _regen_visual_inflight)
     if _blocked:
         raise HTTPException(status_code=409, detail=f"第 {'、'.join(str(i + 1) for i in _blocked)} 镜正在重新生成画面，请等待完成后再批量生成预览")
+    # 任务级 × 预览互斥反方向（D11）：与上方 already_running 检查、下方登记同一段同步代码（路由读盘不 await）。
+    if _task_level_pipeline_active(svc, task_id):
+        raise HTTPException(status_code=409, detail="任务正在合成中，请等待完成后再生成预览图")
     _preview_all_running[task_id] = asyncio.create_task(_preview_all_bg(svc, task_id, pending, user_id))
     return {"status": "started", "count": len(pending)}
 

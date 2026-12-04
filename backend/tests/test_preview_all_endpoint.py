@@ -49,6 +49,7 @@ async def test_preview_all_returns_started_count(tmp_path):
 
     class _Svc:
         _storage_dir = str(tmp_path)
+        _active_tasks: dict = {}  # 任务级 × 预览互斥反方向预检读取（D11）：无在途管线
 
         async def get_task(self, task_id, user_id):
             return _Task()
@@ -80,6 +81,7 @@ async def test_preview_all_already_done(tmp_path):
 
     class _Svc:
         _storage_dir = str(tmp_path)
+        _active_tasks: dict = {}  # 任务级 × 预览互斥反方向预检读取（D11）：无在途管线
 
         async def get_task(self, task_id, user_id):
             return _Task()
@@ -108,6 +110,7 @@ async def test_preview_all_dedup_already_running(tmp_path):
 
     class _Svc:
         _storage_dir = str(tmp_path)
+        _active_tasks: dict = {}  # 任务级 × 预览互斥反方向预检读取（D11）：无在途管线
 
         async def get_task(self, task_id, user_id):
             return _Task()

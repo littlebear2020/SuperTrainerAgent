@@ -54,6 +54,7 @@ async def test_preview_returns_started_immediately(tmp_path, monkeypatch):
 
     class _Svc:
         _storage_dir = str(tmp_path)
+        _active_tasks: dict = {}  # 任务级 × 预览互斥反方向预检读取（D11）：无在途管线
 
         async def get_task(self, task_id, user_id):
             return _Task()
@@ -82,6 +83,7 @@ async def test_preview_validation_still_synchronous_400(tmp_path):
 
     class _Svc:
         _storage_dir = str(tmp_path)
+        _active_tasks: dict = {}  # 任务级 × 预览互斥反方向预检读取（D11）：无在途管线
 
         async def get_task(self, task_id, user_id):
             return _Task()
@@ -103,6 +105,7 @@ async def test_preview_inflight_dedup(tmp_path, monkeypatch):
 
     class _Svc:
         _storage_dir = str(tmp_path)
+        _active_tasks: dict = {}  # 任务级 × 预览互斥反方向预检读取（D11）：无在途管线
 
         async def get_task(self, task_id, user_id):
             return _Task()
