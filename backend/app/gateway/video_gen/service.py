@@ -1983,23 +1983,27 @@ class VideoGenService(BaseTaskService):
         self,
         task_dir: Path,
         updater: Callable[[dict], None],
-    ) -> None:
+    ) -> bool:
         """Thread-safe + atomic storyboard.json update.
 
         1. Lock (prevent _generate_draft_audio and _on_frame_done concurrent writes)
         2. Read latest from disk (prevent Lost Update)
         3. Apply updater function (modify only target fields)
         4. Atomic write-back (tmp + rename, prevent SSE reading half-written file)
+
+        返回是否真正执行了 updater（2026-12-04 Task 4）：文件不存在 → ``False``（静默返回语义不变）；
+        其余调用方忽略返回值即零变化。单帧预览据此区分「已提交 / 未执行」——未执行不得按成功返回。
         """
         sb_path = task_dir / "storyboard.json"
         if not sb_path.exists():
-            return
+            return False
         async with self._sb_write_lock:
             data = json.loads(sb_path.read_text(encoding="utf-8"))
             updater(data)
             tmp_path = sb_path.with_suffix(".json.tmp")
             tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp_path.replace(sb_path)
+        return True
 
     async def _add_frame(self, task_id: str, user_id: str, frame: dict, index: int | None = None) -> None:
         """M-UX: insert a frame (append if index None/out-of-range) + reindex 0..N continuous.
@@ -4844,6 +4848,8 @@ class VideoGenService(BaseTaskService):
         _frame_index = frame_index
         _url = url
         _local_rel = _rel
+        # D6（2026-12-04 Task 4）：存本地失败的帧按失败处理，不得出现「done + 只有临时地址」的组合。
+        _localize_failed = _local_rel is None
         superseded: list[str | None] = [None]
         _old_local: list[str | None] = [None]
 
@@ -4857,13 +4863,16 @@ class VideoGenService(BaseTaskService):
                 # D6 提交点复核：输入组不同 → input；只有视觉组不同 → visual（两组都不同按 input）。不写任何字段。
                 superseded[0] = "input" if now[: len(_PREVIEW_FINGERPRINT_INPUT_KEYS)] != fingerprint[: len(_PREVIEW_FINGERPRINT_INPUT_KEYS)] else "visual"
                 return
+            if _localize_failed:
+                # D6：存本地失败保留旧图（不写视觉三字段），如实落 error 终态；不标 dirty、不返回 URL。
+                disk["preview_state"] = "error"
+                disk["preview_error"] = "预览图已生成但保存到本地失败，请重试"
+                disk["preview_state_at"] = datetime.now(UTC).isoformat()
+                return
             _old_local[0] = disk.get("local_visual_path")
             disk["visual_url"] = _url
             disk["visual_type"] = "image"
-            # P1-E7: 本地化成功 → 写新路径（worker local 优先用新预览图）；
-            # 失败（_rel=None）→ 不动旧 local，visual_url 已是新版供 worker 兜底下载。
-            if _local_rel:
-                disk["local_visual_path"] = _local_rel
+            disk["local_visual_path"] = _local_rel
             disk.pop("preview_error", None)  # 重生成功清除旧错误
             # preview_state 状态机（2026-09-07）：与 visual_url 同一次 _update_storyboard
             # 落盘——前端同一次轮询拿到 done+新 URL，visualVersion 变化触发 <img> 重取。
@@ -4872,16 +4881,32 @@ class VideoGenService(BaseTaskService):
             disk["preview_state"] = "done"
             disk["preview_state_at"] = datetime.now(UTC).isoformat()
 
-        await self._update_storyboard(task_dir, _updater)
+        def _unlink_localized() -> None:
+            if not _local_rel:
+                return
+            try:
+                (task_dir / _local_rel).unlink(missing_ok=True)
+            except OSError:
+                logger.warning("unlink preview artifact failed: %s", _local_rel, exc_info=True)
+
+        try:
+            applied = await self._update_storyboard(task_dir, _updater)
+        except Exception:
+            # 提交抛错（读盘 / 写盘失败）：删除刚本地化的文件再原样上抛，不留孤儿（P6）。
+            _unlink_localized()
+            raise
+        if not applied:
+            # 分镜文件在生成后被删（整份消失）：未执行即未提交——删文件、抛让位异常，不标 dirty、不返回 URL。
+            _unlink_localized()
+            raise PreviewSupersededError("分镜数据已不存在，本次预览未应用")
         if superseded[0]:
             # 让位：刚本地化的文件是孤儿，立即删；错误由调用方（_preview_frame_bg / _preview_all_bg._one
             # 的 except）经 _write_preview_error 落 preview_state=error 终态，不让前端等到超时。
-            if _local_rel:
-                try:
-                    (task_dir / _local_rel).unlink(missing_ok=True)
-                except OSError:
-                    logger.warning("unlink superseded preview failed: %s", _local_rel, exc_info=True)
+            _unlink_localized()
             raise PreviewSupersededError(PREVIEW_SUPERSEDED_INPUT_MESSAGE if superseded[0] == "input" else PREVIEW_SUPERSEDED_VISUAL_MESSAGE)
+        if _localize_failed:
+            # 错误终态已在上面的 updater 落盘；不标 dirty、不返回 URL（调用方按失败处理）。
+            return None
         if _local_rel:
             # 旧文件按全帧引用检查后清理：仍被其他帧引用则保留（缓存 segment 由它编码而来）；用户上传/embedded 不删
             _delete_unreferenced_ai_visual(task_dir, _old_local[0])

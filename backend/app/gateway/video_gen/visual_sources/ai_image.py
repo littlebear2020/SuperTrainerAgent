@@ -274,6 +274,7 @@ async def _localize_image(url: str, frame, task_dir: Path, *, asset_tag: str | N
     visuals_dir.mkdir(parents=True, exist_ok=True)
 
     if url.startswith("data:"):
+        rel: str | None = None
         try:
             header, b64 = url.split(",", 1)
             mime = header[5:].split(";")[0]
@@ -283,6 +284,12 @@ async def _localize_image(url: str, frame, task_dir: Path, *, asset_tag: str | N
             return rel
         except Exception:
             logger.warning("localize data-uri image failed for frame %d", frame.index, exc_info=True)
+            # 2026-12-04 Task 4：异常路径删除本次目标文件（rel 已算出即可精确定位），不留半写残片。
+            if rel is not None:
+                try:
+                    (task_dir / rel).unlink(missing_ok=True)
+                except OSError:
+                    logger.warning("cleanup partial data-uri image failed: %s", rel, exc_info=True)
             return None
 
     rel = tagged_visual_name("img", frame.index, asset_tag, ".png")
