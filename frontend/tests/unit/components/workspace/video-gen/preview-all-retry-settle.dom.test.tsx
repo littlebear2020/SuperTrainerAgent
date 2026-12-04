@@ -243,11 +243,15 @@ describe("批量预览重试：乐观清旧错、轮询到本轮结果（2026-12
     expect(unresolvedPreviewCount(cachedFrames())).toBe(3);
     expect(container.textContent ?? "").toContain("批量生成预览中");
 
-    // 服务端盘面：后台任务已清旧错、尚未出图 → 放行回读，批量仍未结案
-    h.board = board([frame(0), frame(1), frame(2)]);
+    // 竞态窗口：回读抢先落地时后端后台任务**尚未**清错（盘面仍是旧错误）——不得把乐观清错盖回去
     h.releaseGate?.();
     h.gate = null;
     await flush();
+    expect(unresolvedPreviewCount(cachedFrames())).toBe(3);
+
+    // 后台任务清旧错落盘 → 下一轮轮询仍未出图，保持未结案
+    h.board = board([frame(0), frame(1), frame(2)]);
+    await advance(3000);
     expect(unresolvedPreviewCount(cachedFrames())).toBe(3);
 
     // 轮询继续：结果到达后 unresolved 归零、批量结束
