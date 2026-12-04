@@ -409,6 +409,24 @@ describe("分镜页单帧预览：按轮次结案 + 受理确认窗 + 预览时�
     expect(h.toastSuccess).not.toHaveBeenCalled();
   });
 
+  it("⑨ 旧后端（无 preview_state 状态机）+ POST 响应丢失 + 10 秒内画面指纹变化 → 按旧后端已写回结案，不判未送达", async () => {
+    h.board = board([frame(0, { visual_url: "http://x/old0.png" })]); // 旧后端：从不写 preview_state
+    await mount();
+    vi.mocked(previewFrame).mockRejectedValueOnce(
+      new TypeError("Failed to fetch"),
+    );
+
+    await clickPreview(0);
+    expect(isTracked(0)).toBe(true);
+
+    setServerFrame(0, { visual_url: "http://x/new0.png" }); // 旧后端直接写回新图（指纹变化、仍无状态）
+    await advance(3000);
+
+    expect(isTracked(0)).toBe(false);
+    expect(h.toastError).toHaveBeenCalledWith("后端需升级以获得预览状态跟踪");
+    expect(h.toastError).not.toHaveBeenCalledWith(UNDELIVERED_TEXT);
+  });
+
   it("⑤ already_running 返回 started_at：读到 preview_state_at ≥ started_at 的终态即结案", async () => {
     h.board = board([
       frame(0, {

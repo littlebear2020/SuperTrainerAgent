@@ -158,7 +158,7 @@ export interface StoryboardFrameData {
   preview_state?: "running" | "done" | "error";
   /** 预览状态时间戳（ISO UTC，服务端时钟）：2026-12-04 起 running 与终态都写——前端只认 preview_state_at ≥ 本轮
    *  started_at 的终态（按轮次结案）。旧后端/批量留下的存量终态可能没有。 */
-  preview_state_at?: string;
+  preview_state_at?: string | null;
   /** 单帧重生状态（202 异步化，Task 4）：running=在途，done=成功，error=失败（regen_error 附消息）。 */
   regen_state?: "running" | "done" | "error";
   regen_error?: string | null;
