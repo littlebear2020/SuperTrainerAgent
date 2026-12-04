@@ -688,7 +688,13 @@ export function usePreviewFrame(
 /** M1-2: bulk-generate previews for all frames lacking visual_url. */
 export function usePreviewAll(
   taskId: string,
-  opts?: { onStarted?: () => void },
+  opts?: {
+    /** 批量受理回调：携带点击时各待生成帧的旧错误快照（error + preview_state_at），页面在批量进行中
+     *  按它持续兜底清错（回读可能抢在后端后台任务清错之前把旧错误带回来）。 */
+    onStarted?: (
+      staleErrors: Map<number, { error: string | null; at: string | null }>,
+    ) => void;
+  },
 ) {
   const qc = useQueryClient();
   return useMutation({
@@ -697,52 +703,29 @@ export function usePreviewAll(
       // 2026-12-04 Task 3（D4）：重试先乐观清旧 preview_error——修前后端重试不清旧错、前端把
       // 「有 preview_error」当已结案（unresolvedPreviewCount=0），点「失败 N 帧，点击重试」后
       // 批量 banner 立刻消失、轮询停，新图要刷新才出现。只清「无 visual_url 且非用户上传」的帧
-      // （与 pendingPreviewFrames 同一判据）；
-      // 竞态（OCR R1）：后端清错在后台任务里，invalidate 的回读若抢在写盘之前落地，会把旧错误原样
-      // 盖回来——回读落地后只对「仍是点击时那条旧错误（文案 + 时间戳都未变）」的帧再清一次；
-      // 本轮新写的错误文案/时间戳不同，保留（无差别清会抹掉本轮失败）。
+      // （与 pendingPreviewFrames 同一判据）。
+      // 竞态（OCR R1/R2）：后端清错在后台任务里，回读可能在写盘前落地并把旧错误带回来——点击时快照
+      // 交给页面，在批量进行中的每次数据更新上持续兜底（只清「文案 + preview_state_at 都未变」的旧错误；
+      // 本轮新写的错误/新时间戳、有图、帧消失即从快照移除）。
       const stale = new Map<
         number,
         { error: string | null; at: string | null }
       >();
-      const clearPendingErrors = (
-        data: StoryboardData | undefined,
-        onlyStale: boolean,
-      ): StoryboardData | undefined => {
-        if (!data?.frames) return data;
-        let next = data;
-        for (const idx of pendingPreviewFrames(data.frames)) {
-          const f = data.frames.find((fr) => fr.index === idx);
-          const error = f?.preview_error ?? null;
-          const at = f?.preview_state_at ?? null;
-          if (!onlyStale) {
-            stale.set(idx, { error, at });
-            next = clearFramePreviewError(next, idx) ?? next;
-            continue;
-          }
-          const before = stale.get(idx);
-          if (
-            before &&
-            before.error !== null &&
-            before.error === error &&
-            before.at === at
-          ) {
-            next = clearFramePreviewError(next, idx) ?? next;
-          }
+      qc.setQueryData<StoryboardData>([STORYBOARD_KEY, taskId], (old) => {
+        if (!old?.frames) return old;
+        let next = old;
+        for (const idx of pendingPreviewFrames(old.frames)) {
+          const f = old.frames.find((fr) => fr.index === idx);
+          stale.set(idx, {
+            error: f?.preview_error ?? null,
+            at: f?.preview_state_at ?? null,
+          });
+          next = clearFramePreviewError(next, idx) ?? next;
         }
         return next;
-      };
-      qc.setQueryData<StoryboardData>([STORYBOARD_KEY, taskId], (old) =>
-        clearPendingErrors(old, false),
-      );
-      opts?.onStarted?.();
-      void qc
-        .invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] })
-        .then(() => {
-          qc.setQueryData<StoryboardData>([STORYBOARD_KEY, taskId], (old) =>
-            clearPendingErrors(old, true),
-          );
-        });
+      });
+      opts?.onStarted?.(stale);
+      void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
     },
     onError: (err) => {
       toast.error(
