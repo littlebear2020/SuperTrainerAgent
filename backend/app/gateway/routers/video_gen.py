@@ -88,6 +88,11 @@ class _RegenStarting(asyncio.Future):
     判占位必须用本类型而非 isinstance(asyncio.Future)。"""
 
 
+# 单帧预览的同款占位（2026-12-04 预览按轮次结案计划 D2）：先到的 /preview 请求正在写 running。
+# 类型标记区分「占位（尚未写 running）」与真实 bg 任务 / 批量 _one 登记的当前任务。
+_PreviewStarting = _RegenStarting
+
+
 def _regen_error_text(frame_index: int, stage: str | None, exc: BaseException | str) -> str:
     """regen_error 文案：镜号 + 阶段 + to_user_message 映射后的原因（不再拼 `类型名: 原文`）。"""
     label = _REGEN_STAGE_LABELS.get(stage or "", "重生失败")
@@ -2653,12 +2658,29 @@ async def preview_frame_visual(request: Request, task_id: str, frame_index: int)
     except ValueError as e:
         logger.info("SEC-M12: frame preview rejected (task=%s frame=%d): %s", task_id, frame_index, e)
         raise HTTPException(status_code=400, detail="Frame is not previewable")
-    # 条目 35（2026-09-12）：写入口失效重置——崩溃滞留 >10min 的 running 落盘置
-    # error + 可重试文案（GET 轮询只折算不落盘；无时间戳旧数据不触发）。
-    await svc._expire_stale_running_state(task_id, frame_index, user_id, state_key="preview_state", error_key="preview_error", message=STALE_PREVIEW_RESET_MESSAGE)
     key = (task_id, frame_index)
-    if key in _preview_inflight:
-        return {"status": "already_running"}
+    entry = _preview_inflight.get(key)
+    if entry is not None:
+        # 他标签页/刷新场景：返回该帧当前 running 的 preview_state_at 作为 started_at，供前端按轮次判终态。
+        # entry 若是占位 Future，说明先到的请求还在写 running——等它写完拿真实 started_at；它写失败会撤掉
+        # 登记，本请求改走正常路径（沿用重生入口 _RegenStarting 的形态与取消处理）。
+        started_at = None
+        if isinstance(entry, _PreviewStarting) and not entry.done():
+            try:
+                started_at = await entry
+            except asyncio.CancelledError:
+                # 本请求自己被取消时，await 也会把占位 Future 置为 cancelled——两者要分开：
+                # 只有"占位被别的等待方取消、本请求没有待处理取消"才按未拿到处理，否则照常上抛。
+                if entry.cancelled() and not asyncio.current_task().cancelling():
+                    started_at = None
+                else:
+                    raise
+            if started_at is None:
+                entry = None  # 先到的请求写 running 失败并撤掉了登记：本请求改走正常路径
+        if entry is not None:
+            # 开头的 storyboard 快照可能早于在途请求写 running：started_at 按盘面现值
+            return {"status": "already_running", "started_at": started_at or _preview_started_at(task_dir / "storyboard.json", frame_index)}
+
     # D4：同帧画面重生在途 → 409（检查与登记之间不得有 await）。只认画面在途集合：audio_only /
     # 批量配音在途不拦。被拒的请求不登记——前端同步 409 即时释放 pending（onSyncError）。
     if key in _regen_visual_inflight:
@@ -2667,23 +2689,51 @@ async def preview_frame_visual(request: Request, task_id: str, frame_index: int)
     # 只查任务状态兜不住「预检通过 → 等远程探测/信号量 → 预览插入」的窗口。命中不登记。
     if _task_level_pipeline_active(svc, task_id):
         raise HTTPException(status_code=409, detail="任务正在合成中，请等待完成后再生成预览图")
-    _preview_inflight[key] = asyncio.create_task(_preview_frame_bg(svc, task_id, frame_index, user_id))
-    return {"status": "started"}
+
+    # 占位登记必须先于任何 await（失效重置 / 写 running）：否则检查与登记之间有让出点，两个并发请求
+    # 会各自写一次 running（preview_state_at 被覆盖、started_at 与帧不符）并派发两个 bg（重复计费）。
+    # setdefault 原子完成「检查 + 登记」。
+    placeholder = _PreviewStarting()
+    if _preview_inflight.setdefault(key, placeholder) is not placeholder:
+        raise HTTPException(status_code=409, detail="该镜正在生成预览图，请稍候再试")
+    try:
+        # 条目 35（2026-09-12）：写入口失效重置——崩溃滞留 >10min 的 running 落盘置 error + 可重试文案
+        # （GET 轮询只折算不落盘；无时间戳旧数据不触发）。在途帧不经过这里（上方 already_running 已返回）。
+        await svc._expire_stale_running_state(task_id, frame_index, user_id, state_key="preview_state", error_key="preview_error", message=STALE_PREVIEW_RESET_MESSAGE)
+        # D2（2026-12-04 预览按轮次结案）：派发前同步写 running（含 preview_state_at、清旧 preview_error），该时间戳
+        # 即本次预览的身份（started_at）——前端只认 preview_state_at ≥ 它的终态，上一轮的 done/error 不再提前结案；
+        # POST 响应丢失时也有 running 可供受理确认。bg 内不再写 running。
+        started_at = await svc._set_preview_state(task_id, frame_index, user_id, "running")
+        if not placeholder.done():  # 等待方被取消会把占位置为 cancelled，此时 set_result 会抛 InvalidStateError
+            placeholder.set_result(started_at)
+        _preview_inflight[key] = asyncio.create_task(_preview_frame_bg(svc, task_id, frame_index, user_id))
+    except BaseException:
+        if _preview_inflight.get(key) is placeholder:
+            _preview_inflight.pop(key, None)
+        if not placeholder.done():
+            placeholder.set_result(None)
+        raise
+    return {"status": "started", "started_at": started_at}
+
+
+def _preview_started_at(sb_path: Path, frame_index: int) -> str | None:
+    """帧当前 running 的 preview_state_at（already_running 响应用）；非 running / 不可读 → None。"""
+    try:
+        data = json.loads(sb_path.read_text(encoding="utf-8"))
+        _f = data["frames"][frame_index]
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return None
+    return _f.get("preview_state_at") if isinstance(_f, dict) and _f.get("preview_state") == "running" else None
 
 
 async def _preview_frame_bg(svc, task_id: str, frame_index: int, user_id: str) -> None:
     """后台单帧预览：成功由 _generate_frame_preview 写 visual_url；失败写 preview_error；
-    无论如何清理在途登记。"""
+    无论如何清理在途登记。running 由路由在派发前同步写（D2），这里不再写。"""
     # 2026-09-01 计费修复：端点直建的后台任务不经 _wrap_pipeline（唯一 ctx 设置点），
     # 付费生图成无主行（task_id IS NULL）。在此补记账上下文——create_task 的
     # context 副本私有，task 结束自动隔离，无需 reset。
     set_llm_accounting_context(task_id, user_id, domain="video_gen")
     try:
-        # preview_state 状态机（2026-09-07）：开始即写 running（并清旧 preview_error）——
-        # 前端不再用「visual_url 存在」推断结案（重生已有图的帧会点击瞬间误结案）。
-        # 批量路径（_preview_all_bg 直调 _generate_frame_preview）不写：批量结案走
-        # unresolved 口径不读 preview_state，也免 12 并发每帧多一次整文件写。
-        await svc._set_preview_state(task_id, frame_index, user_id, "running")
         await svc._generate_frame_preview(task_id, frame_index, user_id)
     except Exception as e:
         logger.warning("frame preview failed (task %s frame %d): %s", task_id, frame_index, e)

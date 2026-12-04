@@ -89,7 +89,7 @@ async def test_task_level_entry_rejected_while_frame_preview_in_flight(tmp_path,
     preview_p = _GateProvider()
     svc, _task_dir = _svc(tmp_path, tid, [_fr(i) for i in range(3)], preview_provider=preview_p, regen_provider=_GateProvider())
     req = _make_route_request(svc)
-    assert await preview_frame_visual(req, tid, 1) == {"status": "started"}
+    assert (await preview_frame_visual(req, tid, 1))["status"] == "started"
     await asyncio.wait_for(preview_p.entered.wait(), _WAIT)
     pipeline = _stub_task_level(svc)
 
@@ -185,7 +185,7 @@ async def test_preview_entries_rejected_while_task_level_pipeline_starting(tmp_p
         await _drain(_preview_all_running, tid)
 
     assert tid not in _starting(), "service 返回即摘启动中标记"
-    assert await preview_frame_visual(req, tid, 2) == {"status": "started"}, "管线已登记后预览恢复受理"
+    assert (await preview_frame_visual(req, tid, 2))["status"] == "started", "管线已登记后预览恢复受理"
     await _drain(_preview_inflight, (tid, 2))
     assert preview_p.calls == ["p2"]
 
@@ -217,7 +217,7 @@ async def test_preview_entries_rejected_while_task_pipeline_active(tmp_path):
         await asyncio.gather(active, return_exceptions=True)
         preview_p.release.set()
 
-    assert await preview_frame_visual(req, "tl_active", 2) == {"status": "started"}, "管线结束后预览恢复受理"
+    assert (await preview_frame_visual(req, "tl_active", 2))["status"] == "started", "管线结束后预览恢复受理"
     await _drain(_preview_inflight, ("tl_active", 2))
     assert preview_p.calls == ["p2"]
 
@@ -339,7 +339,7 @@ async def test_render_returns_404_for_non_owner_even_with_preview_in_flight(tmp_
     preview_p = _GateProvider()
     svc, _task_dir = _svc(tmp_path, "tl_owner", [_fr(i) for i in range(3)], preview_provider=preview_p, regen_provider=_GateProvider())
     req = _make_route_request(svc)
-    assert await preview_frame_visual(req, "tl_owner", 1) == {"status": "started"}
+    assert (await preview_frame_visual(req, "tl_owner", 1))["status"] == "started"
     await asyncio.wait_for(preview_p.entered.wait(), _WAIT)
     svc.get_task = AsyncMock(return_value=None)  # 非属主：repo.get(task_id, user_id) 查不到
     pipeline = _stub_task_level(svc)

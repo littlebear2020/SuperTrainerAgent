@@ -2,8 +2,9 @@
 
 修前缺陷：重新生成已有预览图的帧，前端用「visual_url 存在」判结案 → 点击瞬间误结案
 （spinner 秒停+假成功 toast+停轮询），后端新图永远拉不回（docs/plans/2026-09-07-preview-regen-stale-image-plan.md）。
-本文件锁后端三写入点：_preview_frame_bg 开始写 running；_generate_frame_preview 成功
-分支写 done（与 visual_url 同批落盘）；_write_preview_error 写 error（旧 visual_url 保留）。
+本文件锁后端三写入点：路由 preview_frame_visual 派发前同步写 running（2026-12-04 D2 起；此前由
+_preview_frame_bg 开始时写）；_generate_frame_preview 成功分支写 done（与 visual_url 同批落盘）；
+_write_preview_error 写 error（旧 visual_url 保留）。
 
 harness 参考 test_preview_async_endpoint.py（__new__ + 手设 _sb_write_lock/_storage_dir）。
 """
@@ -42,8 +43,12 @@ def _clean_preview_inflight():
 
 
 @pytest.mark.asyncio
-async def test_preview_bg_success_running_then_done(tmp_path, monkeypatch):
-    """成功全流程：生成期间 storyboard.json 可见 running；终值 done+visual_url 同批、无 preview_error。"""
+async def test_preview_route_writes_running_then_bg_completes_done(tmp_path, monkeypatch):
+    """成功全流程（2026-12-04 D2：running 由路由受理时同步写，bg 不再写）：路由返回时 storyboard.json 已见
+    running 且 preview_state_at 等于 202 的 started_at；生成期间在途标记对前端轮询可见；终值 done+visual_url 同批、
+    无 preview_error、preview_state_at 刷新为更晚时间戳。"""
+    from unittest.mock import AsyncMock
+
     from app.gateway.routers import video_gen as vg
     from app.gateway.video_gen import service as svc_mod
     from app.gateway.video_gen.service import VideoGenService
@@ -55,6 +60,9 @@ async def test_preview_bg_success_running_then_done(tmp_path, monkeypatch):
     svc._storage_dir = str(tmp_path)
     svc._sb_write_lock = asyncio.Lock()
     svc._config = SimpleNamespace(ai_image_provider="seedream")
+    svc.get_task = AsyncMock(return_value=SimpleNamespace(status="draft"))
+    svc._active_tasks = {}
+    svc._expire_stale_running_state = AsyncMock()
 
     class _Repo:
         async def get(self, task_id, user_id=None):
@@ -84,13 +92,26 @@ async def test_preview_bg_success_running_then_done(tmp_path, monkeypatch):
         return await real_gen(task_id, frame_index, user_id)
 
     svc._generate_frame_preview = _spy
-    await vg._preview_frame_bg(svc, "vg_done", 0, "test-user-autouse")
+
+    class _Req:
+        class app:
+            class state:
+                video_gen_service = svc
+
+    resp = await vg.preview_frame_visual(_Req(), "vg_done", 0)
+
+    assert resp["status"] == "started"
+    accepted = _read_frame(task_dir)
+    assert accepted.get("preview_state") == "running", "路由返回时盘面须已是 running（受理即可见）"
+    assert resp["started_at"] == accepted.get("preview_state_at"), "started_at = 受理时写入的 preview_state_at"
+    await asyncio.wait_for(vg._preview_inflight[("vg_done", 0)], 5)
 
     assert observed["during"].get("preview_state") == "running", "生成期间在途标记必须对前端轮询可见"
     final = _read_frame(task_dir)
     assert final["preview_state"] == "done"
     assert final["visual_url"] == "http://x/new.png"
     assert "preview_error" not in final
+    assert final["preview_state_at"] > resp["started_at"], "成功终态刷新 preview_state_at（同格式 ISO 串可直接比大小）"
     assert ("vg_done", 0) not in vg._preview_inflight
 
 

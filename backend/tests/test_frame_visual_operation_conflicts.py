@@ -158,7 +158,7 @@ async def test_visual_regen_rejected_while_frame_preview_in_flight(tmp_path):
     preview_p, regen_p = _GateProvider(), _GateProvider()
     svc, task_dir = _svc(tmp_path, "vc_p2r", [_fr(i) for i in range(3)], preview_provider=preview_p, regen_provider=regen_p)
     req = _make_route_request(svc)
-    assert await preview_frame_visual(req, "vc_p2r", 1) == {"status": "started"}
+    assert (await preview_frame_visual(req, "vc_p2r", 1))["status"] == "started"
     await asyncio.wait_for(preview_p.entered.wait(), _WAIT)
 
     with pytest.raises(HTTPException) as ei:
@@ -251,7 +251,7 @@ async def test_preview_entries_start_normally_when_only_audio_regen_in_flight(tm
     await asyncio.wait_for(tts.entered.wait(), _WAIT)
     assert ("vc_audio", 1) not in _visual(), "audio_only 不登记画面在途集合"
 
-    assert await preview_frame_visual(req, "vc_audio", 1) == {"status": "started"}, "配音重生在途不得挡同帧预览"
+    assert (await preview_frame_visual(req, "vc_audio", 1))["status"] == "started", "配音重生在途不得挡同帧预览"
     await _drain(_preview_inflight, ("vc_audio", 1))
     tts.release.set()
     await _drain(_regen_inflight, ("vc_audio", 1))
@@ -297,9 +297,9 @@ async def test_different_frames_preview_concurrently_and_same_frame_dedupes(tmp_
     regen_p = _GateProvider()
     svc, task_dir = _svc(tmp_path, "vc_conc", [_fr(i) for i in range(4)], preview_provider=counting, regen_provider=regen_p)
     req = _make_route_request(svc)
-    assert await preview_frame_visual(req, "vc_conc", 0) == {"status": "started"}
-    assert await preview_frame_visual(req, "vc_conc", 0) == {"status": "already_running"}, "同帧重复预览仍 already_running"
-    assert await preview_frame_visual(req, "vc_conc", 1) == {"status": "started"}
+    assert (await preview_frame_visual(req, "vc_conc", 0))["status"] == "started"
+    assert (await preview_frame_visual(req, "vc_conc", 0))["status"] == "already_running", "同帧重复预览仍 already_running"
+    assert (await preview_frame_visual(req, "vc_conc", 1))["status"] == "started"
     await asyncio.wait_for(counting.entered_all.wait(), _WAIT)
     assert counting.max_in_flight == 2, "不同帧预览须能同时进入 Provider"
 
