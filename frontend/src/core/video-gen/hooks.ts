@@ -673,8 +673,7 @@ export function usePreviewFrame(
             : `服务异常（${status}），正在确认预览是否已受理…`,
         );
       } else {
-        // 未接确认窗的调用方：维持旧行为（立即释放）
-        opts?.onSyncError?.(i);
+        // 未接确认窗的调用方：维持修前行为——非 4xx 不释放（服务端可能已启动），交后续轮询结案 / 5 分钟超时兜底
         toast.error(
           `预览图生成失败：${err instanceof Error ? err.message : "未知错误"}`,
         );

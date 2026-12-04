@@ -65,7 +65,9 @@ export function isRegenResolved(
  * 本轮受理。已受理 = 帧 running，或 已终态 且 时间戳**严格晚于**点击时的基线。
  * - 严格大于：回读到与点击时相同的终态 = 数据未变（上一轮结果），不得当本轮；
  * - 基线缺失（点击时该帧没有任何时间戳：从未预览/重生过，或批量留下的无时间戳终态）：带时间戳的终态即算本轮，
- *   无时间戳的存量终态不算（不得假成功）。
+ *   无时间戳的存量终态不算（不得假成功）。已知边界：他标签页在点击前刚写完、本地缓存尚未刷新的带时间戳终态也会
+ *   被当成本轮——图确实换过（只是未必由本次点击触发），宁可如此也不把已付费的结果判成「未送达」；只读一个时间戳
+ *   分不出这两种情况，不为此加「必须先看到 running」的前提（轮次在两次轮询间走完的正常受理会被误杀）。
  * 基线只在这里用，**不得**传给 isRegenResolved / isPreviewResolved（其 ≥ 会把上一轮终态当本轮）。
  * 两个时间戳都来自服务端时钟。
  */
@@ -162,8 +164,11 @@ export function regenFailureHint(frame: {
   return "请重新生成";
 }
 
-/** 受理确认窗（2026-12-04 D3）：重生 POST 响应丢失后等这么久仍只回读到点击时的旧状态 → 判未受理，释放并提示失败。 */
-export const REGEN_CONFIRM_WINDOW_MS = 10_000;
+/**
+ * 受理确认窗时长（2026-12-04 D3）：预览与重生共用同一个语义（都依赖 3s 轮询节奏与 isAcceptedAfterBaseline）——
+ * POST 响应丢失后等这么久仍只回读到点击时的旧状态 → 判未受理，释放并提示。两页必须同步，勿分叉成两个常量。
+ */
+export const ACCEPT_CONFIRM_WINDOW_MS = 10_000;
 
 /** 服务端 GET 侧把 >10min 的 running 折算为 error 的窗口（`fold_stale_running_states`）。 */
 export const REGEN_SERVER_FOLD_MS = 600_000;

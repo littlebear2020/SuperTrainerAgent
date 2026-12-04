@@ -76,10 +76,12 @@ import {
   isPreviewResolved,
   isPreviewTimedOut,
   pendingPreviewFrames,
-  PREVIEW_CONFIRM_WINDOW_MS,
   unresolvedPreviewCount,
 } from "@/core/video-gen/previewAll";
-import { isAcceptedAfterBaseline } from "@/core/video-gen/regenTrack";
+import {
+  ACCEPT_CONFIRM_WINDOW_MS,
+  isAcceptedAfterBaseline,
+} from "@/core/video-gen/regenTrack";
 import { deriveDisplayGroups } from "@/core/video-gen/scene-groups";
 import type {
   ShotDirectionData,
@@ -784,6 +786,18 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
   const previewClickBaselineRef = useRef(
     new Map<number, string | null | undefined>(),
   );
+  // D14（2026-12-04）：本地时钟状态（声明在此——确认窗回调要推进它；5s 定时器 effect 在批量状态声明之后）。
+  const [previewClock, setPreviewClock] = useState(() => Date.now());
+  // 确认期限的精确唤醒：previewClock 每 5s 一拍、相位与点击无关，只靠它「未送达」要到 10~15s 之间才提示；
+  // 开窗时预约一次性定时器在期限那一刻推进时钟（结案 / 卸载时清掉）。
+  const previewConfirmTimersRef = useRef(
+    new Map<number, ReturnType<typeof setTimeout>>(),
+  );
+  const dropPreviewConfirm = useCallback((i: number) => {
+    previewConfirmRef.current.delete(i);
+    clearTimeout(previewConfirmTimersRef.current.get(i));
+    previewConfirmTimersRef.current.delete(i);
+  }, []);
   // 条目 34（2026-09-12 缺陷批）：旧后端（无 preview_state 状态机）探测——
   // track 时记画面指纹基线，轮询中指纹变化且 preview_state 持续缺席 →
   // 旧后端已写回新图，按画面已更新结案（提示页面级一次）。
@@ -793,7 +807,7 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
     (i: number) => {
       previewStartedAtRef.current.set(i, Date.now());
       previewAnchorRef.current.delete(i);
-      previewConfirmRef.current.delete(i);
+      dropPreviewConfirm(i);
       {
         const before = qc
           .getQueryData<StoryboardData>([STORYBOARD_KEY, taskId])
@@ -812,7 +826,7 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
       );
       trackPreviewRaw(i);
     },
-    [trackPreviewRaw, qc, taskId],
+    [trackPreviewRaw, qc, taskId, dropPreviewConfirm],
   );
   // 预览结案的统一收口：删起始时间 / 锚点 / 确认窗 / 指纹基线 + 释放 pending——release effect 内各处与同步 4xx 的
   // onSyncError 共用（给结案路径补清理时只改这一处）。
@@ -820,28 +834,33 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
     (i: number) => {
       previewStartedAtRef.current.delete(i);
       previewAnchorRef.current.delete(i);
-      previewConfirmRef.current.delete(i);
+      dropPreviewConfirm(i);
       previewClickBaselineRef.current.delete(i);
       previewBaselineRef.current.delete(i);
       releasePreview(i);
     },
-    [releasePreview],
+    [releasePreview, dropPreviewConfirm],
   );
   // 2026-12-04 D2：202 受理——记本轮锚点（started / already_running 都带 started_at）。
   const handlePreviewAccepted = useCallback(
     (i: number, accepted: PreviewAccepted) => {
       previewAnchorRef.current.set(i, accepted.started_at ?? null);
-      previewConfirmRef.current.delete(i);
+      dropPreviewConfirm(i);
     },
-    [],
+    [dropPreviewConfirm],
   );
   // 2026-12-04 D3：POST 响应丢失（网络失败 / 5xx）——不释放，开 10 秒受理确认窗；结案 effect 每次数据更新与时钟
   // tick 复核：running 或严格晚于点击基线的终态 → 已受理；到期仍无变化 → 判未送达并释放。
   const handlePreviewUnconfirmed = useCallback((i: number) => {
     previewConfirmRef.current.set(i, {
       baselineAt: previewClickBaselineRef.current.get(i),
-      deadline: Date.now() + PREVIEW_CONFIRM_WINDOW_MS,
+      deadline: Date.now() + ACCEPT_CONFIRM_WINDOW_MS,
     });
+    // 期限那一刻精确唤醒时钟，不靠 5s tick 的相位
+    previewConfirmTimersRef.current.set(
+      i,
+      setTimeout(() => setPreviewClock(Date.now()), ACCEPT_CONFIRM_WINDOW_MS),
+    );
   }, []);
   // 2026-12-03 分镜画面隔离：POST 同步 4xx（如同帧画面重生在途的 409）时立即解除跟踪——服务端确未启动、
   // onMutate 已记 pending 并乐观清掉 preview_state/preview_error，不会有 storyboard 变化到来。回读服务端
@@ -864,13 +883,19 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
   const bulkPrevPendingCountRef = useRef(-1);
   // D14（2026-12-04）：结案 effect 的 5 分钟兜底与受理确认期限都要「时间推进」才判定——服务端数据长期不变
   // （后台丢失）时 effect 不会重跑。在途预览或批量进行中每 5s 推进一次本地时钟（与详情页 regenClock 同款）。
-  const [previewClock, setPreviewClock] = useState(() => Date.now());
   const hasPreviewWork = previewPending.size > 0 || bulkPreviewActive;
   useEffect(() => {
     if (!hasPreviewWork) return;
     const timer = setInterval(() => setPreviewClock(Date.now()), 5_000);
     return () => clearInterval(timer);
   }, [hasPreviewWork]); // 布尔依赖：登记/释放帧时不重建定时器
+  useEffect(
+    () => () => {
+      for (const t of previewConfirmTimersRef.current.values()) clearTimeout(t);
+      previewConfirmTimersRef.current.clear();
+    },
+    [],
+  );
 
   // W2（2026-08-17）：任务级一键关闭图文卡（计数在 storyboardQuery 定义后派生）。
   const bulkGraphicMut = useBulkDisableGraphic(taskId);
@@ -988,7 +1013,8 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
   // 预览异步化：release 由 storyboard 数据驱动（visual_url/preview_error 出现），
   // 超时兜底防后台任务随进程重启蒸发后永远转圈。
   useEffect(() => {
-    const now = Date.now();
+    // 以时钟 state 为「现在」：previewClock 在依赖里且被读取——到期判定（5 分钟兜底 / 确认窗）由时钟推进驱动
+    const now = previewClock;
     if (previewPending.size > 0) {
       const frames = storyboardQuery.data?.frames ?? [];
       for (const idx of Array.from(previewPending)) {
@@ -1004,7 +1030,7 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
               confirm.baselineAt,
             )
           ) {
-            previewConfirmRef.current.delete(idx);
+            dropPreviewConfirm(idx);
             // 已受理：以这次读到的时间戳为锚——running 转正常跟踪；已终态则紧接下面按本轮结案并提示
             previewAnchorRef.current.set(idx, f?.preview_state_at ?? null);
           } else if (
@@ -1013,7 +1039,7 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
             // 旧后端（无状态机）已写回新图：指纹变化是「画面确实换了」的证据，与「无时间戳终态即结案」的兼容腿
             // 不同——那条在窗内仍不生效（防批量留下的存量终态假成功：点击时图已在，指纹不会变）。
             // 删确认窗，紧接下面按指纹腿结案。
-            previewConfirmRef.current.delete(idx);
+            dropPreviewConfirm(idx);
           } else if (now >= confirm.deadline) {
             // settlePreview 内已删确认窗 / 点击基线 / 锚点等全部 ref——结案路径只在这一处收口
             settlePreview(idx);
@@ -1083,6 +1109,7 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
     settlePreview,
     bulkPreviewActive,
     pendingPreviewCount,
+    dropPreviewConfirm,
     // D14：时钟 tick——数据不变时也让上面的 5 分钟兜底与确认窗到期判定有机会执行
     previewClock,
   ]);

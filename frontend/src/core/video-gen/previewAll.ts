@@ -124,13 +124,6 @@ export function unresolvedPreviewCount(frames: FrameLite[]): number {
 /** 后台预览超时兜底（进程重启等 preview_error 永远写不上的极端情况）。 */
 export const PREVIEW_TIMEOUT_MS = 300_000;
 
-/**
- * 受理确认窗（2026-12-04 D3）：POST 响应丢失后，等这么久仍只回读到点击时的旧状态 → 判未受理，释放并提示「未送达」。
- * 路由返回 202 前已同步写 running，所以正常受理几乎立刻可见；10 秒（约 3 个 3s 轮询周期）只用来覆盖回读失败/写锁等待。
- * 不用浏览器时间与服务端时间比大小——窗口只看「本地过了多久」。
- */
-export const PREVIEW_CONFIRM_WINDOW_MS = 10_000;
-
 export function isPreviewTimedOut(
   startedAt: number,
   now: number,
