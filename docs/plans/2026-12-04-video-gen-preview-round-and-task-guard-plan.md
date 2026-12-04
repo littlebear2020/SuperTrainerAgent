@@ -303,11 +303,11 @@
 - key 变化的影响：已有静帧缓存一次性失效（重新请求会重渲一次），不迁移、不清理旧缓存文件。
 - 不改静帧 API、不改模板、不改前端刷新时机（自动刷新仍按用户决定不接）。
 
-- [ ] **Step 1：写失败测试。** 同一路径、同一扩展名，size 或 mtime 变化 → `cache_key` 变化；两者都不变 → key 稳定；远程 URL 与 `kind` 形态 → key 形状不变。
-- [ ] **Step 2：确认 RED。** 执行 `cd backend && uv run pytest tests/test_remotion_course_props.py -q -k cache_key`。
-- [ ] **Step 3：实现并确认 GREEN。** 按 Interfaces 改 `key_material`；重跑 Step 2 与该文件全量。
-- [ ] **Step 4：本地提交。** `fix(video-gen): 静帧缓存 key 并入本地素材大小与修改时间`。
-- [ ] **Step 5：全量门禁、changelog 与合入。** 后台 `cd backend && uv run pytest tests/ -q` 全绿；changelog 写明「已有静帧缓存一次性失效」与元数据指纹的承诺边界。
+- [x] **Step 1：写失败测试。** 同一路径、同一扩展名，size 或 mtime 变化 → `cache_key` 变化；两者都不变 → key 稳定；远程 URL 与 `kind` 形态 → key 形状不变。
+- [x] **Step 2：确认 RED。** 执行 `cd backend && uv run pytest tests/test_remotion_course_props.py -q -k cache_key`。
+- [x] **Step 3：实现并确认 GREEN。** 按 Interfaces 改 `key_material`；重跑 Step 2 与该文件全量。
+- [x] **Step 4：本地提交。** `fix(video-gen): 静帧缓存 key 并入本地素材大小与修改时间`。
+- [x] **Step 5：全量门禁、changelog 与合入。** 后台 `cd backend && uv run pytest tests/ -q` 全绿；changelog 写明「已有静帧缓存一次性失效」与元数据指纹的承诺边界。
 
 ### Task 7：合入后终态验收与文档收尾（不新增 PR）
 
