@@ -1,0 +1,56 @@
+# Video-gen 预览按轮次结案与任务级入口防护（PR2/6）
+
+> **状态**：已执行（2026-12-04；PR 号与合入 commit 见计划 `docs/plans/2026-12-04-video-gen-preview-round-and-task-guard-plan.md` 状态头回填；未部署，未调用付费 API）。计划 Task 2（§3 PR2）；执行基线 commit `2dca6b8c`（PR1 合入后的 main）。
+> **TL;DR**：单帧预览的结案不区分终态属于哪一轮——POST 因网络失败没到服务端时，前端立即回读拿到上一轮的 `done` 就结案并弹「画面已更新」（实际没有新图）；另一标签页已完成瞬间再点得到无时间戳的 `already_running`、永远等不到更晚终态；服务端后台丢失时分镜页 5 分钟兜底也不触发。本批：路由返回 202 前同步写 `running` 并返回 `started_at`（= 帧上 `preview_state_at`），前端只认 `preview_state_at ≥ started_at` 的终态；POST 响应丢失走 10 秒受理确认窗；分镜页补预览时钟；重生请求的网络失败同口径不再立刻释放等待。影响面 = `backend/app/gateway/routers/video_gen.py` 预览路由段、`backend/app/gateway/video_gen/service.py` 预览三处写入点、前端 video-gen 数据层与分镜页/详情页（含三个面板组件的一个可选 prop 透传）+ 测试；不改任务级入口段、上传端点、worker、config、模板、`previewAll.ts` 三个计数函数。**部署顺序：先发 Gateway、再发前端**（见下）。
+
+## 根因与修法
+
+- **根因**（计划 §2.1 P1/P2、§2.4 #1/#2/#7）：`running` 由后台任务调度后才写、还要等写锁，路由 202 不带任何时间戳；成功/失败两个终态写入点都不刷新 `preview_state_at`；分镜页结案只看「有没有终态」，且结案 effect 没有时钟依赖。
+- **后端受理（D2）**：`preview_frame_visual` 改为重生入口同款的占位形态——`_PreviewStarting`（= `_RegenStarting`）占位登记先于任何 await（检查与登记原子）；之后 `await svc._expire_stale_running_state(...)`（在途帧不再经过这里，与重生入口一致）、`await svc._set_preview_state(..., "running")`（写 `preview_state_at`、清旧 `preview_error`），再派发后台任务；`started` 与 `already_running` 都返回 `started_at`（= 该帧当前 `running` 的 `preview_state_at`；批量占位/读不到时为 null）。并发请求遇到占位时等占位拿真实 `started_at`（沿用重生入口的取消处理）。写 running 失败 → 摘占位、不派发、抛错。`_preview_frame_bg` 不再写 running。批量路径不经过此段（D4）。
+- **后端终态**：成功 updater 与 `_write_preview_error` 写终态时同刷 `preview_state_at`（与 `_set_preview_state` 同格式 `datetime.now(UTC).isoformat()`）；`_set_preview_state` 额外返回写入的时间戳（语义不变）。重生侧后端不改（本就如此）。
+- **前端判代**：`isPreviewResolved(f, startedAt?)` 沿用 `isRegenResolved` 的 `≥` 判代——终态且 `preview_state_at ≥ startedAt` 才结案；不传 / 为 null（`already_running` 读不到 running 时间戳）/ 帧无 `preview_state_at`（旧后端）→ 旧语义。`usePreviewFrame.onSuccess(accepted, i)` → `onAccepted(i, accepted)`，分镜页把 `started_at` 记为本轮锚点；5 分钟超时兜底仍用本地点击时间作起点（两个时间域从不比较）。
+- **受理确认窗（D3）**：非 4xx 失败（网络层 / 5xx）→ `onError` 不释放，toast「网络异常，正在确认预览是否已受理…」，记该帧 10 秒确认期限与点击时的 `preview_state_at` 基线（在乐观清空之前记录）；结案 effect 在每次数据更新与时钟 tick 复核：帧为 `running`、或终态且 `preview_state_at` 严格晚于基线 → 已受理（running 转正常跟踪，已终态则直接结案并提示）；到期仍无变化 → 释放并 toast「分镜 N 预览请求未送达，请重试」。确认窗期间旧后端兼容腿对本帧不生效（批量留下的无时间戳终态不得假成功）；回读本身失败不触发判定（只读轮询落地后的缓存，`refetchQueries` 吞掉的取数失败由到期兜底）。
+- **分镜页时钟（D14）**：结案 effect 加 `previewClock` 依赖（`setInterval` 5 秒 tick，在途预览或批量进行中才跑），数据长期不变时 5 分钟兜底、批量「5 分钟无进展」与确认窗到期也能触发。
+- **重生（同口径）**：`regenerateFrame` 改抛 `VideoApiError(detail, status)`（message 不变）；`useRegenerateFrame.onError` 只对 4xx 调 `onSyncError`，非 4xx 交详情页确认窗（复用 `regenClock`）：`regen_state === "running"` 或终态且 `regen_state_at` 严格晚于点击基线 → 已受理；到期无变化 → 释放并提示「帧 N 重新生成请求未送达，请重试」。点击基线只用于确认窗的严格大于，**不**传给 `isRegenResolved`。未接确认窗的调用方（remotion 分镜页）维持旧行为。
+- **共用纯函数**：`isAcceptedAfterBaseline(state, at, baselineAt)`（`regenTrack.ts`）——两页的确认窗同一判定：running → 已受理；终态且时间戳严格晚于基线 → 已受理；基线缺失时带时间戳的终态即算本轮、无时间戳的存量终态不算。
+
+## 保证边界与部署注意
+
+- **单进程前提**：受理确认建立在「路由返回 202 前已同步写 running」之上，与既有去重/409 一样只在单 Gateway 进程内成立；`GATEWAY_WORKERS` 调大即失效（部署侧已确认为 1）。
+- **时间戳同源**：`started_at` 与终态 `preview_state_at` / `regen_state_at` 都来自同一进程的 `datetime.now(UTC)`；前端判代从不把浏览器 `Date.now()` 与服务端时间比大小（10 秒确认窗与 5 分钟兜底只看本地过了多久）。
+- **确认窗 10 秒**：路由同步写 running 把「已启动却看不到 running」压到写锁等待量级；写锁被占超过 10 秒的极端情况下会判未送达而服务端仍出图（图照常落盘、不重复计费，只是页面不再跟踪）——不再加长窗口。
+- **旧后端兼容腿只在无确认窗时生效**：202 成功但拿不到 `started_at`（旧后端）→ 退回「任一终态即结案」；但确认窗期间兼容腿不生效。
+- **用户可感知的行为变更**：网络失败后先提示「确认中」、10 秒内无变化再提示「未送达」（修前是立刻提示失败但继续空等，或被上一轮终态假结案）；重生请求网络失败后页面继续跟踪而不是立刻停。
+- **部署顺序**：**先发 Gateway、再发前端**——新前端的结案锚点依赖 Gateway 的同步受理、`started_at` 与终态时间戳刷新；新 Gateway + 旧前端无问题（`started_at` 是加法字段，旧前端忽略）。本批不部署，顺序供部署时执行。
+- **已知窄窗**：终态落盘到在途登记摘除之间（毫秒级）点击的请求会得到 `already_running` 且 `started_at` 读不到 running（帧已终态）→ 退回旧语义、以刚完成的终态结案——与重生入口同款已知边界。
+
+## 执行记录与决策
+
+- **后端测试** `backend/tests/test_preview_round_settle.py`（6 用例，真实路由 + 真实 `VideoGenService` + Event 挂起）：① 路由返回 202 时盘面已是 `running` 且 `started_at` 等于帧上 `preview_state_at`；② 先到请求挂在写 running 期间，第二请求须等占位、拿到真实 `started_at`，running 只写一次；③ 写 running 失败 → 不派发、不留在途登记、上抛；④ 成功与失败两条终态都刷新 `preview_state_at`（严格晚于 running 的时间戳）；对照：同帧画面重生在途仍 409 且不写 running。
+- **决策（计划未写明的三处）**：条目 35 的 `_expire_stale_running_state` 从「`already_running` 检查之前」移到「占位登记之后」（保证检查与登记之间无 await；在途帧不再被第二次点击折算，与重生入口一致）；`_set_preview_state` 返回写入的时间戳（只加返回值，不改写入语义）；`_preview_started_at` 读不到 running 时 `already_running` 的 `started_at` 为 null（前端退回旧语义）。
+- **既有用例迁移**：`test_video_gen_preview_state.py`「bg 开始即写 running」按计划改为「路由受理即写 running」；响应形状断言加 `started_at`、路由级 `_Svc` 桩补 `_set_preview_state`——涉及 `test_preview_async_endpoint.py`（计划内）与 `test_preview_failed_recovery.py` / `test_video_gen_status_gates.py` / `test_frame_visual_operation_conflicts.py` / `test_task_level_preview_guard.py`（**计划 allow 未列的同模块相邻测试文件**，同一原因的断言迁移，按「allow 外的同模块相邻文件可改、记入 changelog」处理）。
+- **前端测试（真实 QueryClient）**：分镜页 dom 用例改为真 `useStoryboardWithAudioPolling`（`useQuery` + 轮询）+ 只桩 `api.getStoryboard`（每次调用返回服务端盘面快照）与 `api.previewFrame`，假 `setInterval` + 假 `Date` 推进 3s 轮询 / 5s 时钟 / 10s 确认窗 / 5 分钟兜底；在途判据用预览按钮的禁用态（pending tracker 驱动），不数 spinner 图标。覆盖计划 ①–⑦ 加「正常 202 + started_at：上一轮 done 不结案」与保留的「409 立即释放」对照。详情页重生确认窗另建 `video-gen-detail-regen-confirm.dom.test.tsx`（计划建议改写既有 release 用例的 harness；`vi.mock` 是文件级的，两种 mock 形态放不进同一文件——既有 release 用例保持原样），面板 mock 内用真实 `useRegenerateFrame` 复刻四路接线，真实面板的透传由源码断言钉住。
+- **决策：锚点与超时起点分开存**——计划写「把 `started_at` 记进 `previewStartedAtRef`（5 分钟超时仍用它作起点）」，但 Review Focus 禁止浏览器时间与服务端时间比大小；故 `previewAnchorRef`（服务端 `started_at`，判代）与 `previewStartedAtRef`（本地毫秒，超时起点）分开。
+- **决策：确认窗回调的透传面**——重生入口在面板里按任务类型分两条链（AI 管线：`FrameOpsPanel` 自持 `useRegenerateFrame`；remotion：`FrameOpsPanel → RemotionCourseFrameOps → RemotionCourseAssetArea`）。要让详情页的确认窗对两类任务都生效、且 `useRegenerateFrame`「只对 4xx 调 `onSyncError`」的契约在接了确认窗的调用方成立，三个组件各加一个可选 `onRegenUnconfirmed` prop（**计划 allow 未列的同模块相邻组件**）；未传的调用方维持旧行为。
+- **决策：`usePreviewFrame` / `useRegenerateFrame` 未接 `onUnconfirmed` 时非 4xx 退回旧行为**（预览立即 toast 失败但不释放、重生立即释放）——计划只描述接了确认窗的分镜页/详情页，这里保住其余调用方零变化。
+
+## 验收记录
+
+- `cd backend && uv run pytest tests/test_preview_round_settle.py -q`（旧实现）→ `5 failed, 1 passed`：`KeyError: 'preview_state'`（202 时盘面无 running）、`占位期第二请求须等待`、`DID NOT RAISE OSError`、两条 `终态须刷新 preview_state_at`（时间戳相等）；409 对照绿
+- 同命令（修后）→ `6 passed`
+- `uv run pytest tests/test_preview_round_settle.py tests/test_video_gen_preview_state.py tests/test_preview_async_endpoint.py tests/test_preview_failed_recovery.py tests/test_preview_accounting_context.py tests/test_frame_preview_writeback_isolation.py tests/test_frame_visual_operation_conflicts.py tests/test_task_level_preview_guard.py tests/test_preview_all_endpoint.py tests/test_video_gen_status_gates.py -q -n auto --dist loadfile` → `83 passed`
+- `cd backend && CI=true PYTHONPATH=. uv run pytest tests/ -q -n auto --dist loadfile`（全量，= `make test`，后台 204.56s，`0eb8e990`）→ `11141 passed, 105 skipped, 566 warnings`（PR1 后基线 11135 + 新增 6）
+- 前端 RED：`pnpm exec vitest run tests/unit/core/video-gen/previewAll.test.ts tests/unit/core/video-gen/regenTrack.test.ts` → `previewAll` `1 failed`（上一轮终态被当本轮结案）、`regenTrack` `7 failed`（`isAcceptedAfterBaseline is not a function`）；分镜页 dom → `6 failed | 3 passed`（正常 202 / ①②③④⑦ 红；409 对照、⑤⑥ 兼容绿）；详情页 dom → `3 failed | 1 passed`（⑧a ⑧b 与接线断言红；⑧c 4xx 立即释放绿）
+- 前端 GREEN：`pnpm exec vitest run tests/unit/core/video-gen/previewAll.test.ts tests/unit/core/video-gen/regenTrack.test.ts tests/unit/components/workspace/video-gen/preview-sync-409-release.dom.test.tsx` → `60 passed`；`… video-gen-detail-regen-confirm.dom.test.tsx video-gen-detail-regen-release.dom.test.tsx preview-sync-409-release.dom.test.tsx` → `19 passed`
+- `pnpm exec tsc --noEmit -p tsconfig.json` → 0 errors；`pnpm exec vitest run --project node tests/unit/core/video-gen` → `30 passed (30 files), 303 passed`；`pnpm exec vitest run --project dom tests/unit/components/workspace/video-gen` → `43 passed (43 files), 296 passed`
+- `cd frontend && pnpm check`（后台）→ eslint `0 errors, 120 warnings`（均为存量未用 import 等告警，本批文件无新增）+ `All matched files use Prettier code style!`；`pnpm test`（后台）→ `Test Files 327 passed (327)`、`Tests 2618 passed (2618)`
+- 变异验证（四点各自 RED、还原后 GREEN、`git status --short` 干净）：M1 路由不写 running → `4 failed`（202 时盘面 running / 占位等待 / 写失败 / 受理即 running）；M2 终态写入不刷新 `preview_state_at` → `3 failed`；M3 `isPreviewResolved` 忽略 `startedAt` → `2 failed`（node 判代 + dom 正常 202）；M4 非 4xx 立即释放（去掉确认窗）→ `4 failed`（①②③④）
+- `pre-commit run --files <改动文件>`（本机未装 hooks，手动）→ `ruff lint / ruff format / eslint / prettier / gitleaks 全部 Passed`
+- `python3 scripts/check_docs_convention.py` → `OK 仓库治理约定全过`
+
+## 未验证边界
+
+- 未部署、未调用付费 API：全部走 Provider 桩、临时目录、真实 QueryClient + `getStoryboard` 桩；计划 §5 部署后真实验收（含断网/代理制造 POST 失败的第 3 项）未执行。
+- remotion 分镜页（`remotion-course-storyboard.tsx`）自己的重生跟踪未接确认窗（计划范围外），其非 4xx 失败维持修前行为。
+- 索引漂移（删中间镜）未根治（D5），Task 3 补「帧已消失立即收口」。
+- 批量预览路径的结案口径不动（D4：批量不写 running），批量重试「秒结案」由 Task 3 修。
