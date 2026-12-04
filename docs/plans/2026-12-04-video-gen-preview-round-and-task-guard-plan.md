@@ -1,6 +1,6 @@
 # Video-gen 预览按轮次结案与任务级入口防护（分镜画面隔离批跟进）
 
-> **状态**：未执行（定稿 2026-12-04；同日按第一轮复核修订（r2），修订记录见 §2.4；承接已执行的 `docs/plans/2026-12-03-video-gen-frame-visual-isolation-plan.md`（PR #81/#82/#83）的核查发现；基准 commit `4a86cfc8`（定稿时本地 main HEAD；其后 main 上的提交与 video-gen 零重叠，2026-12-04 复核仍成立）；执行前须重新记录 `EXEC_BASE_SHA` 并 `git diff 4a86cfc8 --stat` 评估漂移；**2026-12-04 用户 `/goal` 授权实施、执行中**——逐 PR 勾选、全部合入后回填已执行；授权时拍板：D6 丢弃已付费图、D7 不删旧文件、D10 本计划先行、部署侧 `GATEWAY_WORKERS=1`、PR5/PR6 不裁剪；不授权部署与付费 API 调用）。
+> **状态**：已执行（2026-12-04 用户 `/goal` 授权实施并当日完成；PR1→PR6 严格串行合入 main：PR1 #86 → `2dca6b8c`、PR2 #87 → `ec56f182`、PR3 #88 → `24d6f7d7`、PR4 #89 → `4f51feb5`、PR5 #90 → `140a5f85`、PR6 #91 → `f1cfb81f`；changelog：`docs/changelog/changelog-2026-12-04-video-gen-preview-round-and-task-guard-pr1.md` … `-pr6.md`（六份）；终态 main `f1cfb81f` 门禁：backend `11157 passed, 105 skipped`、`pnpm check` 0 errors + Prettier 通过、vitest `329 files / 2631 passed`、`make check` 通过、docs convention 通过；Task 7 把 PR3–PR6 未修评审汇总登记进 `docs/findings-backlog.md`（PR4 #89 第 2 轮 1 条 high：`_localize_image` 对固定名旧图误删，本批不修；PR3 最终轮 2 条 low、PR5 第 1 轮 1 条 low 亦未修但均非 medium；无其他未修 medium）；未部署、未调用付费 API；部署顺序与回退预案见「交付说明（Task 7 Step 6）」；执行基线 `bec89e7c`；累计 diff 45 文件对照 §3 allow/ban 无越界（allow 外仅同模块相邻测试、详情页路由 `key={taskId}` 与 `previewAll.ts` 类型别名，均记入各 PR changelog）。）
 > **TL;DR**：隔离批把「单镜画面操作只改自己」做扎实了，但结案判定仍不区分终态属于哪一轮、任务级入口与预览在途互相看不到对方、预览提交失败时不清理产物。本批分六个串行 PR 收口：任务级与预览入口双向原子 admission、单帧预览同步受理并按 202 `started_at` 结案（响应丢失走 10 秒受理确认窗）并修重生网络失败、批量重试只清旧错并修删帧收口、预览提交失败清理与存本地失败不标完成、上传替换版本化文件名（不删旧文件）、静帧缓存 key 加元数据指纹。全部命中核心路径，必须走分支 + PR + OCR；默认不部署、不调付费 API。
 > **For agentic workers：** 用户授权执行后，按 `executing-plans` 或 `subagent-driven-development` 逐 Task 实施；先用 `using-git-worktrees` 从执行时 main 建隔离工作区。PR1 → PR6 严格串行，后一批基于前一批合入后的 main；不得并行派发，不得在同一会话跨 worktree 写入。所有步骤用 checkbox 跟踪；本地提交不等于授权部署。
 
@@ -311,12 +311,12 @@
 
 ### Task 7：合入后终态验收与文档收尾（不新增 PR）
 
-- [ ] **Step 1：终态完整本地门禁。** 在最新 main 上后台串行执行 `cd backend && uv run pytest tests/ -q`、`cd frontend && pnpm check && pnpm test`、根 `make check` 与 `python3 scripts/check_docs_convention.py`；记录关键汇总行。
-- [ ] **Step 2：审查累计 diff 与工作区。** 以 `git diff <EXEC_BASE_SHA>..HEAD --stat` 对照 §3 allow/ban（用本批起点而非更早的调研基准，避免把其他批次改动算进来）；执行 `git diff --check`、`git status --short`；确认无 config_version、数据库迁移、供应商、worker 生产、模板、`previewAll.ts` 计数函数变化。
-- [ ] **Step 3：回填计划状态并清理。** 状态头改为已执行（各 PR 合入 commit、changelog 链接、终态门禁汇总行、未验证边界），纯 docs 小修按约定直推 main；`git worktree remove` 并删除远程分支。
-- [ ] **Step 4：勾销与登记 backlog（一笔 docs 提交）。** 勾掉本批修掉的条目（125 行按 D8 的实际承诺改写、126 行）；129 行改写为「Task 1 已消掉预览在途时启动管线这一方向，锁外整文件写回本身仍在」；新增 `run_pipeline_for_tool` 未纳入 admission、旧上传文件安全回收、项目 LOGO 固定路径缓存 key 三条。
-- [ ] **Step 5：修正隔离计划的不一致措辞。** `docs/plans/2026-12-03-video-gen-frame-visual-isolation-plan.md` §4 验收矩阵与 §5 第 4 条仍写着「静帧在素材路径变化时请求一次」，与 Task 5A 裁掉矛盾——补一行说明该条随 Task 5A 裁剪不适用（只改措辞，不改已勾选状态）。
-- [ ] **Step 6：交付说明。** 写明部署顺序：PR1/PR4/PR5/PR6 只发 Gateway；**PR2 先发 Gateway、再发前端**（新前端的结案锚点依赖 Gateway 的同步受理、`started_at` 与终态时间戳刷新；新 Gateway + 旧前端无问题，`started_at` 是加法字段）；PR3 两端都发才完整、任一顺序都不劣于现状。本批的任务级 409 对旧前端是即时 toast，不存在「等 5 分钟」的过渡问题。回退预案：本批无 schema 迁移；回退后会重新暴露已修复缺陷；不得删除 storyboard 仍引用的版本化文件。
+- [x] **Step 1：终态完整本地门禁。** 在最新 main 上后台串行执行 `cd backend && uv run pytest tests/ -q`、`cd frontend && pnpm check && pnpm test`、根 `make check` 与 `python3 scripts/check_docs_convention.py`；记录关键汇总行。
+- [x] **Step 2：审查累计 diff 与工作区。** 以 `git diff <EXEC_BASE_SHA>..HEAD --stat` 对照 §3 allow/ban（用本批起点而非更早的调研基准，避免把其他批次改动算进来）；执行 `git diff --check`、`git status --short`；确认无 config_version、数据库迁移、供应商、worker 生产、模板、`previewAll.ts` 计数函数变化。
+- [x] **Step 3：回填计划状态并清理。** 状态头改为已执行（各 PR 合入 commit、changelog 链接、终态门禁汇总行、未验证边界），纯 docs 小修按约定直推 main；`git worktree remove` 并删除远程分支。
+- [x] **Step 4：勾销与登记 backlog（一笔 docs 提交）。** 勾掉本批修掉的条目（125 行按 D8 的实际承诺改写、126 行）；129 行改写为「Task 1 已消掉预览在途时启动管线这一方向，锁外整文件写回本身仍在」；新增 `run_pipeline_for_tool` 未纳入 admission、旧上传文件安全回收、项目 LOGO 固定路径缓存 key 三条。
+- [x] **Step 5：修正隔离计划的不一致措辞。** `docs/plans/2026-12-03-video-gen-frame-visual-isolation-plan.md` §4 验收矩阵与 §5 第 4 条仍写着「静帧在素材路径变化时请求一次」，与 Task 5A 裁掉矛盾——补一行说明该条随 Task 5A 裁剪不适用（只改措辞，不改已勾选状态）。
+- [x] **Step 6：交付说明。** 写明部署顺序：PR1/PR4/PR5/PR6 只发 Gateway；**PR2 先发 Gateway、再发前端**（新前端的结案锚点依赖 Gateway 的同步受理、`started_at` 与终态时间戳刷新；新 Gateway + 旧前端无问题，`started_at` 是加法字段）；PR3 两端都发才完整、任一顺序都不劣于现状。本批的任务级 409 对旧前端是即时 toast，不存在「等 5 分钟」的过渡问题。回退预案：本批无 schema 迁移；回退后会重新暴露已修复缺陷；不得删除 storyboard 仍引用的版本化文件。
 
 ## 4. 量化验收矩阵
 
@@ -377,3 +377,8 @@
 8. **`run_pipeline_for_tool` 的 admission**：agent 工具链路渲染自己创建的任务，与人类预览的交叠罕见，且在 `service.py`；待代际计划重写任务级启动时一并纳入。
 9. **旧上传文件的安全回收**：需先解决「在途重生回滚要恢复的引用」登记，另立计划。
 10. **项目 LOGO 固定路径的静帧缓存 key**：`brand.logoPath` 只哈希路径，同名覆盖仍命中旧缓存，与本批 visual 指纹同族、同批不扩。
+
+## 交付说明（Task 7 Step 6）
+
+- **部署顺序**：PR1 / PR4 / PR5 / PR6 **只发 Gateway**（纯后端）；**PR2 先发 Gateway、再发前端**（新前端的结案锚点依赖 Gateway 的同步受理、`started_at` 与终态时间戳刷新；新 Gateway + 旧前端无问题，`started_at` 是加法字段）；**PR3 两端都发才完整、任一顺序都不劣于现状**。本批的任务级 409 对旧前端是即时 toast，不存在「等 5 分钟」的过渡问题。本批不部署。
+- **回退预案**：本批无 schema 迁移、不改 config、不改数据库；回退后会重新暴露已修复缺陷（预览上一轮终态假结案、任务级与预览互相破坏、批量重试秒结案、预览提交孤儿文件、上传覆盖兄弟帧、静帧命中旧缓存）；**不得删除 storyboard 仍引用的版本化文件**（旧上传文件保留是 D7 的回收前提）。
