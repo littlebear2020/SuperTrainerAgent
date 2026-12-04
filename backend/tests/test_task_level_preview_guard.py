@@ -222,6 +222,47 @@ async def test_preview_entries_rejected_while_task_pipeline_active(tmp_path):
     assert preview_p.calls == ["p2"]
 
 
+@pytest.mark.asyncio
+async def test_starting_mark_held_until_all_concurrent_task_level_calls_return(tmp_path):
+    """同任务两个任务级请求并发：先启动的 /render 仍挂在 service 内（远程探测/写库，管线尚未登记），
+    后启动的 /recompose 立即返回（其管线已结束并从 _active_tasks 弹出——此处桩不登记）→ 启动中标记
+    仍须成立，预览 409；全部任务级调用返回后才恢复受理。（OCR R1：set 实现「先返回者无条件 discard」留窗）"""
+    from app.gateway.routers.video_gen import _preview_inflight, preview_frame_visual
+
+    preview_p = _GateProvider()
+    svc, _task_dir = _svc(tmp_path, "tl_hold", [_fr(i) for i in range(3)], preview_provider=preview_p, regen_provider=_GateProvider())
+    req = _make_route_request(svc)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def _hang(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        return {"ok": True}
+
+    svc.resume_draft = AsyncMock(side_effect=_hang)
+    first = asyncio.create_task(_call_entry("render", req, "tl_hold"))
+    await asyncio.wait_for(entered.wait(), _WAIT)
+    svc.recompose_task = AsyncMock(return_value={"ok": True})
+    assert await _call_entry("recompose", req, "tl_hold") == {"ok": True}
+    assert svc._active_tasks == {}, "前提：先返回者的管线已结束并弹出"
+
+    try:
+        with pytest.raises(HTTPException) as ei:
+            await preview_frame_visual(req, "tl_hold", 1)
+        assert ei.value.status_code == 409 and PIPELINE_ACTIVE in ei.value.detail
+        assert ("tl_hold", 1) not in _preview_inflight, "被拒的预览不得登记"
+        assert preview_p.calls == []
+    finally:
+        release.set()
+        assert await asyncio.wait_for(first, _WAIT) == {"ok": True}
+        preview_p.release.set()
+
+    assert "tl_hold" not in _starting(), "全部任务级调用返回即摘标记"
+    assert await preview_frame_visual(req, "tl_hold", 1) == {"status": "started"}, "此后预览恢复受理"
+    await _drain(_preview_inflight, ("tl_hold", 1))
+    assert preview_p.calls == ["p1"]
+
+
 # ── (d) 对照：配音在途不进新 guard；无预览在途时三入口行为不变 ─────────────────
 
 
