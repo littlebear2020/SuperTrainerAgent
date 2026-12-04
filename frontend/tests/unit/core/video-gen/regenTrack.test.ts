@@ -1,9 +1,10 @@
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 
 import {
   canDismissRegen,
   clearFrameRegenState,
   hasRunningRegen,
+  isAcceptedAfterBaseline,
   isRegenResolved,
   isRegenTimedOut,
   parseServerIso,
@@ -286,4 +287,70 @@ test("recomposeActionFor is disabled with a specific next step while a regen err
   expect(blocked.disabled).toBe(true);
   expect(blocked.blockedReason).toBe("第 2 镜画面重生失败未解决");
   expect(recomposeActionFor(task, {}).disabled).toBe(false);
+});
+
+describe("isAcceptedAfterBaseline（受理确认窗，2026-12-04 D3）", () => {
+  const base = "2026-12-04T05:00:00.000000+00:00";
+
+  test("running → 已受理（不论基线）", () => {
+    expect(isAcceptedAfterBaseline({ state: "running", at: base }, base)).toBe(
+      true,
+    );
+    expect(isAcceptedAfterBaseline({ state: "running" }, undefined)).toBe(true);
+  });
+
+  test("终态且时间戳严格晚于点击时基线 → 已受理", () => {
+    expect(
+      isAcceptedAfterBaseline(
+        { state: "done", at: "2026-12-04T05:00:30.000000+00:00" },
+        base,
+      ),
+    ).toBe(true);
+    expect(
+      isAcceptedAfterBaseline(
+        { state: "error", at: "2026-12-04T05:00:30.000000+00:00" },
+        base,
+      ),
+    ).toBe(true);
+  });
+
+  test("终态时间戳等于基线（数据未变，回读到上一轮终态）→ 未受理", () => {
+    expect(isAcceptedAfterBaseline({ state: "done", at: base }, base)).toBe(
+      false,
+    );
+  });
+
+  test("终态早于基线 → 未受理", () => {
+    expect(
+      isAcceptedAfterBaseline(
+        { state: "done", at: "2026-12-04T04:00:00.000000+00:00" },
+        base,
+      ),
+    ).toBe(false);
+  });
+
+  test("基线缺失（从未预览/重生过的帧）+ 带时间戳的终态 → 已受理", () => {
+    expect(
+      isAcceptedAfterBaseline(
+        { state: "done", at: "2026-12-04T05:00:30.000000+00:00" },
+        undefined,
+      ),
+    ).toBe(true);
+    expect(
+      isAcceptedAfterBaseline(
+        { state: "done", at: "2026-12-04T05:00:30.000000+00:00" },
+        null,
+      ),
+    ).toBe(true);
+  });
+
+  test("基线缺失 + 无时间戳的存量终态（批量留下的）→ 未受理（不得假成功）", () => {
+    expect(isAcceptedAfterBaseline({ state: "done" }, undefined)).toBe(false);
+    expect(isAcceptedAfterBaseline({ state: "error" }, null)).toBe(false);
+  });
+
+  test("无状态 / undefined 帧 → 未受理", () => {
+    expect(isAcceptedAfterBaseline({}, base)).toBe(false);
+    expect(isAcceptedAfterBaseline(undefined, base)).toBe(false);
+  });
 });

@@ -42,6 +42,7 @@ import {
   useConfirm,
 } from "@/components/workspace/dialog-provider";
 import { RecomposeConfirmDialog } from "@/components/workspace/video-gen/video-gen-recompose-dialog";
+import type { PreviewAccepted } from "@/core/video-gen/api";
 import {
   formatCostEstimate,
   shouldRequestCostEstimate,
@@ -75,8 +76,10 @@ import {
   isPreviewResolved,
   isPreviewTimedOut,
   pendingPreviewFrames,
+  PREVIEW_CONFIRM_WINDOW_MS,
   unresolvedPreviewCount,
 } from "@/core/video-gen/previewAll";
+import { isAcceptedAfterBaseline } from "@/core/video-gen/regenTrack";
 import { deriveDisplayGroups } from "@/core/video-gen/scene-groups";
 import type {
   ShotDirectionData,
@@ -765,7 +768,22 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
     release: releasePreview,
   } = usePreviewTracker();
   const qc = useQueryClient();
+  // 本地时钟起点（毫秒）——只用于 5 分钟超时兜底；判代锚点另存服务端时间戳（previewAnchorRef），两者从不比较。
   const previewStartedAtRef = useRef(new Map<number, number>());
+  // 2026-12-04（预览按轮次结案 D2）：本轮受理锚点 = 202 的 started_at（服务端时钟）——只认 preview_state_at ≥ 它的终态，
+  // 上一轮的 done/error 不再提前结案或弹成功提示。undefined = 尚未拿到 202；null = 拿到 202 但无时间戳
+  // （旧后端 / 批量占位的 already_running）→ 退回「任一终态」旧语义。
+  const previewAnchorRef = useRef(new Map<number, string | null | undefined>());
+  // 受理确认窗（D3）：POST 响应丢失（非 4xx 失败）的帧 → 点击时的时间戳基线 + 10 秒确认期限。
+  const previewConfirmRef = useRef(
+    new Map<
+      number,
+      { baselineAt: string | null | undefined; deadline: number }
+    >(),
+  );
+  const previewClickBaselineRef = useRef(
+    new Map<number, string | null | undefined>(),
+  );
   // 条目 34（2026-09-12 缺陷批）：旧后端（无 preview_state 状态机）探测——
   // track 时记画面指纹基线，轮询中指纹变化且 preview_state 持续缺席 →
   // 旧后端已写回新图，按画面已更新结案（提示页面级一次）。
@@ -774,12 +792,16 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
   const trackPreview = useCallback(
     (i: number) => {
       previewStartedAtRef.current.set(i, Date.now());
+      previewAnchorRef.current.delete(i);
+      previewConfirmRef.current.delete(i);
       {
-        const data = qc.getQueryData<StoryboardData>([STORYBOARD_KEY, taskId]);
-        previewBaselineRef.current.set(
-          i,
-          frameVisualFingerprint(data?.frames?.find((fr) => fr.index === i)),
-        );
+        const before = qc
+          .getQueryData<StoryboardData>([STORYBOARD_KEY, taskId])
+          ?.frames?.find((fr) => fr.index === i);
+        previewBaselineRef.current.set(i, frameVisualFingerprint(before));
+        // D3：点击时的时间戳基线——下面的乐观清空会抹掉它，须先记；POST 响应丢失时受理确认窗据此判「更晚终态」。
+        // 它只用于确认窗的严格大于，不传给 isPreviewResolved（其 ≥ 会把上一轮终态当本轮）。
+        previewClickBaselineRef.current.set(i, before?.preview_state_at);
       }
       // 重试/重生时乐观双清缓存中该帧旧 preview_error + preview_state（2026-09-07）——
       // 否则 release effect 用缓存旧数据判 isPreviewResolved 立即 true → spinner 秒停
@@ -792,23 +814,44 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
     },
     [trackPreviewRaw, qc, taskId],
   );
-  // 预览结案的统一收口：删起始时间 / 指纹基线 + 释放 pending——release effect 内三处与同步 4xx 的
+  // 预览结案的统一收口：删起始时间 / 锚点 / 确认窗 / 指纹基线 + 释放 pending——release effect 内各处与同步 4xx 的
   // onSyncError 共用（给结案路径补清理时只改这一处）。
   const settlePreview = useCallback(
     (i: number) => {
       previewStartedAtRef.current.delete(i);
+      previewAnchorRef.current.delete(i);
+      previewConfirmRef.current.delete(i);
+      previewClickBaselineRef.current.delete(i);
       previewBaselineRef.current.delete(i);
       releasePreview(i);
     },
     [releasePreview],
   );
+  // 2026-12-04 D2：202 受理——记本轮锚点（started / already_running 都带 started_at）。
+  const handlePreviewAccepted = useCallback(
+    (i: number, accepted: PreviewAccepted) => {
+      previewAnchorRef.current.set(i, accepted.started_at ?? null);
+      previewConfirmRef.current.delete(i);
+    },
+    [],
+  );
+  // 2026-12-04 D3：POST 响应丢失（网络失败 / 5xx）——不释放，开 10 秒受理确认窗；结案 effect 每次数据更新与时钟
+  // tick 复核：running 或严格晚于点击基线的终态 → 已受理；到期仍无变化 → 判未送达并释放。
+  const handlePreviewUnconfirmed = useCallback((i: number) => {
+    previewConfirmRef.current.set(i, {
+      baselineAt: previewClickBaselineRef.current.get(i),
+      deadline: Date.now() + PREVIEW_CONFIRM_WINDOW_MS,
+    });
+  }, []);
   // 2026-12-03 分镜画面隔离：POST 同步 4xx（如同帧画面重生在途的 409）时立即解除跟踪——服务端确未启动、
   // onMutate 已记 pending 并乐观清掉 preview_state/preview_error，不会有 storyboard 变化到来。回读服务端
   // 真值由 usePreviewFrame.onError 统一 invalidate（与 useRegenerateFrame.onSyncError 同构），此处不重复。
-  // already_running（202）、数据驱动释放、批量计数与轮询、5 分钟超时兜底都不变；不新增自动重试。
+  // already_running（202）语义、数据驱动释放、批量计数与轮询、5 分钟超时兜底都不变；不新增自动重试。
   const sharedPreviewMut = usePreviewFrame(taskId, {
     onMutate: trackPreview,
     onSyncError: settlePreview,
+    onAccepted: handlePreviewAccepted,
+    onUnconfirmed: handlePreviewUnconfirmed,
   });
   // M1-2: 一键批量生成全部未预览帧（Task 21: 已移除「草稿加载自动触发一次」）。
   // 批量激活态：在途期间保持 storyboard 3s 轮询（帧逐一出图），全部结案后停。
@@ -819,6 +862,15 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
   const [bulkBannerDismissed, setBulkBannerDismissed] = useState(false);
   const bulkLastProgressAtRef = useRef(0);
   const bulkPrevPendingCountRef = useRef(-1);
+  // D14（2026-12-04）：结案 effect 的 5 分钟兜底与受理确认期限都要「时间推进」才判定——服务端数据长期不变
+  // （后台丢失）时 effect 不会重跑。在途预览或批量进行中每 5s 推进一次本地时钟（与详情页 regenClock 同款）。
+  const [previewClock, setPreviewClock] = useState(() => Date.now());
+  const hasPreviewWork = previewPending.size > 0 || bulkPreviewActive;
+  useEffect(() => {
+    if (!hasPreviewWork) return;
+    const timer = setInterval(() => setPreviewClock(Date.now()), 5_000);
+    return () => clearInterval(timer);
+  }, [hasPreviewWork]); // 布尔依赖：登记/释放帧时不重建定时器
 
   // W2（2026-08-17）：任务级一键关闭图文卡（计数在 storyboardQuery 定义后派生）。
   const bulkGraphicMut = useBulkDisableGraphic(taskId);
@@ -936,11 +988,36 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
   // 预览异步化：release 由 storyboard 数据驱动（visual_url/preview_error 出现），
   // 超时兜底防后台任务随进程重启蒸发后永远转圈。
   useEffect(() => {
+    const now = Date.now();
     if (previewPending.size > 0) {
       const frames = storyboardQuery.data?.frames ?? [];
       for (const idx of Array.from(previewPending)) {
         const f = frames.find((fr) => fr.index === idx);
-        if (isPreviewResolved(f)) {
+        // 2026-12-04 D3 受理确认窗：POST 响应丢失的帧只认 running、或严格晚于点击基线的终态（isAcceptedAfterBaseline）；
+        // 窗内下面的旧后端兼容腿对本帧不生效（批量留下的无时间戳终态不得假成功）。到期仍无变化 → 判未受理，
+        // 释放并提示「未送达」——不弹「画面已更新」，也不空等 5 分钟。
+        const confirm = previewConfirmRef.current.get(idx);
+        if (confirm) {
+          if (
+            isAcceptedAfterBaseline(
+              { state: f?.preview_state, at: f?.preview_state_at },
+              confirm.baselineAt,
+            )
+          ) {
+            previewConfirmRef.current.delete(idx);
+            // 已受理：以这次读到的时间戳为锚——running 转正常跟踪；已终态则紧接下面按本轮结案并提示
+            previewAnchorRef.current.set(idx, f?.preview_state_at ?? null);
+          } else if (now >= confirm.deadline) {
+            previewConfirmRef.current.delete(idx);
+            settlePreview(idx);
+            toast.error(`分镜 ${idx + 1} 预览请求未送达，请重试`);
+            continue;
+          } else {
+            continue; // 等下一次数据更新 / 时钟 tick 复核
+          }
+        }
+        // 2026-12-04 D2：按本轮锚点判代——只认 preview_state_at ≥ started_at 的终态
+        if (isPreviewResolved(f, previewAnchorRef.current.get(idx))) {
           settlePreview(idx);
           if (f?.preview_error) {
             toast.error(`分镜 ${idx + 1} 预览失败：${f.preview_error}`);
@@ -964,8 +1041,8 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
           }
           continue;
         }
-        const startedAt = previewStartedAtRef.current.get(idx) ?? Date.now();
-        if (isPreviewTimedOut(startedAt, Date.now())) {
+        const startedAt = previewStartedAtRef.current.get(idx) ?? now;
+        if (isPreviewTimedOut(startedAt, now)) {
           settlePreview(idx);
           toast.error(`分镜 ${idx + 1} 预览超时，请重试`);
         }
@@ -985,9 +1062,9 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
       } else {
         if (unresolvedCnt !== bulkPrevPendingCountRef.current) {
           bulkPrevPendingCountRef.current = unresolvedCnt;
-          bulkLastProgressAtRef.current = Date.now();
+          bulkLastProgressAtRef.current = now;
         }
-        if (isPreviewTimedOut(bulkLastProgressAtRef.current, Date.now())) {
+        if (isPreviewTimedOut(bulkLastProgressAtRef.current, now)) {
           setBulkPreviewActive(false);
           toast.error("批量预览超时（5 分钟无进展），请重试");
         }
@@ -999,6 +1076,8 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
     settlePreview,
     bulkPreviewActive,
     pendingPreviewCount,
+    // D14：时钟 tick——数据不变时也让上面的 5 分钟兜底与确认窗到期判定有机会执行
+    previewClock,
   ]);
   const [activeGroup, setActiveGroup] = useState(0);
   // D2（2026-08-19）：受控展开集合——修前 defaultExpanded 仅首次挂载生效，
