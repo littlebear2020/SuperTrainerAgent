@@ -2704,15 +2704,19 @@ async def preview_frame_visual(request: Request, task_id: str, frame_index: int)
         # 即本次预览的身份（started_at）——前端只认 preview_state_at ≥ 它的终态，上一轮的 done/error 不再提前结案；
         # POST 响应丢失时也有 running 可供受理确认。bg 内不再写 running。
         started_at = await svc._set_preview_state(task_id, frame_index, user_id, "running")
-        if not placeholder.done():  # 等待方被取消会把占位置为 cancelled，此时 set_result 会抛 InvalidStateError
-            placeholder.set_result(started_at)
-        _preview_inflight[key] = asyncio.create_task(_preview_frame_bg(svc, task_id, frame_index, user_id))
     except BaseException:
+        # 只会在写 running 之前/之中走到这里（含请求被取消：取消只能在写盘之前的等锁处送达——_update_storyboard
+        # 持锁后的读改写没有让出点）→ 盘面没有本轮 running：摘占位、不派发、上抛。
         if _preview_inflight.get(key) is placeholder:
             _preview_inflight.pop(key, None)
         if not placeholder.done():
             placeholder.set_result(None)
         raise
+    # running 已落盘：到这里到派发之间没有 await，派发放在 try 之外——不存在「盘面有本轮 running 却没有后台任务
+    # 跟进」的窗口（OCR R1 #3）。
+    if not placeholder.done():  # 等待方被取消会把占位置为 cancelled，此时 set_result 会抛 InvalidStateError
+        placeholder.set_result(started_at)
+    _preview_inflight[key] = asyncio.create_task(_preview_frame_bg(svc, task_id, frame_index, user_id))
     return {"status": "started", "started_at": started_at}
 
 

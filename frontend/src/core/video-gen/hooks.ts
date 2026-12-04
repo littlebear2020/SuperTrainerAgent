@@ -497,7 +497,11 @@ export function useRegenerateFrame(
         // 2026-12-04 D3：网络层失败 / 5xx——POST 可能已到服务端并已受理（立即释放会让结果要刷新才看到）；
         // 不释放，交受理确认窗。
         opts.onUnconfirmed(args.frameIndex);
-        toast.error("网络异常，正在确认是否已受理…");
+        toast.error(
+          status === undefined
+            ? "网络异常，正在确认是否已受理…"
+            : `服务异常（${status}），正在确认是否已受理…`,
+        );
       } else {
         // 未接确认窗的调用方：维持旧行为（立即释放）
         opts?.onSyncError?.(args.frameIndex);
@@ -663,7 +667,11 @@ export function usePreviewFrame(
         // 2026-12-04 D3：网络层失败 / 5xx——POST 可能已到服务端并已受理（路由同步写 running）；不凭一次回读
         // 下结论，交受理确认窗：10 秒内回读到 running 或更晚终态即已受理，否则判未送达并释放。
         opts.onUnconfirmed(i);
-        toast.error("网络异常，正在确认预览是否已受理…");
+        toast.error(
+          status === undefined
+            ? "网络异常，正在确认预览是否已受理…"
+            : `服务异常（${status}），正在确认预览是否已受理…`,
+        );
       } else {
         // 未接确认窗的调用方：维持旧行为（立即释放）
         opts?.onSyncError?.(i);

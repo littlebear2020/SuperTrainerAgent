@@ -1007,8 +1007,15 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
             previewConfirmRef.current.delete(idx);
             // 已受理：以这次读到的时间戳为锚——running 转正常跟踪；已终态则紧接下面按本轮结案并提示
             previewAnchorRef.current.set(idx, f?.preview_state_at ?? null);
-          } else if (now >= confirm.deadline) {
+          } else if (
+            isLegacyBackendPreviewUpdate(previewBaselineRef.current.get(idx), f)
+          ) {
+            // 旧后端（无状态机）已写回新图：指纹变化是「画面确实换了」的证据，与「无时间戳终态即结案」的兼容腿
+            // 不同——那条在窗内仍不生效（防批量留下的存量终态假成功：点击时图已在，指纹不会变）。
+            // 删确认窗，紧接下面按指纹腿结案。
             previewConfirmRef.current.delete(idx);
+          } else if (now >= confirm.deadline) {
+            // settlePreview 内已删确认窗 / 点击基线 / 锚点等全部 ref——结案路径只在这一处收口
             settlePreview(idx);
             toast.error(`分镜 ${idx + 1} 预览请求未送达，请重试`);
             continue;
