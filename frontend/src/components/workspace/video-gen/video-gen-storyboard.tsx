@@ -851,17 +851,23 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
   );
   // 2026-12-04 D3：POST 响应丢失（网络失败 / 5xx）——不释放，开 10 秒受理确认窗；结案 effect 每次数据更新与时钟
   // tick 复核：running 或严格晚于点击基线的终态 → 已受理；到期仍无变化 → 判未送达并释放。
-  const handlePreviewUnconfirmed = useCallback((i: number) => {
-    previewConfirmRef.current.set(i, {
-      baselineAt: previewClickBaselineRef.current.get(i),
-      deadline: Date.now() + ACCEPT_CONFIRM_WINDOW_MS,
-    });
-    // 期限那一刻精确唤醒时钟，不靠 5s tick 的相位
-    previewConfirmTimersRef.current.set(
-      i,
-      setTimeout(() => setPreviewClock(Date.now()), ACCEPT_CONFIRM_WINDOW_MS),
-    );
-  }, []);
+  const handlePreviewUnconfirmed = useCallback(
+    (i: number) => {
+      // 同帧重复开窗（mutation 重试 / 父组件重复触发）：先清掉旧期限的定时器，
+      // 否则旧句柄被覆盖后无人清理，到期会在已结案后白推进一次时钟。
+      dropPreviewConfirm(i);
+      previewConfirmRef.current.set(i, {
+        baselineAt: previewClickBaselineRef.current.get(i),
+        deadline: Date.now() + ACCEPT_CONFIRM_WINDOW_MS,
+      });
+      // 期限那一刻精确唤醒时钟，不靠 5s tick 的相位
+      previewConfirmTimersRef.current.set(
+        i,
+        setTimeout(() => setPreviewClock(Date.now()), ACCEPT_CONFIRM_WINDOW_MS),
+      );
+    },
+    [dropPreviewConfirm],
+  );
   // 2026-12-03 分镜画面隔离：POST 同步 4xx（如同帧画面重生在途的 409）时立即解除跟踪——服务端确未启动、
   // onMutate 已记 pending 并乐观清掉 preview_state/preview_error，不会有 storyboard 变化到来。回读服务端
   // 真值由 usePreviewFrame.onError 统一 invalidate（与 useRegenerateFrame.onSyncError 同构），此处不重复。
@@ -1093,11 +1099,16 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
       if (unresolvedCnt === 0) {
         setBulkPreviewActive(false);
       } else {
+        // 批量进度 / 停滞兜底用墙钟：bulkLastProgressAtRef 的起点在 onStarted 记的是 Date.now()，
+        // 而 previewClock 只在「有预览工作」时每 5s 推进——页面闲置后再开批量，首次 effect 会
+        // 拿陈旧的挂载时刻写进 ref，下一拍时钟跳到真实时间就被 5 分钟兜底误杀（误报超时并停轮询）。
+        // previewClock 仍负责单帧 5 分钟兜底与受理确认窗（本分支两处判定不读它）。
+        const wallNow = Date.now();
         if (unresolvedCnt !== bulkPrevPendingCountRef.current) {
           bulkPrevPendingCountRef.current = unresolvedCnt;
-          bulkLastProgressAtRef.current = now;
+          bulkLastProgressAtRef.current = wallNow;
         }
-        if (isPreviewTimedOut(bulkLastProgressAtRef.current, now)) {
+        if (isPreviewTimedOut(bulkLastProgressAtRef.current, wallNow)) {
           setBulkPreviewActive(false);
           toast.error("批量预览超时（5 分钟无进展），请重试");
         }

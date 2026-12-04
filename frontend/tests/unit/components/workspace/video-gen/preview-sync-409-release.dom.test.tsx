@@ -88,7 +88,11 @@ vi.mock("@/core/video-gen/hooks", async (importOriginal) => {
       isError: false,
     }),
     useCourseProject: () => ({ data: undefined }),
-    usePreviewAll: () => ({ mutate: vi.fn(), isPending: false }),
+    // 批量入口：mutate 触达真页面的 onStarted（批量激活 + 进度起点），其余行为不需要桩
+    usePreviewAll: (_taskId: string, opts?: { onStarted?: () => void }) => ({
+      mutate: () => opts?.onStarted?.(),
+      isPending: false,
+    }),
     useAddFrame: stubMut,
     useDeleteFrame: stubMut,
     useRenderFromDraft: stubMut,
@@ -493,5 +497,46 @@ describe("分镜页单帧预览：按轮次结案 + 受理确认窗 + 预览时�
     await advance(15_000); // 越过 5 分钟
     expect(isTracked(0)).toBe(false);
     expect(h.toastError).toHaveBeenCalledWith(TIMEOUT_TEXT);
+  });
+
+  it("⑩ 页面闲置超过 5 分钟后再启动批量预览：陈旧预览时钟不得把批量误判为「5 分钟无进展」", async () => {
+    h.board = board([frame(0), frame(1)]); // 两帧待生成（无图、无状态）
+    await mount();
+    expect(previewButtons().length).toBe(2);
+
+    // 闲置 5 分 10 秒：没有预览工作 → 5s 预览时钟不推进，previewClock 仍停在挂载时刻
+    await advance(310_000);
+
+    const bulkBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      (b.textContent ?? "").includes("生成全部预览"),
+    );
+    expect(bulkBtn, "应存在批量预览入口").toBeTruthy();
+    await act(async () => {
+      bulkBtn!.click();
+    });
+    const confirmBtn = Array.from(document.querySelectorAll("button")).find(
+      (b) => (b.textContent ?? "").trim().startsWith("确认生成"),
+    );
+    expect(confirmBtn, "确认框应有确认按钮").toBeTruthy();
+    await act(async () => {
+      confirmBtn!.click();
+    });
+    await flush();
+
+    // 批量已激活（进度起点 = 点击时的真实时间）
+    expect(container.textContent ?? "").toContain("批量生成预览中");
+
+    // 时钟第一拍（+5s）：修复前 now 从挂载时刻跳到真实时间，已超 5 分钟 → 误报超时并停轮询
+    await advance(5000);
+    expect(h.toastError).not.toHaveBeenCalledWith(
+      "批量预览超时（5 分钟无进展），请重试",
+    );
+    expect(container.textContent ?? "").toContain("批量生成预览中");
+
+    // 再过 10 秒仍在正常窗口内（起点是点击时刻，不是挂载时刻）
+    await advance(10_000);
+    expect(h.toastError).not.toHaveBeenCalledWith(
+      "批量预览超时（5 分钟无进展），请重试",
+    );
   });
 });
