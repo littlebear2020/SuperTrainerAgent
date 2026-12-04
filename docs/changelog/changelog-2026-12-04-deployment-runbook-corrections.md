@@ -1,6 +1,6 @@
 # 部署 runbook 订正：R2 预检变量 / 停池探测缓存 / 网关 recreate 口径 / PPT 回滚前提（2026-12-04）
 
-> **状态**：已执行（评审意见逐条核实属实后订正；分支 `worktree-runbook-corrections` + PR，合入后在主计划状态头回填 PR 编号）。对应主计划 `docs/plans/2026-11-30-deployment-capacity-and-image-cleanup-plan.md` 的 R1/R2/R4 runbook，是前批 `changelog-2026-12-03-deployment-capacity-and-image-cleanup-batch-a.md` 的评审订正；未部署、未调用付费 API，服务器操作仍由用户以 root 执行。
+> **状态**：已执行（评审意见逐条核实属实后订正；分支 `worktree-runbook-corrections`，PR #85）。对应主计划 `docs/plans/2026-11-30-deployment-capacity-and-image-cleanup-plan.md` 的 R1/R2/R4 runbook，是前批 `changelog-2026-12-03-deployment-capacity-and-image-cleanup-batch-a.md` 的评审订正；未部署、未调用付费 API，服务器操作仍由用户以 root 执行。
 > **TL;DR**：本批只改部署文档、deploy compose 注释与 R1/R2/R4 runbook，零业务代码。① R2 第二条 compose 预检补上 `:?` 要求的两个变量（原命令实测 exit 1）；② 停 remotion 池后网关的池探测缓存最长 60 秒仍可能放行 create——R2 在停池后、验证前显式 `restart gateway` + 就绪探测 + `restart nginx`，再验 503 并复核 G2；③ 计划 R1/R4 及其回滚残留的 `restart gateway` 统一为 `up -d --force-recreate --no-deps gateway`（与部署指南同口径）；④ PPT 回滚的「一条命令」改为条件性表述——网关经 `env_file` 只在容器创建时读密钥。影响面 = `docker/docker-compose-deploy.yaml`（仅注释，渲染结果不变）、`docs/personal-server-deployment-guide.md`、`docs/remotion-course-pipeline.md`（一句）、主计划；不递增 `config_version`，不处理 Q10、不恢复脚本密钥逻辑、不动 `recursion_limit`。
 
 ## 核实记录（先核实、后修改）
