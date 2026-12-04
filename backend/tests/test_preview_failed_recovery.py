@@ -80,13 +80,16 @@ async def test_preview_frame_accepts_failed(tmp_path, monkeypatch):
         async def _expire_stale_running_state(self, *a, **kw):  # 条目 35：POST 入口失效重置（no-op）
             return None
 
+        async def _set_preview_state(self, task_id, frame_index, user_id, state, error=None):  # 路由派发前同步写 running（D2）
+            return "2026-12-04T00:00:00+00:00"
+
     async def _no_bg(*a):
         return None
 
     monkeypatch.setattr(vg, "_preview_frame_bg", _no_bg)
     vg._preview_inflight.clear()
     result = await vg.preview_frame_visual(_make_request(_Svc()), "vg_fail2", 0)
-    assert result == {"status": "started"}
+    assert result == {"status": "started", "started_at": "2026-12-04T00:00:00+00:00"}
     vg._preview_inflight.clear()
 
 

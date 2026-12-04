@@ -17,6 +17,7 @@ def _svc_with_task(status: str, task_type: str = "ai_image") -> MagicMock:
     # 条目 35：预览/重生 POST 入口新增失效重置调用（await 依赖须为 AsyncMock）
     svc._expire_stale_running_state = AsyncMock()
     svc._set_regen_state = AsyncMock(return_value="2026-11-29T00:00:00+00:00")  # 路由派发前同步写 running（2026-11-29）
+    svc._set_preview_state = AsyncMock(return_value="2026-12-04T00:00:00+00:00")  # 预览路由派发前同步写 running（2026-12-04 D2）
     return svc
 
 
@@ -46,7 +47,7 @@ async def test_preview_allowed_on_ready(monkeypatch, tmp_path):
     monkeypatch.setattr(router_mod, "_preview_frame_bg", _no_bg)
     router_mod._preview_inflight.clear()
     resp = await router_mod.preview_frame_visual(MagicMock(), "t1", 0)
-    assert resp == {"status": "started"}
+    assert resp == {"status": "started", "started_at": "2026-12-04T00:00:00+00:00"}
     router_mod._preview_inflight.clear()
 
 

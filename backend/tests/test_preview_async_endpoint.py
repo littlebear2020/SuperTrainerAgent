@@ -1,11 +1,30 @@
-"""单帧预览异步化：202 立即返回 + 后台生成 + 失败写 preview_error + 在途去重。"""
+"""单帧预览异步化：202 立即返回 + 后台生成 + 失败写 preview_error + 在途去重。
+
+2026-12-04（预览按轮次结案 D2）：running 改由路由派发前同步写，202 响应带 started_at（= 帧上 running 的
+preview_state_at），already_running 也带——本文件的 _Svc 桩同样落盘，供 already_running 回读。
+"""
 
 import asyncio
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+
+_PREVIEW_TS = "2026-12-04T00:00:00.000000+00:00"
+
+
+def _write_preview_state(storage_dir, task_id, frame_index, state):
+    """桩版 _set_preview_state：落盘 preview_state/preview_state_at 并返回时间戳（与真实现同契约）。"""
+    p = Path(storage_dir) / "test-user-autouse" / "tasks" / task_id / "storyboard.json"
+    data = json.loads(p.read_text(encoding="utf-8"))
+    for f in data["frames"]:
+        if f["index"] == frame_index:
+            f["preview_state"] = state
+            f["preview_state_at"] = _PREVIEW_TS
+    p.write_text(json.dumps(data), encoding="utf-8")
+    return _PREVIEW_TS
 
 
 def _make_request(svc):
@@ -62,6 +81,9 @@ async def test_preview_returns_started_immediately(tmp_path, monkeypatch):
         async def _expire_stale_running_state(self, *a, **kw):  # 条目 35：POST 入口失效重置（no-op）
             return None
 
+        async def _set_preview_state(self, task_id, frame_index, user_id, state, error=None):
+            return _write_preview_state(self._storage_dir, task_id, frame_index, state)
+
     spawned = {"n": 0}
 
     async def _noop_bg(*a):
@@ -69,7 +91,7 @@ async def test_preview_returns_started_immediately(tmp_path, monkeypatch):
 
     monkeypatch.setattr(vg, "_preview_frame_bg", _noop_bg)
     result = await vg.preview_frame_visual(_make_request(_Svc()), "vg_ok", 0)
-    assert result == {"status": "started"}
+    assert result == {"status": "started", "started_at": _PREVIEW_TS}
     await asyncio.sleep(0)  # 让调度的后台任务跑完
     assert spawned["n"] == 1
 
@@ -90,6 +112,9 @@ async def test_preview_validation_still_synchronous_400(tmp_path):
 
         async def _expire_stale_running_state(self, *a, **kw):  # 条目 35：POST 入口失效重置（no-op）
             return None
+
+        async def _set_preview_state(self, task_id, frame_index, user_id, state, error=None):
+            return _write_preview_state(self._storage_dir, task_id, frame_index, state)
 
     with pytest.raises(HTTPException) as exc:
         await vg.preview_frame_visual(_make_request(_Svc()), "vg_noprompt", 0)
@@ -113,6 +138,9 @@ async def test_preview_inflight_dedup(tmp_path, monkeypatch):
         async def _expire_stale_running_state(self, *a, **kw):  # 条目 35：POST 入口失效重置（no-op）
             return None
 
+        async def _set_preview_state(self, task_id, frame_index, user_id, state, error=None):
+            return _write_preview_state(self._storage_dir, task_id, frame_index, state)
+
     gate = asyncio.Event()
 
     async def _slow_bg(*a):
@@ -122,8 +150,8 @@ async def test_preview_inflight_dedup(tmp_path, monkeypatch):
     req = _make_request(_Svc())
     r1 = await vg.preview_frame_visual(req, "vg_dup", 0)
     r2 = await vg.preview_frame_visual(req, "vg_dup", 0)
-    assert r1 == {"status": "started"}
-    assert r2 == {"status": "already_running"}
+    assert r1 == {"status": "started", "started_at": _PREVIEW_TS}
+    assert r2 == {"status": "already_running", "started_at": _PREVIEW_TS}, "already_running 带该帧 running 的 started_at"
     gate.set()
 
 

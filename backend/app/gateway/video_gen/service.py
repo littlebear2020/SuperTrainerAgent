@@ -4867,7 +4867,10 @@ class VideoGenService(BaseTaskService):
             disk.pop("preview_error", None)  # 重生成功清除旧错误
             # preview_state 状态机（2026-09-07）：与 visual_url 同一次 _update_storyboard
             # 落盘——前端同一次轮询拿到 done+新 URL，visualVersion 变化触发 <img> 重取。
+            # 2026-12-04（D2）：终态同时刷新 preview_state_at——前端只认 preview_state_at ≥ 本轮 started_at
+            # 的终态，不刷新的话上一轮的时间戳会让本轮终态被判成上一轮。
             disk["preview_state"] = "done"
+            disk["preview_state_at"] = datetime.now(UTC).isoformat()
 
         await self._update_storyboard(task_dir, _updater)
         if superseded[0]:
@@ -4898,13 +4901,16 @@ class VideoGenService(BaseTaskService):
         # PreviewSupersededError（提交点复核让位）的文案本身就是完整的用户可读句子，前端原样展示
         # preview_error——不再带异常类名前缀（PR #82 OCR 第 2 轮）；其余异常沿用「类名: 原文」。
         msg = (str(exc) if isinstance(exc, PreviewSupersededError) else f"{type(exc).__name__}: {exc}")[:200]
+        _now = datetime.now(UTC).isoformat()
 
         def _updater(data: dict) -> None:
             for f in data.get("frames", []):
                 if f.get("index") == frame_index:
                     f["preview_error"] = msg
-                    # preview_state 状态机（2026-09-07）：与 preview_error 同批写入（前端结案双保险）
+                    # preview_state 状态机（2026-09-07）：与 preview_error 同批写入（前端结案双保险）。
+                    # 2026-12-04（D2）：终态同时刷新 preview_state_at（前端按 ≥ 本轮 started_at 判代）。
                     f["preview_state"] = "error"
+                    f["preview_state_at"] = _now
 
         await self._update_storyboard(task_dir, _updater)
 
@@ -5002,14 +5008,15 @@ class VideoGenService(BaseTaskService):
             raise SubtitleUpgradeError(f"字幕生成失败，未重新合成：字幕重切失败（{type(e).__name__}）") from e
         await self._mark_subtitle_policy(task_dir, storyboard)
 
-    async def _set_preview_state(self, task_id: str, frame_index: int, user_id: str, state: str, error: str | None = None) -> None:
+    async def _set_preview_state(self, task_id: str, frame_index: int, user_id: str, state: str, error: str | None = None) -> str:
         """单帧预览状态写 storyboard.json（2026-09-07 preview_state 状态机，对齐 _set_regen_state）。
 
         state: "running" | "done" | "error"。running/done 清掉旧 preview_error（新一次尝试
         或成功结案，旧错误失效）；error 附截断 200 字消息。GET storyboard 返回磁盘原始 dict，
-        额外键 preview_state/preview_error 对前端可见。调用点（router 层 _preview_frame_bg）
+        额外键 preview_state/preview_error 对前端可见。调用点（router 层 preview_frame_visual）
         手里没有 task_dir（不同于 regen 路由），故按 _write_preview_error 模式内部自行解析。
         条目 35（2026-09-12）：同时写 preview_state_at（失效判定的时间戳依据）。
+        返回写入的 preview_state_at（2026-12-04 D2：路由以它作 202 的 started_at，前端按轮次判终态）。
         """
         task_dir = (Path(self._storage_dir) / user_id / "tasks" / task_id).resolve()
         _now = datetime.now(UTC).isoformat()
@@ -5025,6 +5032,7 @@ class VideoGenService(BaseTaskService):
                         f.pop("preview_error", None)
 
         await self._update_storyboard(task_dir, _updater)
+        return _now
 
     async def _expire_stale_running_state(self, task_id: str, frame_index: int, user_id: str, *, state_key: str, error_key: str, message: str) -> None:
         """条目 35：预览/重生 POST 入口的失效重置——>10min 的 running 落盘置 error。
