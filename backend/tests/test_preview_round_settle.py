@@ -200,3 +200,28 @@ async def test_conflict_rejections_leave_no_running_state(tmp_path):
     finally:
         vg._regen_visual_inflight.discard(("rs_409", 1))
         vg._regen_inflight.pop(("rs_409", 1), None)
+
+
+# ── OCR R4：already_running 的 started_at 必须按帧 index 定位，不按列表下标 ─────
+
+
+def test_preview_started_at_locates_frame_by_index_not_position(tmp_path):
+    """frames 顺序与 index 不对齐（删/插帧后重排、旧数据缺帧）时，按下标取会读到别的镜的时间戳。"""
+    import json
+
+    from app.gateway.routers import video_gen as vg
+
+    sb = tmp_path / "storyboard.json"
+    sb.write_text(
+        json.dumps(
+            {
+                "frames": [
+                    {"index": 1, "preview_state": "running", "preview_state_at": "T1"},
+                    {"index": 0, "preview_state": "done", "preview_state_at": "T0"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert vg._preview_started_at(sb, 0) is None, "帧 0 已终态，不得读到帧 1 的 running 时间戳"
+    assert vg._preview_started_at(sb, 1) == "T1", "帧 1 的 running 时间戳须按 index 找到"
