@@ -807,3 +807,51 @@ class TestReview20260911:
         props = build_remotion_props(sb, task_dir=tmp_path)
         assert props["scenes"][0]["layoutProps"]["note"] == "内部评测集 · n = 120"
         assert props["scenes"][1]["layoutProps"]["note"] == "建议 1920 × 1080 · 全幅视觉素材"
+
+
+class TestStillCacheKeyVisualFingerprint:
+    """2026-12-04 Task 6（D8）：静帧 cache key 并入本地素材 size + mtime_ns（元数据失效，不是内容指纹）。"""
+
+    def test_local_visual_size_or_mtime_changes_key(self, tmp_path):
+        import os
+
+        visuals = tmp_path / "visuals"
+        visuals.mkdir()
+        f = visuals / "frame_000.png"
+        f.write_bytes(b"a" * 10)
+        sb = _sb([_frame(0, local_visual_path="visuals/frame_000.png", visual_type="image")])
+
+        _, k1 = build_still_props(sb, 0, task_dir=tmp_path)
+        _, k1b = build_still_props(sb, 0, task_dir=tmp_path)
+        assert k1b == k1, "size/mtime 都不变 → key 稳定"
+
+        f.write_bytes(b"a" * 20)  # 同路径、size 变化
+        _, k2 = build_still_props(sb, 0, task_dir=tmp_path)
+        assert k2 != k1, "size 变化须换 key（同名替换后静帧要更新）"
+
+        os.utime(f, (1_000_000_000, 1_000_000_000))  # 同 size、mtime 变化
+        _, k3 = build_still_props(sb, 0, task_dir=tmp_path)
+        assert k3 != k2, "mtime 变化须换 key"
+
+    def test_remote_url_and_kind_keep_key_shape(self, tmp_path):
+        sb = _sb([_frame(0, visual_url="http://x/a.png", visual_type="image")])
+        _, k1 = build_still_props(sb, 0, task_dir=tmp_path)
+        _, k2 = build_still_props(sb, 0, task_dir=tmp_path)
+        assert k1 == k2, "远程 URL：key 形状不变（仍按 URL 字符串，不 stat）"
+
+        sb2 = _sb([_frame(0, visual_url="http://x/b.png", visual_type="image")])
+        _, k3 = build_still_props(sb2, 0, task_dir=tmp_path)
+        assert k3 != k1, "远程 URL 变化仍按字符串换 key"
+
+        sb3 = _sb(
+            [
+                _frame(
+                    0,
+                    visual_source="graphic",
+                    graphic_spec={"type": "big_number", "number": "1", "unit": "%", "description": "x"},
+                )
+            ]
+        )
+        _, k4 = build_still_props(sb3, 0, task_dir=tmp_path)
+        _, k5 = build_still_props(sb3, 0, task_dir=tmp_path)
+        assert k4 == k5, "kind 形态：key 稳定"
