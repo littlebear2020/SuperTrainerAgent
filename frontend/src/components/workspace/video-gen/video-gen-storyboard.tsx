@@ -1025,6 +1025,13 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
       const frames = storyboardQuery.data?.frames ?? [];
       for (const idx of Array.from(previewPending)) {
         const f = frames.find((fr) => fr.index === idx);
+        // 2026-12-04 Task 3（D5）：预览在途时目标帧被删——数据已加载且查不到该帧 → 立即收口
+        // （不弹成功/失败 toast、不等 5 分钟）。必须先于确认窗分支：确认窗内的帧被删同样立即释放，
+        // 不白等 10 秒判「未送达」。数据未加载（isSuccess false）时保持等待，不把「未加载」误判为「已删除」。
+        if (f === undefined && storyboardQuery.isSuccess) {
+          settlePreview(idx);
+          continue;
+        }
         // 2026-12-04 D3 受理确认窗：POST 响应丢失的帧只认 running、或严格晚于点击基线的终态（isAcceptedAfterBaseline）；
         // 窗内下面的旧后端兼容腿对本帧不生效（批量留下的无时间戳终态不得假成功）。到期仍无变化 → 判未受理，
         // 释放并提示「未送达」——不弹「画面已更新」，也不空等 5 分钟。
@@ -1119,6 +1126,7 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
     }
   }, [
     storyboardQuery.data,
+    storyboardQuery.isSuccess,
     previewPending,
     settlePreview,
     bulkPreviewActive,

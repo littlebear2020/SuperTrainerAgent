@@ -58,6 +58,7 @@ import {
   uploadBGM,
   uploadFrameVisual,
 } from "./api";
+import { clearFramePreviewError, pendingPreviewFrames } from "./previewAll";
 import { clearFrameRegenState, hasRunningRegen } from "./regenTrack";
 import { MAX_SSE_RETRIES, nextBackoffMs } from "./sse-backoff";
 import type {
@@ -693,6 +694,18 @@ export function usePreviewAll(
   return useMutation({
     mutationFn: () => previewAll(taskId),
     onSuccess: () => {
+      // 2026-12-04 Task 3（D4）：重试先乐观清旧 preview_error——修前后端重试不清旧错、前端把
+      // 「有 preview_error」当已结案（unresolvedPreviewCount=0），点「失败 N 帧，点击重试」后
+      // 批量 banner 立刻消失、轮询停，新图要刷新才出现。只清「无 visual_url 且非用户上传」的帧
+      // （与 pendingPreviewFrames 同一判据）；回读落地后以服务端为准。
+      qc.setQueryData<StoryboardData>([STORYBOARD_KEY, taskId], (old) => {
+        if (!old?.frames) return old;
+        let next = old;
+        for (const idx of pendingPreviewFrames(old.frames)) {
+          next = clearFramePreviewError(next, idx) ?? next;
+        }
+        return next;
+      });
       opts?.onStarted?.();
       void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
     },

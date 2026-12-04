@@ -2842,6 +2842,22 @@ async def _preview_all_bg(svc, task_id: str, frame_indices: list[int], user_id: 
             logger.warning("preview-all aborted (task %s): storyboard.json unreadable (%s)", task_id, e)
             return
         frames_by_index = {f.get("index"): f for f in data.get("frames", []) if isinstance(f, dict)}
+        # D4/D12（2026-12-04）：重试先清旧错——只 pop 旧 preview_error、**不写 running**（批量 running 生命周期
+        # 闭合不了：_one 对上传帧 / 重生在途帧 / 已有图的提前 return、快照缺失 return 都会让帧滞留 running）。
+        # 写盘放在快照读取成功之后、创建帧任务之前；路由「去重检查 → 登记 _preview_all_running」保持零 await
+        # （写盘只在后台任务里——放路由侧会让两个并发 /preview-all 都通过去重检查后各启一个循环）。
+        # 清错失败（写锁 / IO）不阻塞派发：成功路径本身会清旧错，失败路径会写新错误；前端乐观清错盖住回读窗口。
+        _pending_indices = set(frame_indices)
+
+        def _clear_old_errors(d: dict) -> None:
+            for f in d.get("frames", []):
+                if isinstance(f, dict) and f.get("index") in _pending_indices:
+                    f.pop("preview_error", None)
+
+        try:
+            await svc._update_storyboard(task_dir, _clear_old_errors)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("preview-all clear-old-errors failed (task %s): %s", task_id, e)
 
         async def _one(idx: int) -> None:
             key = (task_id, idx)
