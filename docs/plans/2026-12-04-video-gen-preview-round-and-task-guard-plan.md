@@ -256,13 +256,13 @@
 - 本地化半写：`_localize_image` 的 data URI 分支在异常路径删除本次目标文件（`rel` 已算出即可精确定位）后再返回 `None`；http 分支沿用既有重试语义不动。
 - 存本地失败（D6）：`_localize_image` 返回 `None` 时**不写** `visual_url` / `local_visual_path` / `visual_type`（保留旧图），落 `preview_state="error"` + `preview_error`（文案：`预览图已生成但保存到本地失败，请重试`），不标 dirty、不返回 URL。
 
-- [ ] **Step 1：写失败测试。** ① 分镜文件在预览生成后被删（整份消失）→ 断言抛让位异常、刚本地化的文件已删除、不标 dirty；② `_update_storyboard` 抛错（桩成写盘失败）→ 断言新文件已删除且异常上抛；③ 本地化返回 `None` → 断言帧上无新 `visual_url`、`local_visual_path` 保持旧值、`preview_state="error"` 且文案匹配、不标 dirty；④ `_localize_image` 写盘抛错 → 目标文件不存在；⑤ 对照：正常成功路径与既有让位路径行为不变（`test_frame_preview_writeback_isolation.py` 全绿）。
-- [ ] **Step 2：确认 RED。** 执行 `cd backend && uv run pytest tests/test_preview_commit_cleanup.py -q`；必须看到「按成功返回」「孤儿文件残留」「本地化失败仍 done」「半写残片」的真实失败。
-- [ ] **Step 3：实现。** 按 Interfaces 改 `_update_storyboard` 返回值、预览提交段与 `_localize_image` 异常路径；不改其他调用方。
-- [ ] **Step 4：确认 GREEN 并跑相关回归。** 重跑 Step 2，加 `tests/test_frame_preview_writeback_isolation.py tests/test_preview_async_endpoint.py tests/test_preview_all_endpoint.py tests/test_preview_failed_recovery.py tests/test_preview_accounting_context.py tests/test_video_gen_preview_state.py tests/test_video_gen_preview_concurrency.py tests/test_ai_image_localize.py tests/test_regen_inherits_preview.py`。
-- [ ] **Step 5：本地提交。** `fix(video-gen): 预览提交未执行或失败时清理产物，存本地失败不再标完成`。
-- [ ] **Step 6：全量门禁与变异验证。** 后台 `cd backend && uv run pytest tests/ -q` 全绿；变异三点：① 让未执行路径按成功返回 → 用例 RED；② 恢复「本地化失败仍写 done」→ 用例 RED；③ 去掉 `_localize_image` 异常路径的删除 → 残片用例 RED。还原后 GREEN。
-- [ ] **Step 7：changelog、勾选、推送与合入。** changelog 写明 D6 的取舍（丢弃一次已付费的临时图）与用户确认结论，以及「异常终态只保证不成功、不脏、尽力清理」的边界。
+- [x] **Step 1：写失败测试。** ① 分镜文件在预览生成后被删（整份消失）→ 断言抛让位异常、刚本地化的文件已删除、不标 dirty；② `_update_storyboard` 抛错（桩成写盘失败）→ 断言新文件已删除且异常上抛；③ 本地化返回 `None` → 断言帧上无新 `visual_url`、`local_visual_path` 保持旧值、`preview_state="error"` 且文案匹配、不标 dirty；④ `_localize_image` 写盘抛错 → 目标文件不存在；⑤ 对照：正常成功路径与既有让位路径行为不变（`test_frame_preview_writeback_isolation.py` 全绿）。
+- [x] **Step 2：确认 RED。** 执行 `cd backend && uv run pytest tests/test_preview_commit_cleanup.py -q`；必须看到「按成功返回」「孤儿文件残留」「本地化失败仍 done」「半写残片」的真实失败。
+- [x] **Step 3：实现。** 按 Interfaces 改 `_update_storyboard` 返回值、预览提交段与 `_localize_image` 异常路径；不改其他调用方。
+- [x] **Step 4：确认 GREEN 并跑相关回归。** 重跑 Step 2，加 `tests/test_frame_preview_writeback_isolation.py tests/test_preview_async_endpoint.py tests/test_preview_all_endpoint.py tests/test_preview_failed_recovery.py tests/test_preview_accounting_context.py tests/test_video_gen_preview_state.py tests/test_video_gen_preview_concurrency.py tests/test_ai_image_localize.py tests/test_regen_inherits_preview.py`。
+- [x] **Step 5：本地提交。** `fix(video-gen): 预览提交未执行或失败时清理产物，存本地失败不再标完成`。
+- [x] **Step 6：全量门禁与变异验证。** 后台 `cd backend && uv run pytest tests/ -q` 全绿；变异三点：① 让未执行路径按成功返回 → 用例 RED；② 恢复「本地化失败仍写 done」→ 用例 RED；③ 去掉 `_localize_image` 异常路径的删除 → 残片用例 RED。还原后 GREEN。
+- [x] **Step 7：changelog、勾选、推送与合入。** changelog 写明 D6 的取舍（丢弃一次已付费的临时图）与用户确认结论，以及「异常终态只保证不成功、不脏、尽力清理」的边界。
 
 ### Task 5（PR5，可独立裁剪）：上传替换版本化文件名
 
