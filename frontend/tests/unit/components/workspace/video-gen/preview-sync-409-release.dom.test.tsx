@@ -539,4 +539,40 @@ describe("分镜页单帧预览：按轮次结案 + 受理确认窗 + 预览时�
       "批量预览超时（5 分钟无进展），请重试",
     );
   });
+
+  it("⑪ 预览在途时目标帧被删（数据已加载）→ 立即释放等待，不弹成功/失败 toast、不再轮询", async () => {
+    h.board = board([
+      frame(0, {
+        visual_url: "http://x/old0.png",
+        preview_state: "done",
+        preview_state_at: T_OLD,
+      }),
+    ]);
+    await mount();
+    vi.mocked(previewFrame).mockResolvedValueOnce({
+      status: "started",
+      started_at: T_RUN,
+    });
+    setServerFrame(0, { preview_state: "running", preview_state_at: T_RUN });
+
+    await clickPreview(0);
+    await advance(3000); // 回读到 running，正常跟踪
+    expect(isTracked(0)).toBe(true);
+
+    // 在途预览期间该帧被删：结案循环须立即收口（修前会空转到 5 分钟超时）
+    h.board = board([]);
+    await advance(3000);
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+    expect(h.toastError).not.toHaveBeenCalledWith(TIMEOUT_TEXT);
+    expect(h.toastError).not.toHaveBeenCalledWith(UNDELIVERED_TEXT);
+
+    // 已释放：不再有轮询（数据不变时推进两个轮询周期，取数次数不增加）
+    const settledCalls = vi.mocked(getStoryboard).mock.calls.length;
+    await advance(6000);
+    expect(vi.mocked(getStoryboard).mock.calls.length).toBe(settledCalls);
+
+    // 远超过 5 分钟也不再弹超时（pending 已释放）
+    await advance(300_000);
+    expect(h.toastError).not.toHaveBeenCalledWith(TIMEOUT_TEXT);
+  });
 });
