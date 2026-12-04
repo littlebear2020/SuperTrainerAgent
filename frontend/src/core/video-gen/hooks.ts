@@ -697,17 +697,52 @@ export function usePreviewAll(
       // 2026-12-04 Task 3（D4）：重试先乐观清旧 preview_error——修前后端重试不清旧错、前端把
       // 「有 preview_error」当已结案（unresolvedPreviewCount=0），点「失败 N 帧，点击重试」后
       // 批量 banner 立刻消失、轮询停，新图要刷新才出现。只清「无 visual_url 且非用户上传」的帧
-      // （与 pendingPreviewFrames 同一判据）；回读落地后以服务端为准。
-      qc.setQueryData<StoryboardData>([STORYBOARD_KEY, taskId], (old) => {
-        if (!old?.frames) return old;
-        let next = old;
-        for (const idx of pendingPreviewFrames(old.frames)) {
-          next = clearFramePreviewError(next, idx) ?? next;
+      // （与 pendingPreviewFrames 同一判据）；
+      // 竞态（OCR R1）：后端清错在后台任务里，invalidate 的回读若抢在写盘之前落地，会把旧错误原样
+      // 盖回来——回读落地后只对「仍是点击时那条旧错误（文案 + 时间戳都未变）」的帧再清一次；
+      // 本轮新写的错误文案/时间戳不同，保留（无差别清会抹掉本轮失败）。
+      const stale = new Map<
+        number,
+        { error: string | null; at: string | null }
+      >();
+      const clearPendingErrors = (
+        data: StoryboardData | undefined,
+        onlyStale: boolean,
+      ): StoryboardData | undefined => {
+        if (!data?.frames) return data;
+        let next = data;
+        for (const idx of pendingPreviewFrames(data.frames)) {
+          const f = data.frames.find((fr) => fr.index === idx);
+          const error = f?.preview_error ?? null;
+          const at = f?.preview_state_at ?? null;
+          if (!onlyStale) {
+            stale.set(idx, { error, at });
+            next = clearFramePreviewError(next, idx) ?? next;
+            continue;
+          }
+          const before = stale.get(idx);
+          if (
+            before &&
+            before.error !== null &&
+            before.error === error &&
+            before.at === at
+          ) {
+            next = clearFramePreviewError(next, idx) ?? next;
+          }
         }
         return next;
-      });
+      };
+      qc.setQueryData<StoryboardData>([STORYBOARD_KEY, taskId], (old) =>
+        clearPendingErrors(old, false),
+      );
       opts?.onStarted?.();
-      void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
+      void qc
+        .invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] })
+        .then(() => {
+          qc.setQueryData<StoryboardData>([STORYBOARD_KEY, taskId], (old) =>
+            clearPendingErrors(old, true),
+          );
+        });
     },
     onError: (err) => {
       toast.error(
