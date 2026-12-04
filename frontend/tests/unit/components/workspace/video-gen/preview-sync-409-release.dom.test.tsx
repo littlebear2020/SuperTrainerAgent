@@ -1,13 +1,16 @@
 /**
- * 2026-12-03 分镜画面隔离计划 Task 3B：预览 POST 同步 409 → 目标帧 pending 立即释放。
+ * 2026-12-04 预览按轮次结案与任务级入口防护计划 Task 2（D2 / D3 / D14）：分镜页单帧预览按本轮 started_at 结案、
+ * POST 响应丢失走 10 秒受理确认窗、预览时钟让 5 分钟兜底按时触发。兼保留 2026-12-03 分镜画面隔离 Task 3B 的
+ * 「POST 同步 409 → pending 立即释放」。
  *
- * 修前 usePreviewFrame 只有 onMutate + toast、无 onSyncError：trackPreview 已把帧记进 pending 并乐观
- * 清掉 preview_state，409 后不会有任何 storyboard 变化到来 → spinner 挂到 5 分钟超时兜底。
+ * 修前：结案只看终态（isPreviewResolved(f)）——POST 网络失败后立即回读拿到上一轮的 done → 立刻结案并弹「画面已更新」；
+ * 结案 effect 没有时钟依赖，服务端后台丢失（数据不变）时 5 分钟兜底永不触发。
  *
- * Harness 沿用同目录 legacy-preview-backend-wiring.dom.test.tsx（createRoot + act，仓库刻意未装
- * @testing-library/react；storyboard mock 读真实 QueryClient 缓存）。关键差异：usePreviewFrame 用
- * **真实现**、api.previewFrame 桩为 409 detail 拒绝——toast / invalidate / onSyncError 的接线都在真实
- * hook 里被测，不在 harness 里重演。
+ * Harness：createRoot + act（仓库刻意未装 @testing-library/react）；**真实 QueryClient + 真实
+ * useStoryboardWithAudioPolling**（useQuery + 轮询），只桩 api.getStoryboard（每次调用返回服务端盘面 h.board 的深拷贝——
+ * 用例按步骤改盘面模拟轮询读到新状态）与 api.previewFrame；usePreviewFrame / usePreviewTracker 用真实现——
+ * toast / invalidate / onSyncError / onAccepted / 确认窗的接线都在真实 hook 与真实页面里被测。
+ * 时钟：假 setInterval + 假 Date——页面的 5s 预览时钟、TanStack 3s 轮询、10s 确认窗、5 分钟兜底都要「时间推进」才判定。
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -16,7 +19,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DialogProvider } from "@/components/workspace/dialog-provider";
-import { VideoApiError, previewFrame } from "@/core/video-gen/api";
+import {
+  VideoApiError,
+  getStoryboard,
+  previewFrame,
+} from "@/core/video-gen/api";
 import type * as VideoGenApi from "@/core/video-gen/api";
 import type * as VideoGenHooks from "@/core/video-gen/hooks";
 
@@ -24,9 +31,22 @@ const h = vi.hoisted(() => ({
   qc: undefined as QueryClient | undefined,
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
+  toastInfo: vi.fn(),
+  /** 服务端盘面（真值）：getStoryboard 每次调用返回它的深拷贝；用例按步骤改它来模拟「轮询读到新状态」。 */
+  board: undefined as unknown,
 }));
 
 const CONFLICT_DETAIL = "该镜正在重新生成画面，请等待完成后再生成预览图";
+/** 假时钟起点（浏览器本地时钟域，与服务端时间戳域无关——判代从不比较两者）。 */
+const START = Date.parse("2026-12-04T06:00:00Z");
+// 服务端时间戳域（datetime.now(UTC).isoformat() 带 6 位微秒）
+const T_OLD = "2026-12-04T05:00:00.000000+00:00";
+const T_RUN = "2026-12-04T05:10:00.000000+00:00";
+const T_END = "2026-12-04T05:10:30.123456+00:00";
+
+const CONFIRMING_TEXT = "网络异常，正在确认预览是否已受理…";
+const UNDELIVERED_TEXT = "分镜 1 预览请求未送达，请重试";
+const TIMEOUT_TEXT = "分镜 1 预览超时，请重试";
 
 vi.mock("next/navigation", () => ({
   useParams: () => ({ taskId: "vg_1" }),
@@ -34,7 +54,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("sonner", () => ({
-  toast: { error: h.toastError, success: h.toastSuccess, info: vi.fn() },
+  toast: { error: h.toastError, success: h.toastSuccess, info: h.toastInfo },
 }));
 
 vi.mock("@/core/config", () => ({
@@ -43,27 +63,24 @@ vi.mock("@/core/config", () => ({
 
 vi.mock("@/core/api/fetcher", () => ({ fetch: vi.fn() }));
 
-// 只桩 previewFrame：默认 POST 同步 409（VideoApiError 带 status），用例可按次覆盖为网络层失败
+// 只桩网络层：previewFrame 按用例覆盖；getStoryboard = 服务端盘面快照（真 useQuery 每次轮询都来取）
 vi.mock("@/core/video-gen/api", async (importOriginal) => {
   const actual = await importOriginal<typeof VideoGenApi>();
   return {
     ...actual,
     previewFrame: vi.fn(),
+    previewAll: vi.fn(),
+    getStoryboard: vi.fn(async () => structuredClone(h.board)),
   };
 });
 
 const stubMut = () => ({ mutate: vi.fn(), isPending: false });
 
-// usePreviewFrame 保留真实现；其余与 legacy-preview-backend-wiring 同款桩
+// useStoryboardWithAudioPolling / usePreviewFrame 保留真实现；其余与 legacy-preview-backend-wiring 同款桩
 vi.mock("@/core/video-gen/hooks", async (importOriginal) => {
   const actual = await importOriginal<typeof VideoGenHooks>();
   return {
     ...actual,
-    // 缓存同源：effect 消费的数据 = trackPreview 乐观双清写入的缓存
-    useStoryboardWithAudioPolling: (taskId: string) => ({
-      data: h.qc?.getQueryData([actual.STORYBOARD_KEY, taskId]),
-      isLoading: false,
-    }),
     useVideoTask: () => ({ data: undefined, isLoading: false, isError: false }),
     useCostEstimate: () => ({
       data: undefined,
@@ -101,9 +118,7 @@ vi.mock("@/components/workspace/video-gen/visual-source-switcher", () => ({
   VisualSourceSwitcher: () => null,
 }));
 
-// 真实 hooks 模块的 query key（先例 harness 整模块 mock 时自造的是 "video-storyboard"，这里必须用真值）
 const STORYBOARD_KEY = "videoStoryboard";
-const QUERY_KEY: readonly unknown[] = [STORYBOARD_KEY, "vg_1"];
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -114,19 +129,41 @@ type Frame = {
   image_prompt: string;
   visual_url: string | null;
   preview_state?: string | null;
+  preview_state_at?: string | null;
   preview_error?: string | null;
 };
 type Board = {
   status: string;
   config: Record<string, unknown>;
+  audio_ready: boolean;
   frames: Frame[];
 };
 
-function board(frames: Frame[]): Board {
-  return { status: "draft", config: {}, frames };
+function frame(index: number, patch: Partial<Frame> = {}): Frame {
+  return {
+    index,
+    narration: `第${index + 1}帧`,
+    duration: 5,
+    image_prompt: `p${index}`,
+    visual_url: null,
+    ...patch,
+  };
 }
 
-describe("预览同步 409：pending 立即释放（2026-12-03 分镜画面隔离 Task 3B）", () => {
+function board(frames: Frame[]): Board {
+  return { status: "draft", config: {}, audio_ready: true, frames };
+}
+
+/** 改服务端盘面（下一次轮询/回读才可见——与真实服务端一致）。 */
+function setServerFrame(index: number, patch: Partial<Frame>) {
+  const b = h.board as Board;
+  h.board = {
+    ...b,
+    frames: b.frames.map((f) => (f.index === index ? { ...f, ...patch } : f)),
+  };
+}
+
+describe("分镜页单帧预览：按轮次结案 + 受理确认窗 + 预览时钟（2026-12-04 Task 2）", () => {
   let container: HTMLDivElement;
   let root: Root;
   let qc: QueryClient;
@@ -135,6 +172,11 @@ describe("预览同步 409：pending 立即释放（2026-12-03 分镜画面隔�
   beforeEach(async () => {
     h.toastError.mockClear();
     h.toastSuccess.mockClear();
+    h.toastInfo.mockClear();
+    vi.useFakeTimers({
+      toFake: ["setInterval", "clearInterval", "Date"],
+      now: START,
+    });
     qc = new QueryClient({
       defaultOptions: {
         queries: { retry: false },
@@ -146,6 +188,14 @@ describe("预览同步 409：pending 立即释放（2026-12-03 分镜画面隔�
     vi.mocked(previewFrame).mockRejectedValue(
       new VideoApiError(CONFLICT_DETAIL, 409),
     );
+    vi.mocked(getStoryboard).mockClear();
+    h.board = board([
+      frame(0, {
+        visual_url: "http://x/old0.png",
+        preview_state: "done",
+        preview_state_at: T_OLD,
+      }),
+    ]);
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -160,9 +210,18 @@ describe("预览同步 409：pending 立即释放（2026-12-03 分镜画面隔�
     qc.clear();
     container.remove();
     document.body.innerHTML = "";
+    vi.useRealTimers();
   });
 
-  async function rerender() {
+  /** TanStack 通知批处理走真 setTimeout(0)：等两拍让 refetch 结果落到组件。 */
+  async function flush() {
+    await act(async () => {
+      await new Promise<void>((r) => setTimeout(r, 0));
+      await new Promise<void>((r) => setTimeout(r, 0));
+    });
+  }
+
+  async function mount() {
     await act(async () => {
       root.render(
         <QueryClientProvider client={qc}>
@@ -172,6 +231,15 @@ describe("预览同步 409：pending 立即释放（2026-12-03 分镜画面隔�
         </QueryClientProvider>,
       );
     });
+    await flush();
+  }
+
+  /** 推进假时钟：TanStack 3s 轮询与页面 5s 时钟按点触发，再等结果落地。 */
+  async function advance(ms: number) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+    await flush();
   }
 
   /** 草稿页帧卡的预览按钮文案是「重新生成」（onClick → previewMut.mutate(frame.index)），按 DOM 序对应帧序。 */
@@ -181,79 +249,227 @@ describe("预览同步 409：pending 立即释放（2026-12-03 分镜画面隔�
     );
   }
 
-  function seedTwoFrames() {
-    qc.setQueryData<Board>(QUERY_KEY, () =>
-      board([
-        {
-          index: 0,
-          narration: "第一帧",
-          duration: 5,
-          image_prompt: "p0",
-          visual_url: "http://x/old0.png",
-          preview_state: "done",
-        },
-        {
-          index: 1,
-          narration: "第二帧",
-          duration: 5,
-          image_prompt: "p1",
-          visual_url: "http://x/old1.png",
-          preview_state: "done",
-        },
-      ]),
-    );
+  /** 该帧是否仍被跟踪（pending tracker 驱动按钮禁用）——比数 spinner 图标稳：无图帧卡自带另一枚转圈图标。 */
+  function isTracked(index: number): boolean {
+    return previewButtons()[index]?.disabled === true;
+  }
+
+  async function clickPreview(index: number) {
+    const button = previewButtons()[index];
+    expect(button, `帧 ${index} 的预览按钮须存在`).toBeTruthy();
+    await act(async () => {
+      button?.click();
+    });
+    await flush();
   }
 
   it("POST 409 → 目标帧 pending 立即释放、toast 显示后端 detail、storyboard 查询 invalidate、不回写旧 preview 状态", async () => {
-    seedTwoFrames();
-    await rerender();
-    const buttons = previewButtons();
-    expect(buttons.length).toBe(2);
+    h.board = board([
+      frame(0, {
+        visual_url: "http://x/old0.png",
+        preview_state: "done",
+        preview_state_at: T_OLD,
+      }),
+      frame(1, {
+        visual_url: "http://x/old1.png",
+        preview_state: "done",
+        preview_state_at: T_OLD,
+      }),
+    ]);
+    await mount();
+    expect(previewButtons().length).toBe(2);
 
-    // 帧 0 点「重新生成」（预览）：onMutate 记 pending + 乐观双清 → POST → 409 → onError
-    await act(async () => {
-      buttons[0]?.click();
-    });
-    await vi.waitFor(() => {
-      expect(h.toastError).toHaveBeenCalledWith(
-        `预览图生成失败：${CONFLICT_DETAIL}`,
-      );
-    });
-    await rerender();
+    await clickPreview(0);
 
-    // pending 已释放：帧 0 预览按钮回到可点态，不再有 spinner
-    expect(container.querySelectorAll("svg.animate-spin").length).toBe(0);
-    const after = previewButtons();
-    expect(after[0]?.disabled).toBe(false);
-    // onMutate 乐观清掉的 preview_state 不在本地回写（服务端没改状态，交给 invalidate 回读恢复）
-    const frames = qc.getQueryData<Board>(QUERY_KEY)?.frames ?? [];
-    expect(frames[0]?.preview_state).toBeNull();
-    expect(qc.getQueryState(QUERY_KEY)?.isInvalidated).toBe(true);
-    // 帧 1 从未被跟踪
+    expect(h.toastError).toHaveBeenCalledWith(
+      `预览图生成失败：${CONFLICT_DETAIL}`,
+    );
+    expect(isTracked(0)).toBe(false);
+    expect(previewButtons()[0]?.disabled).toBe(false);
+    // 回读服务端真值后旧状态恢复（服务端没改状态）
+    const frames =
+      qc.getQueryData<{ frames: Frame[] }>([STORYBOARD_KEY, "vg_1"])?.frames ??
+      [];
+    expect(frames[0]?.preview_state).toBe("done");
     expect(frames[1]?.preview_state).toBe("done");
   });
 
-  it("网络层失败（非 4xx）→ pending 保留、不停轮询：服务端可能已启动预览，交给数据驱动结案 / 5 分钟兜底", async () => {
-    seedTwoFrames();
-    await rerender();
+  it("正常 202（带 started_at）：回读到上一轮 done 不结案；本轮 running → done 才结案并提示", async () => {
+    await mount();
+    vi.mocked(previewFrame).mockResolvedValueOnce({
+      status: "started",
+      started_at: T_RUN,
+    });
+
+    await clickPreview(0);
+
+    // onMutate 已记 pending + 乐观清状态；回读拿到的仍是上一轮 done（T_OLD < started_at）→ 不得结案
+    expect(isTracked(0)).toBe(true);
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+    expect(getStoryboard).toHaveBeenCalled();
+
+    setServerFrame(0, { preview_state: "running", preview_state_at: T_RUN });
+    await advance(3000);
+    expect(isTracked(0)).toBe(true);
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+
+    setServerFrame(0, {
+      preview_state: "done",
+      preview_state_at: T_END,
+      visual_url: "http://x/new0.png",
+    });
+    await advance(3000);
+    expect(isTracked(0)).toBe(false);
+    expect(h.toastSuccess).toHaveBeenCalledTimes(1);
+    expect(h.toastSuccess).toHaveBeenCalledWith("分镜 1 画面已更新");
+  });
+
+  it("① POST 网络失败、第一次回读是上一轮 done → 不释放并提示「确认中」；回读到 running → 转正常跟踪；读到本轮 done 后结案", async () => {
+    await mount();
     vi.mocked(previewFrame).mockRejectedValueOnce(
       new TypeError("Failed to fetch"),
     );
-    const buttons = previewButtons();
-    expect(buttons.length).toBe(2);
 
-    await act(async () => {
-      buttons[0]?.click();
-    });
-    await vi.waitFor(() => {
-      expect(h.toastError).toHaveBeenCalledWith(
-        "预览图生成失败：Failed to fetch",
-      );
-    });
-    await rerender();
+    await clickPreview(0);
 
-    // pending 保留：帧 0 仍转圈、按钮仍禁用（不释放——真实出图要靠后续轮询结案）
-    expect(container.querySelectorAll("svg.animate-spin").length).toBe(1);
-    expect(previewButtons()[0]?.disabled).toBe(true);
+    expect(h.toastError).toHaveBeenCalledWith(CONFIRMING_TEXT);
+    expect(h.toastError).not.toHaveBeenCalledWith(
+      "预览图生成失败：Failed to fetch",
+    );
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+    expect(isTracked(0)).toBe(true); // 未释放：回读到的上一轮 done 不得当本轮结案
+    expect(getStoryboard).toHaveBeenCalled(); // 回读已发生
+
+    setServerFrame(0, { preview_state: "running", preview_state_at: T_RUN }); // 服务端其实已受理
+    await advance(3000);
+    expect(isTracked(0)).toBe(true); // 转为正常跟踪
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+
+    setServerFrame(0, {
+      preview_state: "done",
+      preview_state_at: T_END,
+      visual_url: "http://x/new0.png",
+    });
+    await advance(3000);
+    expect(isTracked(0)).toBe(false);
+    expect(h.toastSuccess).toHaveBeenCalledTimes(1);
+    expect(h.toastSuccess).toHaveBeenCalledWith("分镜 1 画面已更新");
+  });
+
+  it("② POST 网络失败、10 秒内数据始终不变（上一轮 done）→ 到期释放并提示「未送达」，无成功 toast", async () => {
+    await mount();
+    vi.mocked(previewFrame).mockRejectedValueOnce(
+      new TypeError("Failed to fetch"),
+    );
+
+    await clickPreview(0);
+    expect(isTracked(0)).toBe(true);
+
+    await advance(5000); // 时钟第一拍：未到期
+    expect(isTracked(0)).toBe(true);
+    expect(h.toastError).not.toHaveBeenCalledWith(UNDELIVERED_TEXT);
+
+    await advance(5000); // 到期
+    expect(isTracked(0)).toBe(false);
+    expect(h.toastError).toHaveBeenCalledWith(UNDELIVERED_TEXT);
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it("③ 从未预览过的帧（点击前无状态）同 ②：到期释放并提示「未送达」", async () => {
+    h.board = board([frame(0)]); // 无 visual_url、无 preview_state
+    await mount();
+    vi.mocked(previewFrame).mockRejectedValueOnce(
+      new TypeError("Failed to fetch"),
+    );
+
+    await clickPreview(0);
+    expect(isTracked(0)).toBe(true);
+
+    await advance(10_000);
+    expect(isTracked(0)).toBe(false);
+    expect(h.toastError).toHaveBeenCalledWith(UNDELIVERED_TEXT);
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it("④ 存量终态无 preview_state_at（批量留下的）同 ②：不得假成功", async () => {
+    h.board = board([
+      frame(0, { visual_url: "http://x/batch0.png", preview_state: "done" }),
+    ]); // 无时间戳
+    await mount();
+    vi.mocked(previewFrame).mockRejectedValueOnce(
+      new TypeError("Failed to fetch"),
+    );
+
+    await clickPreview(0);
+    expect(isTracked(0)).toBe(true); // 回读到无时间戳的 done 不得结案（确认窗期间兼容腿不生效）
+
+    await advance(10_000);
+    expect(isTracked(0)).toBe(false);
+    expect(h.toastError).toHaveBeenCalledWith(UNDELIVERED_TEXT);
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it("⑤ already_running 返回 started_at：读到 preview_state_at ≥ started_at 的终态即结案", async () => {
+    h.board = board([
+      frame(0, {
+        visual_url: "http://x/old0.png",
+        preview_state: "running",
+        preview_state_at: T_RUN,
+      }),
+    ]);
+    await mount();
+    vi.mocked(previewFrame).mockResolvedValueOnce({
+      status: "already_running",
+      started_at: T_RUN,
+    });
+
+    await clickPreview(0);
+    expect(isTracked(0)).toBe(true);
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+
+    setServerFrame(0, {
+      preview_state: "done",
+      preview_state_at: T_RUN,
+      visual_url: "http://x/new0.png",
+    }); // 等于 started_at 也算本轮
+    await advance(3000);
+    expect(isTracked(0)).toBe(false);
+    expect(h.toastSuccess).toHaveBeenCalledWith("分镜 1 画面已更新");
+  });
+
+  it("⑥ 旧后端兼容腿：202 成功但无 started_at、帧终态无 preview_state_at → 终态即结案", async () => {
+    h.board = board([
+      frame(0, { visual_url: "http://x/batch0.png", preview_state: "done" }),
+    ]); // 旧后端终态：无时间戳
+    await mount();
+    vi.mocked(previewFrame).mockResolvedValueOnce({ status: "started" }); // 旧后端：无 started_at
+
+    await clickPreview(0);
+
+    // 回读到旧后端的终态（无时间戳）→ 旧语义结案（无确认窗时兼容腿生效）
+    expect(isTracked(0)).toBe(false);
+    expect(h.toastSuccess).toHaveBeenCalledWith("分镜 1 画面已更新");
+  });
+
+  it("⑦ 服务端后台丢失（数据一直是 running 不变）→ 5 分钟兜底按时触发，不空转", async () => {
+    h.board = board([frame(0, { visual_url: "http://x/old0.png" })]);
+    await mount();
+    vi.mocked(previewFrame).mockResolvedValueOnce({
+      status: "started",
+      started_at: T_RUN,
+    });
+    setServerFrame(0, { preview_state: "running", preview_state_at: T_RUN });
+
+    await clickPreview(0);
+    await advance(3000); // 回读到 running，正常跟踪
+    expect(isTracked(0)).toBe(true);
+
+    await advance(290_000); // 本地 4 分 53 秒：未超时
+    expect(isTracked(0)).toBe(true);
+    expect(h.toastError).not.toHaveBeenCalledWith(TIMEOUT_TEXT);
+
+    await advance(15_000); // 越过 5 分钟
+    expect(isTracked(0)).toBe(false);
+    expect(h.toastError).toHaveBeenCalledWith(TIMEOUT_TEXT);
   });
 });

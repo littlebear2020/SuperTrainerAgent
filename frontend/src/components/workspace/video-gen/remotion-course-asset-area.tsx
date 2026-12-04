@@ -60,6 +60,8 @@ export interface RemotionCourseAssetAreaProps {
   onRegenStart?: (frameIndex: number) => void;
   onRegenSyncError?: (frameIndex: number) => void;
   onRegenAccepted?: (frameIndex: number, accepted: RegenAccepted) => void;
+  /** 非 4xx 失败回调（2026-12-04 D3）：父组件开受理确认窗、不释放 pending（在途态由 regenPending 接管）；缺省维持旧行为。 */
+  onRegenUnconfirmed?: (frameIndex: number) => void;
   /** 该帧重生在途（父页面跟踪）：重生按钮禁用、显示在途态。 */
   regenPending?: boolean;
   /** 批量重生配音在途（父页面 payload.audio_regen_running）：上传会被后端 409，按钮同步禁用。 */
@@ -85,6 +87,7 @@ export function RemotionCourseAssetArea({
   onRegenStart,
   onRegenSyncError,
   onRegenAccepted,
+  onRegenUnconfirmed,
   regenPending = false,
   batchAudioRunning = false,
   onUploaded,
@@ -105,6 +108,7 @@ export function RemotionCourseAssetArea({
     onMutate: (i) => onRegenStart?.(i),
     onSyncError: (i) => onRegenSyncError?.(i),
     onAccepted: (i, accepted) => onRegenAccepted?.(i, accepted),
+    onUnconfirmed: (i) => onRegenUnconfirmed?.(i),
   });
   // 点击 → 下一次轮询返回 running 之间的窗口：按钮保持禁用（服务端写 running 后 regenPending 接管；
   // 同步失败 isError 关窗）。以点击时该帧的 regen_state_at 为锚：服务端一写状态它就变

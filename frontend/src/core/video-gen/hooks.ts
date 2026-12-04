@@ -36,6 +36,7 @@ import {
   regenerateFramePrompt,
   dismissFrameRegen,
   type RegenAccepted,
+  type PreviewAccepted,
   regenerateAllAudio,
   recomposeTask,
   reRenderTask,
@@ -452,9 +453,15 @@ export function useRegenerateFrame(
   taskId: string,
   opts?: {
     onMutate?: (i: number) => void;
+    /** 同步校验错误（400/404/409/422）：立即释放 pending（不会有 storyboard 变化到来）。 */
     onSyncError?: (i: number) => void;
     /** 202 受理回调：拿到本轮服务端 started_at（started / already_running 都带），父组件据此判代。 */
     onAccepted?: (i: number, accepted: RegenAccepted) => void;
+    /**
+     * 非 4xx 失败（网络层 / 5xx，2026-12-04 D3）：服务端可能已受理——不释放，交父组件的受理确认窗
+     * （10 秒内回读到 running 或更晚终态即已受理，否则判未送达）。未提供时退回旧行为（立即释放）。
+     */
+    onUnconfirmed?: (i: number) => void;
   },
 ) {
   const qc = useQueryClient();
@@ -477,13 +484,29 @@ export function useRegenerateFrame(
       void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
     },
     onError: (err, args) => {
-      // 同步校验错误（400/404/409/422）——立即释放 pending（不会有 storyboard 变化到来）
-      opts?.onSyncError?.(args.frameIndex);
-      toast.error(
-        `重新生成失败：${err instanceof Error ? err.message : "未知错误"}`,
-      );
-      // onMutate 已乐观清掉该帧的 regen 状态；服务端没改状态（如非覆盖操作 409）→ 回读恢复
-      // 错误块 / 放弃入口 / 重合成阻断原因，否则要等窗口聚焦才回来
+      const status = err instanceof VideoApiError ? err.status : undefined;
+      // 同步校验错误（400/404/409/422）——服务端确未启动：立即释放 pending（不会有 storyboard 变化到来）
+      const isSyncReject =
+        status !== undefined && status >= 400 && status < 500;
+      if (isSyncReject) {
+        opts?.onSyncError?.(args.frameIndex);
+        toast.error(
+          `重新生成失败：${err instanceof Error ? err.message : "未知错误"}`,
+        );
+      } else if (opts?.onUnconfirmed) {
+        // 2026-12-04 D3：网络层失败 / 5xx——POST 可能已到服务端并已受理（立即释放会让结果要刷新才看到）；
+        // 不释放，交受理确认窗。
+        opts.onUnconfirmed(args.frameIndex);
+        toast.error("网络异常，正在确认是否已受理…");
+      } else {
+        // 未接确认窗的调用方：维持旧行为（立即释放）
+        opts?.onSyncError?.(args.frameIndex);
+        toast.error(
+          `重新生成失败：${err instanceof Error ? err.message : "未知错误"}`,
+        );
+      }
+      // onMutate 已乐观清掉该帧的 regen 状态；同步错误时服务端没改状态（如非覆盖操作 409）→ 回读恢复
+      // 错误块 / 放弃入口 / 重合成阻断原因，否则要等窗口聚焦才回来；非 4xx 时回读供确认窗判定
       void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
     },
   });
@@ -608,28 +631,47 @@ export function usePreviewFrame(
     /** 同步校验错误（400/404/409）：立即释放 pending——不会有 storyboard 变化到来
      * （2026-12-03 分镜画面隔离；与 useRegenerateFrame.onSyncError 同构）。 */
     onSyncError?: (i: number) => void;
+    /** 202 受理回调（2026-12-04 D2）：started / already_running 都带本轮服务端 started_at
+     *  （= 帧上 running 的 preview_state_at；旧后端/批量占位读不到时为空），父组件据此按轮次判终态。 */
+    onAccepted?: (i: number, accepted: PreviewAccepted) => void;
+    /** 非 4xx 失败（网络层 / 5xx，2026-12-04 D3）：服务端可能已受理——不释放，交父组件的受理确认窗。 */
+    onUnconfirmed?: (i: number) => void;
   },
 ) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (frameIndex: number) => previewFrame(taskId, frameIndex),
     onMutate: (i) => opts?.onMutate?.(i),
-    onSuccess: () => {
+    onSuccess: (accepted, i) => {
+      opts?.onAccepted?.(i, accepted);
       void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
     },
     // 异步化后此处只剩入口校验错误（生成失败改走帧上 preview_error 字段）与网络层失败
     onError: (err, i) => {
       // 2026-12-03 分镜画面隔离：同步 4xx（如同帧画面重生在途的 409）——服务端确未启动预览，
       // onMutate 已把帧记进 pending 并乐观清掉 preview 状态、不会有 storyboard 变化到来 → 立即释放，
-      // 不等 5 分钟超时兜底。网络层失败 / 5xx 不释放：服务端可能已 create_task 启动，真实出图要靠
-      // 后续轮询结案（释放会让 previewPending 归零停轮询、丢掉结果）——保留原有数据驱动 / 超时兜底。
+      // 不等 5 分钟超时兜底。
+      const status = err instanceof VideoApiError ? err.status : undefined;
       const isSyncReject =
-        err instanceof VideoApiError && err.status >= 400 && err.status < 500;
-      if (isSyncReject) opts?.onSyncError?.(i);
-      toast.error(
-        `预览图生成失败：${err instanceof Error ? err.message : "未知错误"}`,
-      );
-      // 回读服务端真值：同步错误时恢复被乐观清掉的状态；网络失败时大概率读到 running
+        status !== undefined && status >= 400 && status < 500;
+      if (isSyncReject) {
+        opts?.onSyncError?.(i);
+        toast.error(
+          `预览图生成失败：${err instanceof Error ? err.message : "未知错误"}`,
+        );
+      } else if (opts?.onUnconfirmed) {
+        // 2026-12-04 D3：网络层失败 / 5xx——POST 可能已到服务端并已受理（路由同步写 running）；不凭一次回读
+        // 下结论，交受理确认窗：10 秒内回读到 running 或更晚终态即已受理，否则判未送达并释放。
+        opts.onUnconfirmed(i);
+        toast.error("网络异常，正在确认预览是否已受理…");
+      } else {
+        // 未接确认窗的调用方：维持旧行为（立即释放）
+        opts?.onSyncError?.(i);
+        toast.error(
+          `预览图生成失败：${err instanceof Error ? err.message : "未知错误"}`,
+        );
+      }
+      // 回读服务端真值：同步错误时恢复被乐观清掉的状态；非 4xx 时供确认窗判定（refetch 失败由确认窗到期兜底）
       void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
     },
   });

@@ -61,6 +61,30 @@ export function isRegenResolved(
 }
 
 /**
+ * 受理确认窗（2026-12-04 预览按轮次结案 D3）：POST 响应丢失（网络失败/5xx）后，判断回读到的帧是否已体现
+ * 本轮受理。已受理 = 帧 running，或 已终态 且 时间戳**严格晚于**点击时的基线。
+ * - 严格大于：回读到与点击时相同的终态 = 数据未变（上一轮结果），不得当本轮；
+ * - 基线缺失（点击时该帧没有任何时间戳：从未预览/重生过，或批量留下的无时间戳终态）：带时间戳的终态即算本轮，
+ *   无时间戳的存量终态不算（不得假成功）。
+ * 基线只在这里用，**不得**传给 isRegenResolved / isPreviewResolved（其 ≥ 会把上一轮终态当本轮）。
+ * 两个时间戳都来自服务端时钟。
+ */
+export function isAcceptedAfterBaseline(
+  frame: { state?: string | null; at?: string | null } | undefined,
+  baselineAt: string | null | undefined,
+): boolean {
+  if (!frame) return false;
+  if (frame.state === "running") return true;
+  if (frame.state !== "done" && frame.state !== "error") return false;
+  if (!frame.at) return false;
+  if (baselineAt === undefined || baselineAt === null) return true;
+  const at = parseServerIso(frame.at);
+  const base = parseServerIso(baselineAt);
+  if (Number.isNaN(at) || Number.isNaN(base)) return false;
+  return at > base;
+}
+
+/**
  * 解析服务端 ISO 时间戳：后端 `datetime.now(UTC).isoformat()` 带 **6 位微秒**，超出 ES 规范
  * 定义的 3 位毫秒——先归一到毫秒再 `Date.parse`，不依赖引擎的宽容解析（解析失败会静默退化成
  * 「任一终态即释放」，正是 PR3 要修的迟到终态误判）。无法解析返回 NaN。
@@ -137,6 +161,9 @@ export function regenFailureHint(frame: {
   }
   return "请重新生成";
 }
+
+/** 受理确认窗（2026-12-04 D3）：重生 POST 响应丢失后等这么久仍只回读到点击时的旧状态 → 判未受理，释放并提示失败。 */
+export const REGEN_CONFIRM_WINDOW_MS = 10_000;
 
 /** 服务端 GET 侧把 >10min 的 running 折算为 error 的窗口（`fold_stale_running_states`）。 */
 export const REGEN_SERVER_FOLD_MS = 600_000;

@@ -1,8 +1,12 @@
+import { parseServerIso } from "./regenTrack";
+
 export type FrameLite = {
   index: number;
   visual_url?: string | null;
   preview_error?: string | null;
   preview_state?: string | null;
+  /** 预览状态时间戳（服务端时钟，ISO UTC）；旧后端/批量留下的存量终态可能没有。 */
+  preview_state_at?: string | null;
   local_visual_path?: string | null;
 };
 
@@ -55,14 +59,27 @@ export function failedPreviewCount(frames: FrameLite[]): number {
  * 重生已有预览图的帧时旧 visual_url 在生成期间后端不清（UX 定案：失败仍显旧图），
  * 用它判结案会在点击瞬间误结案（spinner 秒停+假成功 toast+停轮询，新图永远拉不回）。
  * preview_error 腿保留作存量/批量兜底（批量路径不写 preview_state）。
+ *
+ * 2026-12-04（预览按轮次结案 D2）：传入本轮 `startedAt`（202 响应里的服务端时间戳）时按轮次判——
+ * 只有 `preview_state_at ≥ startedAt` 的终态才属于本轮；上一轮的 done/error 不再提前结案或触发成功提示
+ * （与 isRegenResolved 同款 ≥ 判代）。不传 / 为 null（already_running 读不到 running 时间戳）→ 旧语义；
+ * 帧缺 `preview_state_at`（旧后端终态）→ 旧语义。两个时间戳都来自服务端时钟，从不与浏览器时间比大小。
  */
-export function isPreviewResolved(f: FrameLite | undefined): boolean {
-  return (
+export function isPreviewResolved(
+  f: FrameLite | undefined,
+  startedAt?: string | null,
+): boolean {
+  const terminal =
     !!f &&
     (f.preview_state === "done" ||
       f.preview_state === "error" ||
-      !!f.preview_error)
-  );
+      !!f.preview_error);
+  if (!terminal) return false;
+  if (!startedAt || !f?.preview_state_at) return true;
+  const terminalAt = parseServerIso(f.preview_state_at);
+  const started = parseServerIso(startedAt);
+  if (Number.isNaN(terminalAt) || Number.isNaN(started)) return true;
+  return terminalAt >= started;
 }
 
 /**
@@ -106,6 +123,13 @@ export function unresolvedPreviewCount(frames: FrameLite[]): number {
 
 /** 后台预览超时兜底（进程重启等 preview_error 永远写不上的极端情况）。 */
 export const PREVIEW_TIMEOUT_MS = 300_000;
+
+/**
+ * 受理确认窗（2026-12-04 D3）：POST 响应丢失后，等这么久仍只回读到点击时的旧状态 → 判未受理，释放并提示「未送达」。
+ * 路由返回 202 前已同步写 running，所以正常受理几乎立刻可见；10 秒（约 3 个 3s 轮询周期）只用来覆盖回读失败/写锁等待。
+ * 不用浏览器时间与服务端时间比大小——窗口只看「本地过了多久」。
+ */
+export const PREVIEW_CONFIRM_WINDOW_MS = 10_000;
 
 export function isPreviewTimedOut(
   startedAt: number,

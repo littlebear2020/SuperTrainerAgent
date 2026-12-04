@@ -44,6 +44,8 @@ export interface FrameOpsPanelProps {
   onRegenSyncError?: (frameIndex: number) => void;
   /** 202 受理回传（started/already_running + started_at + mode）：父组件据此判代、定文案。 */
   onRegenAccepted?: (frameIndex: number, accepted: RegenAccepted) => void;
+  /** 非 4xx 失败回调（2026-12-04 D3）：POST 响应丢失、服务端可能已受理——父组件开受理确认窗，不立即释放。 */
+  onRegenUnconfirmed?: (frameIndex: number) => void;
   /**
    * T13（2026-09-10 独立管线计划，决策 14）：任务类型——remotion_course 换专属形态
    * （版式切换 + 静帧预览 + 素材区，替换「重生画面」三件套）。缺省走 AI 管线形态
@@ -103,12 +105,14 @@ export function FrameOpsPanel({
   onRegenStart,
   onRegenSyncError,
   onRegenAccepted,
+  onRegenUnconfirmed,
   videoType,
 }: FrameOpsPanelProps) {
   const regenMut = useRegenerateFrame(taskId, {
     onMutate: (i) => onRegenStart?.(i),
     onSyncError: (i) => onRegenSyncError?.(i),
     onAccepted: (i, accepted) => onRegenAccepted?.(i, accepted),
+    onUnconfirmed: (i) => onRegenUnconfirmed?.(i),
   });
   const dismissMut = useDismissFrameRegen(taskId);
   // PR3：放弃重生二次确认（文案明确“沿用重生前的画面”）
@@ -169,6 +173,7 @@ export function FrameOpsPanel({
         onRegenStart={onRegenStart}
         onRegenSyncError={onRegenSyncError}
         onRegenAccepted={onRegenAccepted}
+        onRegenUnconfirmed={onRegenUnconfirmed}
         onVisualChanged={onVisualChanged}
       />
     );

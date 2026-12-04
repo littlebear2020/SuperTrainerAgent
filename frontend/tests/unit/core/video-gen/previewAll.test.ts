@@ -285,3 +285,83 @@ describe("isLegacyBackendPreviewUpdate（条目 34：旧后端探测）", () => 
     expect(isLegacyBackendPreviewUpdate(baseline, undefined)).toBe(false);
   });
 });
+
+describe("isPreviewResolved 按轮次判代（2026-12-04 预览按轮次结案 D2）", () => {
+  const started = "2026-12-04T05:00:00.000000+00:00";
+
+  it("传 startedAt：preview_state_at ≥ startedAt 的终态 → 结案（等于也算：≥ 判代，同 isRegenResolved）", () => {
+    expect(
+      isPreviewResolved(
+        {
+          index: 0,
+          preview_state: "done",
+          preview_state_at: "2026-12-04T05:00:00.000000+00:00",
+        },
+        started,
+      ),
+    ).toBe(true);
+    expect(
+      isPreviewResolved(
+        {
+          index: 0,
+          preview_state: "error",
+          preview_state_at: "2026-12-04T05:00:30.123456+00:00",
+        },
+        started,
+      ),
+    ).toBe(true);
+  });
+
+  it("传 startedAt：上一轮终态（preview_state_at < startedAt）→ 未结案，不得触发成功提示", () => {
+    expect(
+      isPreviewResolved(
+        {
+          index: 0,
+          preview_state: "done",
+          preview_state_at: "2026-12-04T04:59:00.000000+00:00",
+        },
+        started,
+      ),
+    ).toBe(false);
+    expect(
+      isPreviewResolved(
+        {
+          index: 0,
+          preview_state: "error",
+          preview_error: "old",
+          preview_state_at: "2026-12-04T04:59:00.000000+00:00",
+        },
+        started,
+      ),
+    ).toBe(false);
+  });
+
+  it("传 startedAt：running → 未结案", () => {
+    expect(
+      isPreviewResolved(
+        { index: 0, preview_state: "running", preview_state_at: started },
+        started,
+      ),
+    ).toBe(false);
+  });
+
+  it("帧无 preview_state_at（旧后端终态）→ 结案：兼容腿只在拿到 202 的正常跟踪里生效", () => {
+    expect(
+      isPreviewResolved({ index: 0, preview_state: "done" }, started),
+    ).toBe(true);
+    expect(isPreviewResolved({ index: 0, preview_error: "old" }, started)).toBe(
+      true,
+    );
+  });
+
+  it("不传 startedAt / startedAt 为 null（already_running 读不到 running 时间戳）→ 旧语义：任一终态即结案", () => {
+    const stale = {
+      index: 0,
+      preview_state: "done",
+      preview_state_at: "2026-12-04T04:00:00.000000+00:00",
+    };
+    expect(isPreviewResolved(stale)).toBe(true);
+    expect(isPreviewResolved(stale, null)).toBe(true);
+    expect(isPreviewResolved(stale, undefined)).toBe(true);
+  });
+});

@@ -257,7 +257,9 @@ export async function regenerateFrame(
       res,
       "Failed to regenerate frame",
     );
-    throw new Error(detail);
+    // 2026-12-04（D3）：带 status——调用方据此区分「同步 4xx（服务端未启动，立即释放）」与
+    // 「5xx（可能已启动，交受理确认窗）」；message 不变。
+    throw new VideoApiError(detail, res.status);
   }
   return res.json();
 }
@@ -372,11 +374,21 @@ export async function updateSubtitle(
   return res.json();
 }
 
+/**
+ * 单帧预览 202 响应（2026-12-04 D2）：`started_at` = 路由派发前同步写 running 时的 `preview_state_at`（服务端时钟），
+ * 前端据此判代——只接受 `preview_state_at ≥ started_at` 的终态；`already_running` 也带该帧当前 running 的时间戳
+ * （他标签页在跑 / 批量占位时读不到 → null，退回「任一终态释放」旧语义）。旧后端不带 `started_at`（undefined）。
+ */
+export type PreviewAccepted = {
+  status: "started" | "already_running";
+  started_at?: string | null;
+};
+
 /** Generate a preview image for a single draft frame — 异步：202 started，结果经 storyboard 轮询下发（visual_url / preview_error）。 */
 export async function previewFrame(
   taskId: string,
   frameIndex: number,
-): Promise<{ status: string }> {
+): Promise<PreviewAccepted> {
   const res = await fetch(
     `${BASE}/tasks/${encodeURIComponent(taskId)}/frames/${frameIndex}/preview`,
     { method: "POST" },

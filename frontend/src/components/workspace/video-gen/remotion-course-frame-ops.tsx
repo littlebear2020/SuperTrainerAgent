@@ -41,6 +41,8 @@ export interface RemotionCourseFrameOpsProps {
   onRegenStart?: (frameIndex: number) => void;
   onRegenSyncError?: (frameIndex: number) => void;
   onRegenAccepted?: (frameIndex: number, accepted: RegenAccepted) => void;
+  /** 非 4xx 失败回调（2026-12-04 D3）：父组件开受理确认窗，不立即释放；缺省维持旧行为。 */
+  onRegenUnconfirmed?: (frameIndex: number) => void;
   onVisualChanged?: () => void;
 }
 
@@ -54,6 +56,7 @@ export function RemotionCourseFrameOps({
   onRegenStart,
   onRegenSyncError,
   onRegenAccepted,
+  onRegenUnconfirmed,
   onVisualChanged,
 }: RemotionCourseFrameOpsProps) {
   const updateMut = useUpdateStoryboardFrame(taskId);
@@ -63,6 +66,7 @@ export function RemotionCourseFrameOps({
     onSyncError: (i) => onRegenSyncError?.(i),
     // 与画面路径同一契约：202 带 mode（audio_only）→ 父页面 done 文案才是「配音已更新」
     onAccepted: (i, accepted) => onRegenAccepted?.(i, accepted),
+    onUnconfirmed: (i) => onRegenUnconfirmed?.(i),
   });
   const [narration, setNarration] = useState(frame.narration ?? "");
   const [prompt, setPrompt] = useState(frame.image_prompt ?? "");
@@ -171,6 +175,7 @@ export function RemotionCourseFrameOps({
               onRegenStart={onRegenStart}
               onRegenSyncError={onRegenSyncError}
               onRegenAccepted={onRegenAccepted}
+              onRegenUnconfirmed={onRegenUnconfirmed}
               onUploaded={() => {
                 updateMut.reset();
                 onVisualChanged?.();
