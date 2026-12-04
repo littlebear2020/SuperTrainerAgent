@@ -43,6 +43,33 @@ async def test_localize_http_success(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_localize_http_write_failure_leaves_no_partial_file(tmp_path, monkeypatch):
+    """http(s) 写盘异常（半写后抛错、重试全失败）→ 返回 None 且目标文件不残留（OCR R1）。"""
+    from pathlib import Path
+
+    content = b"\xff\xd8\xff" + b"2" * 600
+
+    async def _fake_download(url, **k):
+        return content
+
+    monkeypatch.setattr(ai_image_mod, "safe_download", _fake_download)
+    monkeypatch.setattr(ai_image_mod, "_LOCALIZE_RETRY_DELAYS", [0, 0])
+
+    def _half_write_then_raise(self, data):  # noqa: ANN001
+        Path(self).parent.mkdir(parents=True, exist_ok=True)
+        with open(self, "wb") as fh:
+            fh.write(data[:8])  # 半写
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "write_bytes", _half_write_then_raise)
+
+    rel = await _localize_image("http://cdn/x.jpg", _frame(0), tmp_path)
+
+    assert rel is None
+    assert not (tmp_path / "visuals/img_0000.png").exists(), "http(s) 半写残片须删除"
+
+
+@pytest.mark.asyncio
 async def test_localize_http_too_small_returns_none(tmp_path):
     async def _fake_download(url, **k):
         return b"tiny"

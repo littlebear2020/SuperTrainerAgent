@@ -4721,7 +4721,7 @@ class VideoGenService(BaseTaskService):
         if not self._register_active_task(task_id, _factory):
             raise ValueError("任务正在处理中，请等待当前渲染完成后再试")
 
-    async def _generate_frame_preview(self, task_id: str, frame_index: int, user_id: str) -> str:
+    async def _generate_frame_preview(self, task_id: str, frame_index: int, user_id: str) -> str | None:
         """生成单帧预览图（draft 阶段视觉感知）。调 ai_image provider 用 image_prompt 生图，
         把 visual_url 写进 storyboard.json 的对应 frame，返回 url。
 
@@ -4740,6 +4740,8 @@ class VideoGenService(BaseTaskService):
           的状态。只在单 Gateway 进程内成立（写锁与 inflight 登记都是进程内）、只对提交之前已落盘的改写生效；
           提交之后的锁外整文件写回（任务级渲染收尾、QC 降级）、他进程写入、任务级输入（角色三视图/道具表/
           锚图/风格来源/版式卡）变化不在范围内。
+        - 返回值（2026-12-04 Task 4）：成功返回新 visual_url；存本地失败（D6）返回 ``None``——错误终态已在
+          提交段 updater 内落盘，调用方不得把 ``None`` 当成功 URL 使用。
         """
         task = await self.repo.get(task_id, user_id=user_id)
         if task is None:
