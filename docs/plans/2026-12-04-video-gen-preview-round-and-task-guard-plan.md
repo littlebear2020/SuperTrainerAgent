@@ -227,14 +227,14 @@
 - 前端：`usePreviewAll.onSuccess` 在 `onStarted` 之前，用 `clearFramePreviewError` 对「无 `visual_url` 且非用户上传」的帧做一次乐观清错，避免结案 effect 在回读落地前就判定完成；`previewAll.ts` 的计数定义不改。
 - 删帧收口：结案循环中 `f === undefined` 且 `storyboardQuery.data` 已加载（`isSuccess`）→ 立即 `settlePreview(idx)`，不弹成功/失败 toast；数据未加载时不得误判（保持等待）。
 
-- [ ] **Step 1：写后端失败测试。** ① 帧 3 上一次失败留有 `preview_error`、无图；调 `/preview-all` → 后台任务启动后该帧 `preview_error` 已清、**无 `preview_state`**；Provider 挂起期间该帧在盘面上既无图也无错误；放行后按结果落 `done` 或新错误。② 对照：`_one` 不逐帧写状态（批量 3 帧只有一次清错写）；空提示词帧仍写跳过态；画面重生在途帧不写错误。③ **原子性：人为占住 `_sb_write_lock`，两个并发 `/preview-all` → 只启动一个循环**，`_preview_all_running` 只有一份登记、`generate_image` 调用数不翻倍。
-- [ ] **Step 2：写前端失败测试。** ① 真实 QueryClient：缓存里三帧都有旧 `preview_error`，`previewAll` 成功后 → `unresolvedPreviewCount` 立即 > 0（乐观清错生效）、轮询保持；结果到达后归零并停轮询。② 分镜页 dom：跟踪中的帧从数据里消失 → pending 立即释放、无成功/失败 toast；数据未加载时仍等待。
-- [ ] **Step 3：确认 RED。** 后端 `uv run pytest tests/test_preview_all_retry_settle.py -q`；前端定向 vitest。
-- [ ] **Step 4：实现。** 按 Interfaces 改后台任务清错与前端乐观清错、结案循环缺失帧分支；不改 `service.py`。
-- [ ] **Step 5：确认 GREEN 并跑相关回归。** 后端 `tests/test_preview_all_retry_settle.py tests/test_preview_all_endpoint.py tests/test_preview_async_endpoint.py tests/test_video_gen_preview_concurrency.py tests/test_frame_visual_operation_conflicts.py tests/test_video_gen_preview_state.py`；前端 `tests/unit/core/video-gen`（node 档）与分镜页相关 dom 用例；`pnpm typecheck`。
-- [ ] **Step 6：本地提交。** `fix(video-gen): 批量预览重试按本轮结案，预览在途删帧立即收口`。
-- [ ] **Step 7：全量门禁与变异验证。** 同 Task 2 Step 7；变异两点：① 去掉后台任务清错 → 重试用例 RED；② 去掉乐观清错 → 前端「回读前即停轮询」用例 RED。还原后 GREEN。
-- [ ] **Step 8：changelog、勾选、推送与合入。** changelog 明确措辞边界：批量撞帧（入口检查之后、派发之前才启动的画面重生）仍走 5 分钟无进展兜底，不得写成「批量撞车不再白等」。
+- [x] **Step 1：写后端失败测试。** ① 帧 3 上一次失败留有 `preview_error`、无图；调 `/preview-all` → 后台任务启动后该帧 `preview_error` 已清、**无 `preview_state`**；Provider 挂起期间该帧在盘面上既无图也无错误；放行后按结果落 `done` 或新错误。② 对照：`_one` 不逐帧写状态（批量 3 帧只有一次清错写）；空提示词帧仍写跳过态；画面重生在途帧不写错误。③ **原子性：人为占住 `_sb_write_lock`，两个并发 `/preview-all` → 只启动一个循环**，`_preview_all_running` 只有一份登记、`generate_image` 调用数不翻倍。
+- [x] **Step 2：写前端失败测试。** ① 真实 QueryClient：缓存里三帧都有旧 `preview_error`，`previewAll` 成功后 → `unresolvedPreviewCount` 立即 > 0（乐观清错生效）、轮询保持；结果到达后归零并停轮询。② 分镜页 dom：跟踪中的帧从数据里消失 → pending 立即释放、无成功/失败 toast；数据未加载时仍等待。
+- [x] **Step 3：确认 RED。** 后端 `uv run pytest tests/test_preview_all_retry_settle.py -q`；前端定向 vitest。
+- [x] **Step 4：实现。** 按 Interfaces 改后台任务清错与前端乐观清错、结案循环缺失帧分支；不改 `service.py`。
+- [x] **Step 5：确认 GREEN 并跑相关回归。** 后端 `tests/test_preview_all_retry_settle.py tests/test_preview_all_endpoint.py tests/test_preview_async_endpoint.py tests/test_video_gen_preview_concurrency.py tests/test_frame_visual_operation_conflicts.py tests/test_video_gen_preview_state.py`；前端 `tests/unit/core/video-gen`（node 档）与分镜页相关 dom 用例；`pnpm typecheck`。
+- [x] **Step 6：本地提交。** `fix(video-gen): 批量预览重试按本轮结案，预览在途删帧立即收口`。
+- [x] **Step 7：全量门禁与变异验证。** 同 Task 2 Step 7；变异两点：① 去掉后台任务清错 → 重试用例 RED；② 去掉乐观清错 → 前端「回读前即停轮询」用例 RED。还原后 GREEN。
+- [x] **Step 8：changelog、勾选、推送与合入。** changelog 明确措辞边界：批量撞帧（入口检查之后、派发之前才启动的画面重生）仍走 5 分钟无进展兜底，不得写成「批量撞车不再白等」。
 
 ### Task 4（PR4）：预览提交失败清理 + 存本地失败不标完成
 
