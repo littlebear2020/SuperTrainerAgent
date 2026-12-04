@@ -1037,7 +1037,10 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
             )
           ) {
             dropPreviewConfirm(idx);
-            // 已受理：以这次读到的时间戳为锚——running 转正常跟踪；已终态则紧接下面按本轮结案并提示
+            // 已受理：以这次读到的时间戳为锚——running 转正常跟踪；已终态则紧接下面按本轮结案并提示。
+            // 已知退化边界（与 D2 注释「null = 旧语义」关联）：running 但 preview_state_at 为 null（批量占位 /
+            // 旧后端读不到时间戳）时锚点写成 null → 退回「任一终态即结案」；此时若点击时的缓存里残留上一轮
+            // preview_error（乐观清空失败 / invalidate 已回读），会提前结案并弹旧错误。与既有兼容腿同源，不另加判据。
             previewAnchorRef.current.set(idx, f?.preview_state_at ?? null);
           } else if (
             isLegacyBackendPreviewUpdate(previewBaselineRef.current.get(idx), f)

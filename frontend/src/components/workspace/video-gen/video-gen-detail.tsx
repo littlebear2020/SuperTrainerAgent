@@ -260,6 +260,12 @@ export function VideoGenDetailPage() {
     new Map<number, { baselineAt: string | undefined; deadline: number }>(),
   );
   const regenClickBaselineRef = useRef(new Map<number, string | undefined>());
+  // OCR R4：点击瞬间的 visual_committed 快照——确认窗首次回读已是本轮终态（快速轮次在两次轮询间走完）
+  // 时用它当「本轮起点」；终态里的 visual_committed 已被本轮写成 true，拿现值会把 false→true 翻转判没。
+  // 只用于确认窗的「已终态」路径：running 路径仍以首见 running 的 visual_committed 为起点（后端此时写 false）。
+  const regenClickCommittedRef = useRef(
+    new Map<number, boolean | null | undefined>(),
+  );
   // 本地时钟（5s tick，2026-11-29 PR3）：声明在此——确认窗回调要推进它；定时器 effect 在下方
   const [regenClock, setRegenClock] = useState(() => Date.now());
   // 确认期限的精确唤醒（与分镜页同款）：开窗时预约一次性定时器在期限那一刻推进时钟
@@ -284,6 +290,8 @@ export function VideoGenDetailPage() {
           .getQueryData<StoryboardData>([STORYBOARD_KEY, params.taskId])
           ?.frames?.find((fr) => fr.index === i);
         regenClickBaselineRef.current.set(i, before?.regen_state_at);
+        // OCR R4：同一时刻的画面提交快照——确认窗首个回读已是终态时用它判本轮是否提交了画面。
+        regenClickCommittedRef.current.set(i, before?.visual_committed);
       }
       qc.setQueryData<StoryboardData>([STORYBOARD_KEY, params.taskId], (old) =>
         clearFrameRegenState(old, i),
@@ -305,6 +313,7 @@ export function VideoGenDetailPage() {
       );
       dropRegenConfirm(i);
       regenClickBaselineRef.current.delete(i);
+      regenClickCommittedRef.current.delete(i);
     },
     [dropRegenConfirm],
   );
@@ -333,6 +342,7 @@ export function VideoGenDetailPage() {
     (i: number) => {
       dropRegenConfirm(i);
       regenClickBaselineRef.current.delete(i);
+      regenClickCommittedRef.current.delete(i);
       releaseRegen(i);
     },
     [dropRegenConfirm, releaseRegen],
@@ -530,6 +540,7 @@ export function VideoGenDetailPage() {
         regenTimedOutRef.current.delete(idx);
         dropRegenConfirm(idx);
         regenClickBaselineRef.current.delete(idx);
+        regenClickCommittedRef.current.delete(idx);
         releaseRegen(idx);
         continue;
       }
@@ -548,12 +559,20 @@ export function VideoGenDetailPage() {
           regenStartedAtRef.current.set(idx, f.regen_state_at ?? undefined);
           regenModeRef.current.set(idx, undefined);
           if (!regenCommittedStartRef.current.has(idx)) {
-            regenCommittedStartRef.current.set(idx, f.visual_committed);
+            // 已终态（快速轮次在两次轮询间走完）时 f.visual_committed 已被本轮写成 true，不能当起点；
+            // 用点击瞬间的快照（running 时服务端刚写 false，维持首见 running 口径）。
+            regenCommittedStartRef.current.set(
+              idx,
+              f.regen_state === "running"
+                ? f.visual_committed
+                : regenClickCommittedRef.current.get(idx),
+            );
           }
           // 已终态则紧接下面按本轮结案并提示；running 则继续跟踪
         } else if (regenClock >= confirm.deadline) {
           dropRegenConfirm(idx);
           regenClickBaselineRef.current.delete(idx);
+          regenClickCommittedRef.current.delete(idx);
           regenStartedAtRef.current.delete(idx);
           regenSeenAtRef.current.delete(idx);
           regenModeRef.current.delete(idx);
@@ -576,6 +595,7 @@ export function VideoGenDetailPage() {
         regenTimedOutRef.current.delete(idx);
         dropRegenConfirm(idx);
         regenClickBaselineRef.current.delete(idx);
+        regenClickCommittedRef.current.delete(idx);
         releaseRegen(idx);
         // 画面是否本轮提交：audio_only 一定没有；其余看数据（PR1 与 done 同次写 visual_committed）
         // 模式已知：audio_only 一定没更新画面，其余看 committed；模式未知：只认「起始明确为 false →
@@ -621,6 +641,7 @@ export function VideoGenDetailPage() {
         regenTimedOutRef.current.add(idx);
         dropRegenConfirm(idx);
         regenClickBaselineRef.current.delete(idx);
+        regenClickCommittedRef.current.delete(idx);
         releaseRegen(idx);
         // 本地等待超时：明确提示可重试；轮询继续跟到服务端终态（后端 stale 折算为 10 分钟）
         toast.warning(`帧 ${idx + 1} 等待超时，可重试`);

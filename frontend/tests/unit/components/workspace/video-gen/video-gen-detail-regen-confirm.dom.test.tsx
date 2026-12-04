@@ -358,6 +358,36 @@ describe("详情页重生：POST 响应丢失的受理确认窗（2026-12-04 Tas
     expect(toast.error).not.toHaveBeenCalledWith(CONFIRMING_TEXT);
   });
 
+  it("⑧d 确认窗首个回读已是本轮 done（快速轮次）→ 仍按「画面已更新」结案，不丢缩略图刷新", async () => {
+    // 点击前该帧是上一轮完成态（visual_committed=false 的旧画面不算本轮提交）；POST 响应丢失后
+    // 服务端在本轮已跑完，第一次回读直接是晚于基线的 done——不能拿终态里的 visual_committed=true
+    // 当「本轮起点」（那会让 false→true 翻转永远判不出来：只提示「重新生成完成」且不破缩略图缓存）。
+    h.board = storyboardWith({
+      visual_url: "http://x/old.png",
+      regen_state: "done",
+      regen_state_at: T_OLD,
+      visual_committed: false,
+    });
+    await renderDetailAndSelectFrame0();
+    vi.mocked(regenerateFrame).mockRejectedValueOnce(
+      new TypeError("Failed to fetch"),
+    );
+
+    await clickRegen();
+    expect(regenPending()).toBe(true);
+
+    setServerFrame({
+      regen_state: "done",
+      regen_state_at: T_END,
+      visual_committed: true,
+    });
+    await advance(3000);
+
+    expect(regenPending()).toBe(false);
+    expect(toast.success).toHaveBeenCalledWith("帧 1 画面已更新");
+    expect(toast.success).not.toHaveBeenCalledWith("帧 1 重新生成完成");
+  });
+
   it("接线：真实面板把 onRegenUnconfirmed 透传给 useRegenerateFrame，详情页把确认窗回调传给面板", () => {
     const panelSrc = readFileSync(
       resolve(

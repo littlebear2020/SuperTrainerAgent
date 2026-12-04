@@ -2721,11 +2721,19 @@ async def preview_frame_visual(request: Request, task_id: str, frame_index: int)
 
 
 def _preview_started_at(sb_path: Path, frame_index: int) -> str | None:
-    """帧当前 running 的 preview_state_at（already_running 响应用）；非 running / 不可读 → None。"""
+    """帧当前 running 的 preview_state_at（already_running 响应用）；非 running / 不可读 → None。
+
+    按帧的 ``index`` 键定位（与 ``validate_frame_previewable`` / ``_preview_all_bg`` 的
+    ``frames_by_index`` 同口径）：不能按列表下标取——删/插帧后重排或旧数据缺帧时，
+    下标与 index 不对齐会把别的镜的 running 时间戳当成这一帧的 started_at。
+    """
     try:
         data = json.loads(sb_path.read_text(encoding="utf-8"))
-        _f = data["frames"][frame_index]
-    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        _f = next(
+            (f for f in data["frames"] if isinstance(f, dict) and f.get("index") == frame_index),
+            None,
+        )
+    except (OSError, ValueError, KeyError, TypeError):
         return None
     return _f.get("preview_state_at") if isinstance(_f, dict) and _f.get("preview_state") == "running" else None
 
