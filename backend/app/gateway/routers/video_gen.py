@@ -3451,17 +3451,18 @@ async def upload_frame_visual(
     except ValueError as e:
         logger.warning("SEC-M12: visual upload rejected (task=%s frame=%d): %s", task_id, frame_index, e)
         raise HTTPException(status_code=400, detail="Invalid visual upload (unsupported format or too large)") from e
-    dest = visuals_dir / f"frame_{frame_index:03d}{ext}"
-    # 2026-11-30：先落临时文件、锁内 updater 确认应用后再 rename 到 dest——直接写 dest 会在 409
-    # 回滚时覆盖（png 换 png 同名）甚至删掉分镜仍引用的旧画面；临时名以 .frame_ 开头，
-    # 不命中 _cleanup_regen_orphans 的 frame_NNN_* / img_NNNN_* 通配。
-    # 临时名带唯一后缀：同帧两次并发上传不共用同一个临时文件；异常路径 finally 清理
+    # D13（2026-12-04 Task 5）：操作专属文件名（uuid4 hex）——固定文件名 frame_NNN 会原地覆盖
+    # 拆帧继承共享该文件的兄弟帧（backlog 126）；UUID 正式名全新，先落位不会覆盖任何现有文件。
+    _filename = f"frame_{frame_index:03d}_{uuid.uuid4().hex}{ext}"
+    dest = visuals_dir / _filename
+    # 临时名以 .frame_ 开头，不命中 _cleanup_regen_orphans 的 frame_NNN_* / img_NNNN_* 通配；
+    # 带唯一后缀：同帧两次并发上传不共用同一个临时文件；异常路径 finally 清理。
     tmp_dest = visuals_dir / f".frame_{frame_index:03d}.{uuid.uuid4().hex}{ext}.upload"
     tmp_dest.write_bytes(content)
 
     # Update storyboard.json with the local visual path via the unified read-merge-write
     # writer so concurrent writes are not clobbered by a full overwrite.
-    _local_path = f"visuals/frame_{frame_index:03d}{ext}"
+    _local_path = f"visuals/{_filename}"
     _visual_type = "image" if file.content_type.startswith("image/") else "video"
     _frame_index = frame_index
 
@@ -3494,13 +3495,22 @@ async def upload_frame_visual(
             applied[0] = "applied"
 
     try:
-        await svc._update_storyboard(task_dir, _visual_updater)
+        # D13：临时文件先 rename 到 UUID 正式名，再锁内提交分镜——沿用「先提交后 rename」时，
+        # rename 失败或进程在两步间退出会留下悬空引用（UUID 目标名没有旧文件兜底）。
+        tmp_dest.replace(dest)
+        try:
+            await svc._update_storyboard(task_dir, _visual_updater)
+        except Exception:
+            # 提交抛错（读盘 / 写盘失败）：删除本次正式文件再上抛，不留孤儿。
+            dest.unlink(missing_ok=True)
+            raise
         if applied[0] == "running":
+            dest.unlink(missing_ok=True)
             raise HTTPException(status_code=409, detail=_regen_inflight_detail(task, task_id, frame_index))
         if applied[0] != "applied":
             # 分镜已不存在 / 帧被删除：与 dismiss 同口径，不冒「正在重新生成」误导前端禁用等待
+            dest.unlink(missing_ok=True)
             raise HTTPException(status_code=409, detail="该镜状态已变化，请刷新后重试")
-        tmp_dest.replace(dest)
     finally:
         tmp_dest.unlink(missing_ok=True)
 
@@ -3509,7 +3519,7 @@ async def upload_frame_visual(
     # P1-7: 刷 updated_at 防 reaper 误杀（brief 显式列出；add_dirty_frame 本已刷，此为显式不变量）
     await svc.touch_task(task_id)
 
-    return {"ok": True, "path": f"visuals/frame_{frame_index:03d}{ext}"}
+    return {"ok": True, "path": _local_path}
 
 
 # ---------------------------------------------------------------------------

@@ -318,7 +318,9 @@ async def test_upload_frame_visual_uses_unified_writer(tmp_path):
 
     spy.assert_awaited_once()
     on_disk = json.loads(sb_path.read_text(encoding="utf-8"))
-    assert on_disk["frames"][0]["local_visual_path"] == "visuals/frame_000.png"
+    # 2026-12-04 Task 5：上传替换落操作专属文件名（frame_NNN_<uuid4 hex>{ext}）
+    lvp = on_disk["frames"][0]["local_visual_path"]
+    assert lvp.startswith("visuals/frame_000_") and lvp.endswith(".png")
     assert on_disk["frames"][0]["visual_type"] == "image"
     assert on_disk["frames"][0]["visual_url"] is None
 
