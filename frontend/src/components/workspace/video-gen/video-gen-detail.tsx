@@ -60,12 +60,12 @@ import {
 } from "@/core/video-gen/hooks";
 import { parseUnavailableFrames } from "@/core/video-gen/recomposeError";
 import {
+  ACCEPT_CONFIRM_WINDOW_MS,
   clearFrameRegenState,
   hasRunningRegen,
   isAcceptedAfterBaseline,
   isRegenResolved,
   isRegenTimedOut,
-  REGEN_CONFIRM_WINDOW_MS,
   regenBlockReasonFor,
 } from "@/core/video-gen/regenTrack";
 import { recomposeActionFor } from "@/core/video-gen/resume-actions";
@@ -260,12 +260,23 @@ export function VideoGenDetailPage() {
     new Map<number, { baselineAt: string | undefined; deadline: number }>(),
   );
   const regenClickBaselineRef = useRef(new Map<number, string | undefined>());
+  // 本地时钟（5s tick，2026-11-29 PR3）：声明在此——确认窗回调要推进它；定时器 effect 在下方
+  const [regenClock, setRegenClock] = useState(() => Date.now());
+  // 确认期限的精确唤醒（与分镜页同款）：开窗时预约一次性定时器在期限那一刻推进时钟
+  const regenConfirmTimersRef = useRef(
+    new Map<number, ReturnType<typeof setTimeout>>(),
+  );
+  const dropRegenConfirm = useCallback((idx: number) => {
+    regenConfirmRef.current.delete(idx);
+    clearTimeout(regenConfirmTimersRef.current.get(idx));
+    regenConfirmTimersRef.current.delete(idx);
+  }, []);
   const trackRegen = useCallback(
     (i: number) => {
       regenSeenAtRef.current.set(i, Date.now());
       regenTimedOutRef.current.delete(i);
       regenModeRef.current.delete(i);
-      regenConfirmRef.current.delete(i);
+      dropRegenConfirm(i);
       {
         // 2026-12-04 D3：点击时的时间戳基线——下面的乐观清空会抹掉它，须先记。只用于受理确认窗的严格大于，
         // 不传给 isRegenResolved（其 ≥ 会把上一轮终态当本轮）。
@@ -279,7 +290,7 @@ export function VideoGenDetailPage() {
       );
       trackRegenRaw(i);
     },
-    [qc, params.taskId, trackRegenRaw],
+    [qc, params.taskId, trackRegenRaw, dropRegenConfirm],
   );
   const trackRegenAccepted = useCallback(
     (i: number, accepted: RegenAccepted) => {
@@ -292,17 +303,23 @@ export function VideoGenDetailPage() {
         i,
         accepted.status === "started" ? accepted.mode : undefined,
       );
-      regenConfirmRef.current.delete(i);
+      dropRegenConfirm(i);
+      regenClickBaselineRef.current.delete(i);
     },
-    [],
+    [dropRegenConfirm],
   );
   // 2026-12-04 D3：POST 响应丢失（网络失败 / 5xx）——服务端可能已受理，不释放；开 10 秒受理确认窗，释放 effect 在
   // 每次数据更新与时钟 tick 复核：running 或严格晚于点击基线的终态 → 已受理；到期仍无变化 → 释放并提示失败。
   const handleRegenUnconfirmed = useCallback((i: number) => {
     regenConfirmRef.current.set(i, {
       baselineAt: regenClickBaselineRef.current.get(i),
-      deadline: Date.now() + REGEN_CONFIRM_WINDOW_MS,
+      deadline: Date.now() + ACCEPT_CONFIRM_WINDOW_MS,
     });
+    // 期限那一刻精确唤醒时钟，不靠 5s tick 的相位
+    regenConfirmTimersRef.current.set(
+      i,
+      setTimeout(() => setRegenClock(Date.now()), ACCEPT_CONFIRM_WINDOW_MS),
+    );
   }, []);
   // FP1-10: draft 任务音频在后台生成——audioGenerating=false 时也要轮询到就绪，
   // 否则详情页 AudioPreviewBar 永远显示「旁白音频未准备」。
@@ -462,13 +479,19 @@ export function VideoGenDetailPage() {
 
   // 2026-11-29 PR3：本地 300s 上限需要「时间推进」才判定——服务端一直 running 时轮询结果
   // 深度相同、storyboard 引用不变，只靠数据变化触发 effect 永远到不了超时；在途期间每 5s 推进一次本地时钟。
-  const [regenClock, setRegenClock] = useState(() => Date.now());
   const hasPendingRegen = regenPending.size > 0;
   useEffect(() => {
     if (!hasPendingRegen) return;
     const timer = setInterval(() => setRegenClock(Date.now()), 5_000);
     return () => clearInterval(timer);
   }, [hasPendingRegen]); // 布尔依赖：登记/释放帧时不重建定时器
+  useEffect(
+    () => () => {
+      for (const t of regenConfirmTimersRef.current.values()) clearTimeout(t);
+      regenConfirmTimersRef.current.clear();
+    },
+    [],
+  );
 
   // H4: 重生释放——storyboard 轮询到本轮 regen_state 终态（done/error，regen_state_at ≥ started_at）即结案；
   // 迟到的上一轮 done/error 忽略；done 时刷 task（dirty_frames 驱动「重新合成」按钮）、画面提交时破缩略图缓存；
@@ -489,7 +512,7 @@ export function VideoGenDetailPage() {
         regenModeRef.current.delete(idx);
         regenCommittedStartRef.current.delete(idx);
         regenTimedOutRef.current.delete(idx);
-        regenConfirmRef.current.delete(idx);
+        dropRegenConfirm(idx);
         regenClickBaselineRef.current.delete(idx);
         releaseRegen(idx);
         continue;
@@ -505,7 +528,7 @@ export function VideoGenDetailPage() {
           )
         ) {
           // 已受理：以这次读到的时间戳为锚转正常跟踪；模式未知（没有 202），committed 起始值按首见 running 记
-          regenConfirmRef.current.delete(idx);
+          dropRegenConfirm(idx);
           regenStartedAtRef.current.set(idx, f.regen_state_at ?? undefined);
           regenModeRef.current.set(idx, undefined);
           if (!regenCommittedStartRef.current.has(idx)) {
@@ -513,7 +536,7 @@ export function VideoGenDetailPage() {
           }
           // 已终态则紧接下面按本轮结案并提示；running 则继续跟踪
         } else if (regenClock >= confirm.deadline) {
-          regenConfirmRef.current.delete(idx);
+          dropRegenConfirm(idx);
           regenClickBaselineRef.current.delete(idx);
           regenStartedAtRef.current.delete(idx);
           regenSeenAtRef.current.delete(idx);
@@ -535,7 +558,7 @@ export function VideoGenDetailPage() {
         regenModeRef.current.delete(idx);
         regenCommittedStartRef.current.delete(idx);
         regenTimedOutRef.current.delete(idx);
-        regenConfirmRef.current.delete(idx);
+        dropRegenConfirm(idx);
         regenClickBaselineRef.current.delete(idx);
         releaseRegen(idx);
         // 画面是否本轮提交：audio_only 一定没有；其余看数据（PR1 与 done 同次写 visual_committed）
@@ -580,7 +603,7 @@ export function VideoGenDetailPage() {
       if (isRegenTimedOut(seenAt, regenClock)) {
         regenSeenAtRef.current.delete(idx);
         regenTimedOutRef.current.add(idx);
-        regenConfirmRef.current.delete(idx);
+        dropRegenConfirm(idx);
         regenClickBaselineRef.current.delete(idx);
         releaseRegen(idx);
         // 本地等待超时：明确提示可重试；轮询继续跟到服务端终态（后端 stale 折算为 10 分钟）
@@ -591,6 +614,7 @@ export function VideoGenDetailPage() {
     storyboard,
     regenPending,
     releaseRegen,
+    dropRegenConfirm,
     qc,
     params.taskId,
     regenClock,

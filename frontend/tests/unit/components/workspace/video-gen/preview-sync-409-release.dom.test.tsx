@@ -361,9 +361,13 @@ describe("分镜页单帧预览：按轮次结案 + 受理确认窗 + 预览时�
     vi.mocked(previewFrame).mockRejectedValueOnce(
       new TypeError("Failed to fetch"),
     );
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
 
     await clickPreview(0);
     expect(isTracked(0)).toBe(true);
+    // 期限那一刻有一次精确唤醒（不靠 5s tick 的相位：否则「未送达」要到 10~15s 之间才提示）
+    expect(setTimeoutSpy.mock.calls.some(([, ms]) => ms === 10_000)).toBe(true);
+    setTimeoutSpy.mockRestore();
 
     await advance(5000); // 时钟第一拍：未到期
     expect(isTracked(0)).toBe(true);

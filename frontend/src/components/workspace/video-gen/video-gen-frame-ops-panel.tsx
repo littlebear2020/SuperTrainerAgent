@@ -112,7 +112,8 @@ export function FrameOpsPanel({
     onMutate: (i) => onRegenStart?.(i),
     onSyncError: (i) => onRegenSyncError?.(i),
     onAccepted: (i, accepted) => onRegenAccepted?.(i, accepted),
-    onUnconfirmed: (i) => onRegenUnconfirmed?.(i),
+    // 只有父组件接了确认窗才传：hook 以 onUnconfirmed 是否存在区分「交确认窗」与「维持旧行为」
+    onUnconfirmed: onRegenUnconfirmed && ((i: number) => onRegenUnconfirmed(i)),
   });
   const dismissMut = useDismissFrameRegen(taskId);
   // PR3：放弃重生二次确认（文案明确“沿用重生前的画面”）

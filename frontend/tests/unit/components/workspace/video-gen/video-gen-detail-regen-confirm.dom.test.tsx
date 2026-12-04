@@ -366,7 +366,8 @@ describe("详情页重生：POST 响应丢失的受理确认窗（2026-12-04 Tas
       ),
       "utf8",
     );
-    expect(panelSrc).toContain("onUnconfirmed: (i) => onRegenUnconfirmed?.(i)");
+    // 只有父组件传了 onRegenUnconfirmed 才把 onUnconfirmed 交给 hook（hook 以它是否存在区分「交确认窗」与「维持旧行为」）
+    expect(panelSrc).toMatch(/onUnconfirmed:\s*onRegenUnconfirmed &&/);
     const detailSrc = readFileSync(
       resolve(
         process.cwd(),

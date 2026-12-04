@@ -66,7 +66,8 @@ export function RemotionCourseFrameOps({
     onSyncError: (i) => onRegenSyncError?.(i),
     // 与画面路径同一契约：202 带 mode（audio_only）→ 父页面 done 文案才是「配音已更新」
     onAccepted: (i, accepted) => onRegenAccepted?.(i, accepted),
-    onUnconfirmed: (i) => onRegenUnconfirmed?.(i),
+    // 只有父组件接了确认窗才传：hook 以 onUnconfirmed 是否存在区分「交确认窗」与「维持旧行为」
+    onUnconfirmed: onRegenUnconfirmed && ((i: number) => onRegenUnconfirmed(i)),
   });
   const [narration, setNarration] = useState(frame.narration ?? "");
   const [prompt, setPrompt] = useState(frame.image_prompt ?? "");

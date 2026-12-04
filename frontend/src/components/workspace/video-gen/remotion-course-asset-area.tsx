@@ -108,7 +108,8 @@ export function RemotionCourseAssetArea({
     onMutate: (i) => onRegenStart?.(i),
     onSyncError: (i) => onRegenSyncError?.(i),
     onAccepted: (i, accepted) => onRegenAccepted?.(i, accepted),
-    onUnconfirmed: (i) => onRegenUnconfirmed?.(i),
+    // 只有父组件接了确认窗才传：hook 以 onUnconfirmed 是否存在区分「交确认窗」与「维持旧行为」
+    onUnconfirmed: onRegenUnconfirmed && ((i: number) => onRegenUnconfirmed(i)),
   });
   // 点击 → 下一次轮询返回 running 之间的窗口：按钮保持禁用（服务端写 running 后 regenPending 接管；
   // 同步失败 isError 关窗）。以点击时该帧的 regen_state_at 为锚：服务端一写状态它就变
