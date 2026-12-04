@@ -32,11 +32,14 @@
 - `cd backend && CI=true PYTHONPATH=. uv run pytest tests/ -q -n auto --dist loadfile`（全量，后台）→ `11150 passed, 105 skipped, 566 warnings`（219.21s；PR3 后基线 11146 + 新增 4）
 - 变异验证（三点各自 RED、还原后 GREEN、`git status --short` 干净）：M1 未执行路径按成功返回（去掉 `if not applied` 的让位）→ `test_commit_skipped_when_storyboard_missing_deletes_localized_file_and_raises` `1 failed`，还原后 GREEN；M2 恢复「本地化失败仍写 done」（`if False and _localize_failed`）→ `test_localize_failure_lands_error_keeps_old_visual_and_no_dirty` `1 failed`，还原后 GREEN；M3 去掉 `_localize_image` 异常路径的删除（`if False and rel is not None`）→ `test_localize_data_uri_write_failure_leaves_no_partial_file` `1 failed`，还原后 `17 passed`（commit_cleanup + ai_image_localize + preview_state）
 - `pre-commit run --files <改动文件>`（本机未装 hooks，手动）→ `ruff lint / ruff format / gitleaks 全部 Passed`
+- OCR R1 修复：新增 http(s) 半写用例修前 `1 failed` → 修后 `6 passed`（`test_ai_image_localize.py`）；连带 `test_ai_image_localize + test_preview_commit_cleanup + test_video_gen_preview_state + test_preview_async_endpoint` → `23 passed`
 - `python3 scripts/check_docs_convention.py` → `OK 仓库治理约定全过`
 
 ## AI 评审记录（OCR）
 
-（待 PR 评审轮次回填）
+- **第 1 轮（run 47331146684，CI 通过）**：2 条 low（汇总，无 medium），均已修；按用户指示，每个 PR 只修一轮评审，此后各轮只记录处置、CI 绿即合入。
+  - low（`service.py` L4724）：`_generate_frame_preview` 签名仍写 `-> str`，而 D6 分支会 `return None`——类型契约与实现不一致。修法：签名改 `-> str | None`，docstring 写明「None = 存本地失败、错误终态已落盘」。
+  - low（`ai_image.py` L311）：data URI 分支补了残片清理，但 http(s) 分支写盘半写后重试全失败仍会残留目标文件（D6 起 `_rel is None` 按失败处理，残片会一直留在任务目录）。修法：失败返回前 `out.unlink(missing_ok=True)`；新增用例（修前 RED）。
 
 ## 未验证边界
 

@@ -308,6 +308,12 @@ async def _localize_image(url: str, frame, task_dir: Path, *, asset_tag: str | N
             last_err = f"{type(e).__name__}: {e}"
         if delay:
             await asyncio.sleep(delay)
+    # OCR R1：http(s) 分支写盘半写后抛错、重试全失败时同样要清残片——D6 起「_rel is None」按失败处理，
+    # 不清理会让半写文件一直留在任务目录。
+    try:
+        out.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("cleanup partial image failed: %s", rel, exc_info=True)
     logger.warning("localize image failed for frame %d: %s (keep remote url)", frame.index, last_err)
     return None
 
