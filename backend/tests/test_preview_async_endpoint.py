@@ -212,6 +212,17 @@ async def test_generate_frame_preview_success_clears_preview_error(tmp_path, mon
     monkeypatch.setattr(svc_mod, "_inject_project_character_context", lambda *a, **k: None)
     monkeypatch.setattr(svc_mod, "_warn_if_image_provider_not_i2i", lambda *a, **k: None)
 
+    # 2026-12-04 Task 4（D6）：存本地失败不再标 done+URL——成功路径须真实落盘（修前依赖下载失败仍 done）
+    from app.gateway.video_gen.visual_sources import ai_image as ai_image_mod
+
+    async def _localize_ok(url, frame, task_dir_, **kwargs):
+        rel = "visuals/img_0000_test.png"
+        (task_dir_ / "visuals").mkdir(parents=True, exist_ok=True)
+        (task_dir_ / rel).write_bytes(b"img")
+        return rel
+
+    monkeypatch.setattr(ai_image_mod, "_localize_image", _localize_ok)
+
     url = await svc._generate_frame_preview("vg_clr", 0, "test-user-autouse")
     assert url == "http://x/p.png"
     data = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))

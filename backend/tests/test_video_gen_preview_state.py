@@ -78,10 +78,14 @@ async def test_preview_route_writes_running_then_bg_completes_done(tmp_path, mon
     monkeypatch.setattr(svc_mod, "_inject_project_character_context", lambda *a, **k: None)
     monkeypatch.setattr(svc_mod, "_warn_if_image_provider_not_i2i", lambda *a, **k: None)
 
-    async def _no_localize(url, frame, task_dir, **kwargs):  # 预览自 2026-12-03 起传 asset_tag（操作专属路径）
-        return None
+    async def _localize_ok(url, frame, task_dir, **kwargs):  # 预览自 2026-12-03 起传 asset_tag（操作专属路径）
+        # 2026-12-04 Task 4（D6）：存本地失败不再标 done——成功路径须真实落盘并返回相对路径
+        rel = "visuals/img_0000_test.png"
+        (task_dir / "visuals").mkdir(parents=True, exist_ok=True)
+        (task_dir / rel).write_bytes(b"img")
+        return rel
 
-    monkeypatch.setattr(ai_image_mod, "_localize_image", _no_localize)
+    monkeypatch.setattr(ai_image_mod, "_localize_image", _localize_ok)
 
     # 生成期间（_generate_frame_preview 已开始）快照 storyboard：应见 running
     real_gen = svc._generate_frame_preview
