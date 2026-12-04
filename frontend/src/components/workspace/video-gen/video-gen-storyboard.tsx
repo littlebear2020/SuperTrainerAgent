@@ -887,6 +887,11 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
   const [bulkBannerDismissed, setBulkBannerDismissed] = useState(false);
   const bulkLastProgressAtRef = useRef(0);
   const bulkPrevPendingCountRef = useRef(-1);
+  // OCR R2（2026-12-04）：批量受理时的旧错误快照（帧 → error + preview_state_at）。后端清错在后台任务里，
+  // 回读可能抢在写盘前把旧错误带回来——批量进行中每次数据更新按快照持续兜底清错（见结案 effect）。
+  const bulkStaleErrorsRef = useRef(
+    new Map<number, { error: string | null; at: string | null }>(),
+  );
   // D14（2026-12-04）：结案 effect 的 5 分钟兜底与受理确认期限都要「时间推进」才判定——服务端数据长期不变
   // （后台丢失）时 effect 不会重跑。在途预览或批量进行中每 5s 推进一次本地时钟（与详情页 regenClock 同款）。
   const hasPreviewWork = previewPending.size > 0 || bulkPreviewActive;
@@ -919,15 +924,19 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
   // ref 写 + Date.now() 会被 react-hooks/purity 保守判为渲染期不纯（hook 参数可能
   // 被同步调用，编译器证不了它只在事件后触发）；storyboardQuery 在此定义，故整块
   // 随迁（TDZ）。
-  const handlePreviewAllStarted = useCallback(() => {
-    bulkPrevPendingCountRef.current = -1;
-    bulkLastProgressAtRef.current = Date.now();
-    // 2026-07-28 产品评审：记录初始 pending 总数，banner 显示「已生成 X/N」
-    setBulkTotal(
-      pendingPreviewFrames(storyboardQuery.data?.frames ?? []).length,
-    );
-    setBulkPreviewActive(true);
-  }, [storyboardQuery.data]);
+  const handlePreviewAllStarted = useCallback(
+    (staleErrors: Map<number, { error: string | null; at: string | null }>) => {
+      bulkPrevPendingCountRef.current = -1;
+      bulkLastProgressAtRef.current = Date.now();
+      bulkStaleErrorsRef.current = new Map(staleErrors);
+      // 2026-07-28 产品评审：记录初始 pending 总数，banner 显示「已生成 X/N」
+      setBulkTotal(
+        pendingPreviewFrames(storyboardQuery.data?.frames ?? []).length,
+      );
+      setBulkPreviewActive(true);
+    },
+    [storyboardQuery.data],
+  );
   const previewAllMut = usePreviewAll(taskId, {
     onStarted: handlePreviewAllStarted,
   });
@@ -1103,10 +1112,51 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
     // （!visual_url，失败帧不让它下降）→ 慢速失败（429/长重试）时在最后一帧
     // 落定前误报「批量预览超时」并提前停轮询（2026-07-28 评审二轮 Major）。
     if (bulkPreviewActive) {
+      // OCR R2（2026-12-04）：后端清错在后台任务里，轮询回读可能把点击时的旧错误再次带回——批量进行中
+      // 每次数据更新按受理时快照兜底：只清「文案与 preview_state_at 都未变」的旧错误；本轮新写的错误 /
+      // 新时间戳、有图、帧消失即从快照移除。needsClear 时写回缓存并等下一轮渲染再结案（不用未清数据算计数）。
+      const stale = bulkStaleErrorsRef.current;
+      if (stale.size > 0) {
+        const framesNow = storyboardQuery.data?.frames ?? [];
+        let needsClear = false;
+        for (const [idx, sig] of Array.from(stale)) {
+          const fr = framesNow.find((x) => x.index === idx);
+          if (!fr || fr.visual_url) {
+            stale.delete(idx);
+            continue;
+          }
+          const err = fr.preview_error ?? null;
+          const at = fr.preview_state_at ?? null;
+          if (err === null) continue; // 已清（我方或服务端）——保留快照，防同一旧错误再被带回
+          if (sig.error !== null && err === sig.error && at === sig.at) {
+            needsClear = true;
+            continue;
+          }
+          stale.delete(idx); // 服务端已写新状态（新错误 / 新时间戳）
+        }
+        if (needsClear) {
+          qc.setQueryData<StoryboardData>([STORYBOARD_KEY, taskId], (old) => {
+            if (!old?.frames) return old;
+            let next = old;
+            for (const [idx, sig] of stale) {
+              const fr = old.frames.find((x) => x.index === idx);
+              if (!fr) continue;
+              const err = fr.preview_error ?? null;
+              const at = fr.preview_state_at ?? null;
+              if (err !== null && err === sig.error && at === sig.at) {
+                next = clearFramePreviewError(next, idx) ?? next;
+              }
+            }
+            return next;
+          });
+          return; // 用清后的数据在下一轮 effect 结案
+        }
+      }
       const unresolvedCnt = unresolvedPreviewCount(
         storyboardQuery.data?.frames ?? [],
       );
       if (unresolvedCnt === 0) {
+        bulkStaleErrorsRef.current.clear();
         setBulkPreviewActive(false);
       } else {
         // 批量进度 / 停滞兜底用墙钟：bulkLastProgressAtRef 的起点在 onStarted 记的是 Date.now()，
@@ -1132,6 +1182,8 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
     bulkPreviewActive,
     pendingPreviewCount,
     dropPreviewConfirm,
+    qc,
+    taskId,
     // D14：时钟 tick——数据不变时也让上面的 5 分钟兜底与确认窗到期判定有机会执行
     previewClock,
   ]);

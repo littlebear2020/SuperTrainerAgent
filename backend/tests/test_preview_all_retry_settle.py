@@ -55,12 +55,14 @@ def _frame(task_dir, idx: int) -> dict:
 
 
 def _seed_old_errors(task_dir, indices: list[int], message: str = "上一轮失败") -> None:
-    """给指定帧写入上一轮的 preview_error（无图），模拟「失败 N 帧，点击重试」的前态。"""
+    """给指定帧写入上一轮的 error 终态（无图），模拟「失败 N 帧，点击重试」的前态。"""
     path = task_dir / "storyboard.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     for f in data["frames"]:
         if f.get("index") in indices:
             f["preview_error"] = message
+            f["preview_state"] = "error"
+            f["preview_state_at"] = "2026-12-04T05:00:00.000000+00:00"
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -90,12 +92,13 @@ async def test_retry_clears_old_errors_once_without_running(tmp_path):
     assert r["status"] == "started"
     assert r["count"] == 3
 
-    # 后台任务已启动、Provider 挂起：盘面上旧错误已清、不得写 running（D4）
+    # 后台任务已启动、Provider 挂起：盘面上旧错误/旧状态已成对清掉、不得写 running（D4）
     await asyncio.wait_for(preview_p.entered_all.wait(), _WAIT)
     for idx in (0, 1, 2):
         on_disk = _frame(task_dir, idx)
         assert "preview_error" not in on_disk, f"帧 {idx} 旧 preview_error 须在派发前清掉"
-        assert "preview_state" not in on_disk, f"帧 {idx} 批量路径不得写 running（D4）"
+        assert "preview_state" not in on_disk, f"帧 {idx} 旧终态须成对清掉（不留 state=error 半清理态）"
+        assert "preview_state_at" not in on_disk, f"帧 {idx} 旧时间戳须成对清掉"
 
     preview_p.release.set()
     await _drain(vg._preview_all_running, "rs3_retry")
@@ -149,10 +152,12 @@ async def test_one_does_not_write_per_frame_state(tmp_path):
     assert skip.get("preview_error") == "RuntimeError: 缺少画面描述（image_prompt 为空）：请编辑画面描述后生成预览图"
     assert skip.get("preview_state") == "error", "空提示词帧的跳过态经 _write_preview_error 落 error（既有口径）"
     regen_skipped = _frame(task_dir, 2)
-    assert "preview_error" not in regen_skipped, "画面重生在途帧不得写错误（走 5 分钟兜底）"
-    assert "preview_state" not in regen_skipped
+    # OCR R2：跳过且不写新终态的帧必须保留旧错误——清掉会悬空为「无图无错」，前端要等 5 分钟兜底
+    assert regen_skipped.get("preview_error") == "上一轮失败"
+    assert regen_skipped.get("preview_state") == "error"
     normal = _frame(task_dir, 0)
-    assert "preview_state" not in normal, "_one 不得逐帧写 running"
+    assert "preview_error" not in normal, "确定会派发的帧旧错误须已清"
+    assert "preview_state" not in normal, "_one 不得逐帧写 running，旧终态已成对清掉"
 
     preview_p.release.set()
     await _drain(vg._preview_all_running, "rs3_control")

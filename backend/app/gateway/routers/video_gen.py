@@ -2842,17 +2842,34 @@ async def _preview_all_bg(svc, task_id: str, frame_indices: list[int], user_id: 
             logger.warning("preview-all aborted (task %s): storyboard.json unreadable (%s)", task_id, e)
             return
         frames_by_index = {f.get("index"): f for f in data.get("frames", []) if isinstance(f, dict)}
+
         # D4/D12（2026-12-04）：重试先清旧错——只 pop 旧 preview_error、**不写 running**（批量 running 生命周期
         # 闭合不了：_one 对上传帧 / 重生在途帧 / 已有图的提前 return、快照缺失 return 都会让帧滞留 running）。
         # 写盘放在快照读取成功之后、创建帧任务之前；路由「去重检查 → 登记 _preview_all_running」保持零 await
         # （写盘只在后台任务里——放路由侧会让两个并发 /preview-all 都通过去重检查后各启一个循环）。
         # 清错失败（写锁 / IO）不阻塞派发：成功路径本身会清旧错，失败路径会写新错误；前端乐观清错盖住回读窗口。
-        _pending_indices = set(frame_indices)
+        # OCR R2：只清「本次确定会派发」的帧——_one 有几条「跳过且不写新终态」的提前 return
+        # （_preview_inflight 占位 / 入口检查后才启动的 _regen_visual_inflight / 快照缺失 / 已有图 / 上传帧），
+        # 对这些帧清掉旧错误会让它悬空为「无图无错」，前端 unresolvedPreviewCount 不归零、要等 5 分钟兜底；
+        # 修前旧错误留在盘上至少能结案。
+        def _will_dispatch(idx: int) -> bool:
+            frame = frames_by_index.get(idx)
+            if frame is None or frame.get("visual_url") or frame_has_user_visual(frame):
+                return False
+            if (task_id, idx) in _preview_inflight or (task_id, idx) in _regen_visual_inflight:
+                return False
+            return True
+
+        _pending_indices = {i for i in frame_indices if _will_dispatch(i)}
 
         def _clear_old_errors(d: dict) -> None:
             for f in d.get("frames", []):
                 if isinstance(f, dict) and f.get("index") in _pending_indices:
+                    # 成对清理（OCR R2）：只 pop preview_error 会留下「state=error 但无文案」的半清理态，
+                    # 与单帧路径的双清、_write_preview_error 的成对写入约定不一致。
                     f.pop("preview_error", None)
+                    f.pop("preview_state", None)
+                    f.pop("preview_state_at", None)
 
         try:
             await svc._update_storyboard(task_dir, _clear_old_errors)
