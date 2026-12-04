@@ -26,7 +26,8 @@
 #   - frontend:           Next.js production server on :3000
 #   - gateway:            FastAPI Gateway + agent runtime on :8001
 #   - production-worker:  ffmpeg 池 (3 replicas)
-#   legacy profile（默认不构建不启动；定义与镜像保留，回滚 = `docker compose --profile legacy up -d <服务>`）:
+#   legacy profile（默认不构建不启动；定义与镜像保留，回滚 = `docker compose --profile legacy up -d <服务>`；
+#   ppt-converter 另有「网关创建时已带同一密钥」的前提，见其段首注释）:
 #   - ppt-converter:      LibreOffice sidecar (4 replicas)——网关自带 LibreOffice，本地转换优先，
 #                         本地失败/超时 120s 才回退 sidecar；7 天零请求实证见部署容量计划 G5
 #   - remotion-worker:    remotion 渲染池 (1 replica)——仅服务 remotion_course / remotion_still
@@ -43,7 +44,8 @@ services:
   # mem_limit 3g：每副本最多 2 个 soffice 并发 × ~1.5G 峰值 + 余量（此前无上限）。
   ppt-converter:
     # legacy profile：默认不构建不启动。7 天零请求实证（2026-12-03 G5）后下线；
-    # 回滚 = `docker compose --profile legacy up -d ppt-converter`（镜像与定义保留）。
+    # 回滚 = `docker compose --profile legacy up -d ppt-converter`（镜像与定义保留）——
+    # 前提是网关容器创建时已从 .env 读到同一个密钥，否则先 recreate 网关（见 gateway 段注释）。
     profiles: ["legacy"]
     image: ${PPT_CONVERTER_IMAGE:-littlebear2016/deerflow-ppt-converter:latest}
     environment:
@@ -148,9 +150,12 @@ services:
       # the company server (PMTU black hole). Empty/unset keeps default behavior.
       - DEER_FLOW_SANDBOX_NETWORK=deerflow-deploy_deer-flow
       # ppt-converter sidecar 已转 legacy profile（默认不启动）：代码默认 URL 仍为
-      # http://ppt-converter:8030、密钥默认空（converter fail-closed 401）。PPT 转换
-      # 走网关本地 LibreOffice，本地失败/超时 120s 才回退 sidecar。回滚只需
-      # `--profile legacy up -d ppt-converter` + .env 里的 PPT_CONVERTER_SECRET。
+      # http://ppt-converter:8030、密钥代码默认空（converter fail-closed 401）；实际密钥
+      # 经下方 env_file 从 .env 读，容器创建时读一次，restart 不重读。PPT 转换走网关
+      # 本地 LibreOffice，本地失败/超时 120s 才回退 sidecar。回滚 = `--profile legacy
+      # up -d ppt-converter`，且只有本容器创建时 .env 里已是同一个 PPT_CONVERTER_SECRET
+      # 才是一条命令；密钥是之后才新增/修改的，网关里仍是旧值（或空）→ 转换 401，须先
+      # `up -d --force-recreate --no-deps gateway` 再拉 converter。
       # Trust nginx proxy IPs so rate-limiters use X-Real-IP
       - AUTH_TRUSTED_PROXIES=172.0.0.0/8
       # Cap Gateway's ffmpeg thread pool at 4 (vs default min(8,cpu)). The Gateway

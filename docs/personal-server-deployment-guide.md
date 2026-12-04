@@ -91,7 +91,7 @@ firewall-cmd --permanent --add-port=2026/tcp && firewall-cmd --reload
 | ppt-converter（legacy profile） | deerflow-deploy-ppt-converter-1..4 | LibreOffice PPT 转换 sidecar——网关镜像自带同一套 LibreOffice，转换本地优先、失败/超时 120s 才回退本服务 | **0（legacy profile）**，`--profile legacy` 启用后 4 |
 | remotion-worker（legacy profile） | deerflow-deploy-remotion-worker-1 | 课程视频 Remotion 渲染池，仅服务 `remotion_course` / `remotion_still` | **0（legacy profile）**，`--profile legacy` 启用后 1 |
 
-> **legacy profile 口径（2026-12-03）**：两个服务的定义与镜像全部保留，回滚 = 一条命令 `docker compose --profile legacy up -d <服务>`；`.env` 里的 `PPT_CONVERTER_SECRET` 保留不删（回滚后两个容器都靠它）。**合并不等于下线**：同步新 compose 后 `up -d` **不会停掉**已在跑的 legacy 容器，须显式 `docker compose --profile legacy stop <服务> && docker compose --profile legacy rm -f <服务>`（不带 profile 的 `down` 也不清它们）；镜像 `deerflow-ppt-converter`、`deerflow-remotion-worker` 留在服务器上勿 `docker rmi`。remotion 池默认下线后 `POST /api/video/create`（`video_type=remotion_course`）直接返回 503；重新长期启用前必须先给非 create 入口补池探测（见 `docs/remotion-course-pipeline.md`「部署形态」）。操作步骤见「六、日常运维 → legacy 服务启用 / 下线」。
+> **legacy profile 口径（2026-12-03）**：两个服务的定义与镜像全部保留。remotion-worker 回滚 = 一条命令 `docker compose --profile legacy up -d remotion-worker`；ppt-converter 的回滚是**有条件的**一条命令 `docker compose --profile legacy up -d ppt-converter`——网关经 `env_file` 只在容器创建时读 `PPT_CONVERTER_SECRET`，只有网关创建时 `.env` 里已是同一个密钥才成立，否则先 recreate 网关再拉 converter（判别与命令见「六、日常运维 → legacy 服务启用 / 下线」）。`.env` 里的 `PPT_CONVERTER_SECRET` 保留不删：回滚后靠它的是**网关与 ppt-converter** 两个容器（remotion-worker 不使用该密钥）。**合并不等于下线**：同步新 compose 后 `up -d` **不会停掉**已在跑的 legacy 容器，须显式 `docker compose --profile legacy stop <服务> && docker compose --profile legacy rm -f <服务>`（不带 profile 的 `down` 也不清它们）；镜像 `deerflow-ppt-converter`、`deerflow-remotion-worker` 留在服务器上勿 `docker rmi`。remotion 池下线后 `POST /api/video/create`（`video_type=remotion_course`）返回 503——但网关对池的探测结果缓存 60 秒，刚停池时最长 60 秒内仍可能放行，`docker compose restart gateway` 可立即清（命令见该节代码块末尾）；重新长期启用前必须先给非 create 入口补池探测（见 `docs/remotion-course-pipeline.md`「部署形态」）。操作步骤见「六、日常运维 → legacy 服务启用 / 下线」。
 
 > 小内存机器（4-8G）：把 `docker-compose.yaml` 里 production-worker `deploy.replicas` 3→1 后再 `up -d`（compose 改动须随部署同步、只换镜像不生效——口径见 docs/production-server-ops-manual.md）。remotion-worker 在 compose 里带 128G 档硬前置警告（mem_limit 10g + shm 2g）——**4-8G 小内存档不要启用 remotion-worker**（确需功能验证可按测试机降级 override：mem 3500m / shm 1g，口径见 docs/company-server-deployment-guide.md L 节）。
 
@@ -202,13 +202,13 @@ models:
 docker build --platform linux/amd64 -t deerflow-sandbox:local -f docker/sandbox/Dockerfile .
 ```
 
-`sandbox.image` 指向该镜像，不得在容器启动后安装依赖。每个本地 Aio 容器按计划需要约 3 GiB 内存与 2 GiB shm，默认 replicas=3 时使用回环地址 8080–8082；先检查 `/v1/sandbox`，再分别实测 `/v1/shell/exec` 与 `/v1/bash/exec`，并预检 PPT/Remotion/知识卡依赖。amd64 经 Rosetta 模拟可能更慢，长任务沿用技能的后台执行与日志检查，不盲目提高超时。本地 Docker 验证不代表公司服务器 provisioner 或部署拓扑已验证。
+`sandbox.image` 指向该镜像，不得在容器启动后安装依赖。每个本地 Aio 容器的**程序内置默认值**是内存上限 3 GiB、shm 2 GiB、`replicas` 3（`config.yaml` 的 `sandbox:` 段未显式设置、`.env` 也无 `SANDBOX_*` 覆盖时生效；这是默认口径，不是生产目标——生产档 2026-12-03 起为 `6g` / `6`，见「六、日常运维 → 沙箱内存与暖池调整」）；默认 replicas=3 时使用回环地址 8080–8082；先检查 `/v1/sandbox`，再分别实测 `/v1/shell/exec` 与 `/v1/bash/exec`，并预检 PPT/Remotion/知识卡依赖。amd64 经 Rosetta 模拟可能更慢，长任务沿用技能的后台执行与日志检查，不盲目提高超时。本地 Docker 验证不代表公司服务器 provisioner 或部署拓扑已验证。
 
 当前示例 `config_version` 为 **31**；升级时先运行 `make config-upgrade`，不要覆盖本地模型与密钥配置。`sandbox.environment` 保持 `{}`。技能密钥优先使用 active/request secrets；两者为空且 runtime 带有 `metadata.available_skills` 时，bash 默认注入范围收窄为「当前 Agent 白名单内已启用 public 技能的 `required-secrets` 声明 ∩ `QIHU_API_KEY` / `VOLCENGINE_VOICE_ACCESS_KEY` ∩ Gateway 进程 env 中有值的变量」。extensions 配置读取或解析失败时该默认通道零注入；正常无配置文件仍按 public 技能默认启用处理。
 
 `DEER_FLOW_SKILL_SECRET_AUTOBIND` 仅是 runtime 没有 `available_skills`（字段缺失或为 `None`）时的 legacy 显式回退，默认关闭，正常技能调用无需开启。开启后注入范围是「全部启用技能声明并集 ∩ Gateway 进程 env」，required/optional 均计入并集，删除单个技能的声明不等于全局删除同名变量。开启前必须审计全部启用技能与 Gateway env，避免把同名密钥注入不需要它的沙箱。
 
-**Aio 沙箱空闲回收**：代码与本地未显式覆盖时的默认均为 7200s（2 小时），减少长视频渲染工具调用空窗的误杀；显式 `idle_timeout` 仍优先，`0` 表示禁用。已有部署若显式写死 600，不会被新默认值覆盖，需由运维自行移除该覆盖或调整为 7200；本计划未修改服务器配置。config.yaml 是单文件只读挂载：`sed -i` 换 inode 后 `restart` 无效，须 `docker compose up -d --force-recreate --no-deps gateway` 重新挂载。
+**Aio 沙箱空闲回收**：代码与本地未显式覆盖时的默认均为 7200s（2 小时），减少长视频渲染工具调用空窗的误杀；显式 `idle_timeout` 仍优先，`0` 表示禁用。已有部署若显式写死 600，不会被新默认值覆盖，需由运维自行移除该覆盖或调整为 7200；本计划未修改服务器配置。config.yaml 是单文件只读挂载：`sed -i` / 编辑器保存换 inode 后，**运行中**的网关读到的仍是旧文件；让网关读新文件统一用 `docker compose up -d --force-recreate --no-deps gateway` 重新挂载（`restart` 要靠容器重启时重新解析挂载源才能读到新 inode——本机 Docker 29.2.0 实测能读到，服务器 Docker 版本未实测，不拿它当保证；recreate 两种情况都成立）。
 
 ### 3. 前端环境文件（可选）
 
@@ -263,18 +263,37 @@ cd ~/deerflow-deploy && docker compose up -d
 cd ~/deerflow-deploy
 # 预检 compose 能否解析——必须用 --env-file 指向空文件：compose 总会从部署目录的 .env 取值，
 # 只在命令前 env -u 摘不掉它，残留的 :? 会被 .env 里的密钥掩盖、预检假绿。
+# 两条都要显式带 :? 要求的两个 host 路径变量（值只需是绝对路径，预检不校验目录存在）——
+# 空 env-file 下第二条不带它们会报 `required variable DEER_FLOW_HOST_BASE_DIR is missing a value`、exit 1。
 : > /tmp/zc-empty.env
-DEER_FLOW_HOST_BASE_DIR="$PWD/.deer-flow" DEER_FLOW_HOST_SKILLS_PATH="$PWD/skills" docker compose --env-file /tmp/zc-empty.env config --services            # 四行、exit 0
-docker compose --profile legacy --env-file /tmp/zc-empty.env config --services                                                                          # 六行
+DEER_FLOW_HOST_BASE_DIR="$PWD/.deer-flow" DEER_FLOW_HOST_SKILLS_PATH="$PWD/skills" docker compose --env-file /tmp/zc-empty.env config --services                         # 四行、exit 0
+DEER_FLOW_HOST_BASE_DIR="$PWD/.deer-flow" DEER_FLOW_HOST_SKILLS_PATH="$PWD/skills" docker compose --profile legacy --env-file /tmp/zc-empty.env config --services        # 六行、exit 0
 rm -f /tmp/zc-empty.env
 
-# 启用（ppt-converter 需 .env 里的 PPT_CONVERTER_SECRET；remotion 启用前先读 docs/remotion-course-pipeline.md「部署形态」）
-docker compose --profile legacy up -d ppt-converter
+# 启用 remotion-worker（启用前先读 docs/remotion-course-pipeline.md「部署形态」）
 docker compose --profile legacy up -d remotion-worker
+
+# 启用 / 回滚 ppt-converter——有条件的一条命令。网关经 env_file 只在【容器创建时】读
+# PPT_CONVERTER_SECRET（restart 不重读）：只有网关容器创建时 .env 里已是当前这个密钥，一条命令才够；
+# 密钥是网关上次创建之后才新增/修改的（或拿不准），网关里仍是旧值/空值、转换会 401，要先重建网关。
+# 判别（只比时间、不读密钥值）：.env 最后修改时间 早于 网关容器创建时间 → 前提成立
+TZ=UTC stat -c %y .env; docker inspect --format '{{.Created}}' deer-flow-gateway
+# 前提成立 → 一条命令：
+docker compose --profile legacy up -d ppt-converter
+# 前提不成立 / 拿不准 → 不执行上面那条，改为依次执行（重建网关会中断在飞的对话 run，先确认静默窗口）：
+#   docker compose up -d --force-recreate --no-deps gateway
+#   docker compose restart nginx                                           # 网关重建后 IP 可能变化，不重启会 502
+#   docker compose --profile legacy up -d --force-recreate ppt-converter   # converter 若是密钥改动前建的旧容器也要重建
 
 # 下线（显式 stop + rm；不带 --profile 的 down 也不会清它们）
 docker compose --profile legacy stop ppt-converter && docker compose --profile legacy rm -f ppt-converter
 docker compose --profile legacy stop remotion-worker && docker compose --profile legacy rm -f remotion-worker
+# remotion 停池后网关的池探测结果还会缓存 60 秒（成功与失败都缓存）：停池前 60 秒内有过一次成功探测时，
+# 这期间 remotion_course 的 create 仍会被放行、留下一条无人认领的任务。要立即生效依次执行（否则等满
+# 60 秒再验证）。restart 只重启进程清内存缓存、不涉及配置文件；会中断在飞 run，先确认静默窗口：
+#   docker compose restart gateway
+#   ( for i in $(seq 1 60); do [ "$(docker inspect --format '{{.State.Health.Status}}' deer-flow-gateway)" = healthy ] && { echo READY; exit 0; }; sleep 2; done; echo "NOT READY" >&2; exit 1 )   # 子 shell：失败时 $?=1，不关当前 shell
+#   docker compose restart nginx
 ```
 
 ### 沙箱内存与暖池调整（AioSandboxProvider）
@@ -283,7 +302,7 @@ docker compose --profile legacy stop remotion-worker && docker compose --profile
 
 1. 改 `config.yaml` 生效的 `sandbox:` 段（`AioSandboxProvider` 那段，不是注释示例）：设 `mem_limit`、`replicas`（生产档 2026-12-03 起 `6g` / `6`）；`shm_size` 保持默认 2g。
 2. **先确认 `.env` 没有覆盖**：`grep -nE '^(SANDBOX_MEM_LIMIT|SANDBOX_SHM_SIZE)=' .env || echo 无覆盖`——env 优先级高于 `config.yaml`（空串 = 显式关闭上限），有则删除或对齐，保证 `config.yaml` 是唯一事实源。
-3. 让网关重新加载：`config.yaml` 是单文件只读挂载，编辑器换 inode 后 `restart` 读到的仍是旧文件，用 `docker compose up -d --force-recreate --no-deps gateway`；随后 `docker compose restart nginx`（nginx 启动时解析网关 IP，网关重建后可能变化，不重启会 502）。两步都会中断在飞的对话 run（重启后被标为 error、不自动续跑），先确认静默窗口（`runs` 表无 pending/running）。
+3. 让网关重新加载：`config.yaml` 是单文件只读挂载，编辑器换 inode 后运行中的网关读到的仍是旧文件，用 `docker compose up -d --force-recreate --no-deps gateway`（统一口径，理由见「四-2」末段；不依赖 `restart` 在换 inode 后的行为）；随后 `docker compose restart nginx`（nginx 启动时解析网关 IP，网关重建后可能变化，不重启会 502）。两步都会中断在飞的对话 run（重启后被标为 error、不自动续跑），先确认静默窗口（`runs` 表无 pending/running）。
 4. 重建旧沙箱容器：旧容器保留创建时的 `--memory`，且会被网关重新发现并复用，须删掉让它按新上限重建。只删上限仍是旧值的容器（示例按旧值 3 GiB = `3221225472` 过滤；线程数据在宿主 bind mount 上不丢，容器内未落盘的进程态会丢，所以同样要在无活跃 run 的窗口做）：
 
 ```bash
@@ -319,5 +338,5 @@ docker rmi <具体旧版本镜像名>   # 按名逐个删，保留当前版与�
 
 - **访问不了页面**：`docker compose ps` + `ss -tlnp | grep 2026` 正常 → 查火山云安全组 2026/TCP 放行。
 - **gateway 起不来**：`docker compose logs gateway | tail -100`；常见为 config.yaml 缩进错误、`.env` 必填项缺失（compose `:?` 会直接拒绝启动并点名变量）。
-- **视频任务一直排队**：查 production-worker 容器是否在跑、`.deer-flow/data/deerflow.db` 所在盘是否满。remotion-worker 默认不启动（legacy profile）：池不在时 `remotion_course` 的创建请求直接 503、不会入队排队；确需该能力按「六 → legacy 服务启用 / 下线」拉起。
-- **PPT 导出 401**：仅 `--profile legacy` 启用 ppt-converter 后相关——`.env` 的 `PPT_CONVERTER_SECRET` 与 ppt-converter 容器内值不一致（compose 单源注入通常不会；手动改过单侧才会）。默认部署走网关本地 LibreOffice，不经 sidecar，不会出现此错。
+- **视频任务一直排队**：查 production-worker 容器是否在跑、`.deer-flow/data/deerflow.db` 所在盘是否满。remotion-worker 默认不启动（legacy profile）：池不在时 `remotion_course` 的创建请求返回 503、不会入队排队——例外是刚停池后的 60 秒探测缓存窗口，这期间创建的会被受理却无人认领（见「六 → legacy 服务启用 / 下线」）；确需该能力按同节拉起。
+- **PPT 导出 401**：仅 `--profile legacy` 启用 ppt-converter 后相关——网关容器内的 `PPT_CONVERTER_SECRET` 与 ppt-converter 容器内值不一致。常见成因：`.env` 里的密钥是网关上次创建之后才新增/修改的（网关经 `env_file` 只在创建时读，`restart` 不重读），或 converter 是密钥改动前创建的旧容器——两侧各 `up -d --force-recreate` 一次即可对齐（见「六 → legacy 服务启用 / 下线」）。默认部署走网关本地 LibreOffice，不经 sidecar，不会出现此错。

@@ -12,7 +12,8 @@
   `docker compose --profile legacy up -d remotion-worker`（最长 60s 后恢复受理，
   `restart gateway` 可立即清探测缓存），下线须显式 `--profile legacy stop/rm`（`up -d`
   不会停已在跑的 legacy 容器）。池不在时 `POST /api/video/create`（remotion_course）
-  直接 503。⚠️ **重新启用前必须先给非 create 入口补池探测**：`/recompose`（重新合成）、
+  返回 503——探测结果成功与失败都缓存 60s，刚停池时最长 60s 内仍可能放行、留下无人认领
+  的任务，`restart gateway` 可立即清。⚠️ **重新启用前必须先给非 create 入口补池探测**：`/recompose`（重新合成）、
   `/render`（草稿渲染）、`/still-preview` 与帧重生后的自动重合成都没有池探测保护，
   未认领的 composing 行永不被收尸——池再次不可用时存量作品会永久卡在「合成中」
   （`routers/video_gen.py` 的 `ensure_remotion_pool_available` 只挂在 create 上；
