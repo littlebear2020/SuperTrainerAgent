@@ -53,7 +53,7 @@
 
 ## AI 评审记录（OCR）
 
-- 待 PR 评审后回填。
+- PR #95（`video-gen-tests-real-red` → main）：AI 评审工作流 1 轮（run 47769849980）→ `Review skipped: no items were selected.`（零发现）；PR 侧 CI 全绿，`gh pr merge --rebase` 合入 `4716f8a7` + `2f3eca11`（2026-12-07）。
 
 ## 未验证边界
 

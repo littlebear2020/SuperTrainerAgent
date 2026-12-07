@@ -51,7 +51,7 @@
 
 ## AI 评审记录（OCR）
 
-- 待 PR 评审后回填。
+- PR #94（`video-gen-localize-atomic-write` → main）：AI 评审 1 轮（run 47766818824）→ `Review complete: 0 finding(s) across 1 selected item(s).`；PR 侧 CI 全绿，`gh pr merge --rebase` 合入 `6f373133` + `a557efea`（2026-12-07）。
 
 ## 未验证边界
 

@@ -62,3 +62,4 @@
 - 批量撞帧（入口检查之后、派发之前才启动的画面重生）仍走 5 分钟无进展兜底（见「保证边界」）。
 - 索引漂移（删中间帧）未根治（D5）：本批只做「帧已消失立即收口」，不保证后续帧的序号稳定。
 - 「数据未加载」腿未单独构造 dom 用例（`isSuccess` guard 保证，见「执行记录与决策」）。
+- 2026-12-07 订正：上一行「`isSuccess` guard 保证」不成立——`status=generating` 占位经 `select` 归一为 undefined 后 `isSuccess` 仍为 true，在途预览会被当成「帧已删除」静默释放；加固批 B 已改为按有无 frames 判并补 dom 用例。「帧已消失立即收口」同样只覆盖 index 消失，reindex 由加固批 B 兜底。见 `docs/plans/2026-12-07-video-gen-preview-round-hardening-plan.md` §1.1。
