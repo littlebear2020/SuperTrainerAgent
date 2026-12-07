@@ -1,6 +1,6 @@
 # Video-gen 两页结案判定抽成纯函数 decideRoundStep（行为零变化）
 
-> **状态**：已执行（2026-12-07；执行计划 `docs/plans/2026-12-07-video-gen-round-settle-pure-decision-plan.md`（r2，用户授权后由 zcode 单执行者执行）；分支 `round-settle-pure-decision` → main，PR #98；未部署，未调用付费 API，未跑 live）。评审轮次与处置见「评审处置」。
+> **状态**：已执行（2026-12-07；执行计划 `docs/plans/2026-12-07-video-gen-round-settle-pure-decision-plan.md`（r2，用户授权后由 zcode 单执行者执行）；分支 `round-settle-pure-decision` → main，PR #98（rebase 合入，main `a3c743c1..c05a9d2b`）；未部署，未调用付费 API，未跑 live）。评审轮次与处置见「评审处置」。
 > **TL;DR**：分镜页（预览）与重生页（重生）的结案 effect 里各有一份近乎逐行的单帧判定阶梯（漂移 → 受理闸门 → 按锚点结案 → 旧后端指纹 → 超时），只能靠 dom 用例守、每加一个分支要改两处——加固批评审的 `high`「重生页 D5 失效」就是同一个修法只落到一页。本批把「这一帧此刻该做什么」抽成纯函数 `decideRoundStep(input) → decision`（新文件 `frontend/src/core/video-gen/roundSettle.ts`），两页 effect 只剩输入投影与副作用。
 > **关键决策**：① **行为零变化**：既有 dom 用例与 E2E 一行不改——dom 用例原样全绿；本地全套 E2E 独跑四遍里第 4 遍全绿，其余三遍的失败项都已归因为既有偶发并与基线对照（见「本地 E2E 的偶发失败与对照」）。node 用例 30 条的期望值照抄现状代码，每条带现状指针。② 页面差异（旧后端指纹腿、超时后继续跟到终态、`awaiting=false`、帧数据缺席）全部走**输入**，纯函数里没有「这是哪一页」的分支。③ 两个结案 helper（`isPreviewResolved` / `isRegenResolved`）委托到同一个内部判据 `isTerminalOfRound`；删掉与 `PREVIEW_TIMEOUT_MS` 重复的 `REGEN_TIMEOUT_MS` / `isRegenTimedOut`。④ **共享 hook 不做**：第一步合入后剩下的重复是有状态管道，评估见「剩余重复与共享 hook 的评估」。
 > **影响面**：新增 `roundSettle.ts` + `roundSettle.test.ts`；改 `video-gen-storyboard.tsx`、`video-gen-detail.tsx` 各一个结案 effect 的单帧段；`regenTrack.ts` / `previewAll.ts` 仅委托与删除；`regenTrack.test.ts` 仅删被删 helper 的 1 条用例。不动 hook 契约、后端、config，不改任何既有 dom 测试文件。
@@ -148,7 +148,12 @@
 - **处置**：两页统一加 `never` 穷举检查（`default: { const _exhaustive: never = decision.action; return _exhaustive; }`）。重生页把到得了 `switch` 且这一拍不做事的动作显式列出（`legacy-update` / `wait`），`default` 只承接穷举检查；分镜页原本已列全七个 case（各自 `continue`），只追加带穷举检查的 `default`。运行时行为不变。
 - **守卫钉进 node 用例**：`roundSettle.test.ts` 的「验收」块新增两条源码级断言（两页各一条），先红（`Tests 2 failed | 32 passed (34)`）后绿。
 - **变异验证（M19）**：给 `RoundAction` 临时加一个新动作 → `pnpm exec tsc --noEmit` 两页各报一条 `TS2322: Type '"zzz-new-action"' is not assignable to type 'never'`（detail 754 / storyboard 1177）；按字节还原后 tsc exit 0。
-- 没有婉拒项、没有登记 backlog 的评审项。
+- 第 1 轮没有婉拒项、没有登记 backlog 的评审项。
+
+**第 2 轮**（head `6464cfec`，CI 六项再次全部 SUCCESS）：仍是 1 条 `low`（maintainability），无 `high` / `medium`——**不修，登记 backlog**（第 2 轮起仅 `high` 必修）。
+
+- **发现**：「何为终态（`done` / `error`）」的投影在 `isRegenResolved`、`isPreviewResolved`、`decideRoundStep` 各写一份；本批统一的是「判代」（`isTerminalOfRound`），终态判定没有统一。后端若新增终态（如 cancelled）要同时改三处，容易漏。建议抽 `isTerminalState(state)`，或让 `isTerminalOfRound` 直接收 state。
+- **不修的理由**：等级为 `low`，且三处投影并不等价——分镜页多一条 `preview_error` 兜底腿（页面投影成 `legacyTerminal` 传给纯函数），要合并成一个判据得先把这条差异理清，不是机械替换。已登记 `docs/findings-backlog.md`，并在 PR #98 留处置评论。
 
 ## 验收记录
 
@@ -170,7 +175,7 @@
 - PR #98 CI，首次推送（head `93716b65`）→ 6 项全部 `COMPLETED/SUCCESS`（`review` / `e2e-tests` / `frontend-unit-tests` / `lint-frontend` / `quick-checks` / `perf-budgets`）
 - 评审第 1 轮修复后（本地）`pnpm exec vitest run tests/unit/core/video-gen tests/unit/components/workspace/video-gen` → `Test Files 91 passed (91)` / `Tests 771 passed (771)`（769 + 两条穷举守卫断言）；`pnpm exec tsc --noEmit` → exit 0；变异 M19 → 两页各 1 条 `TS2322`，KILLED
 - 评审第 1 轮修复后的前端门禁（后台）`pnpm check` → exit 0（eslint `✖ 120 problems (0 errors, 120 warnings)`，均为存量）；`pnpm test` → `Test Files 332 passed (332)` / `Tests 2736 passed (2736)`（2734 + 两条穷举守卫断言）；`make check` → exit 0（knip 只有既有的 `Configuration hints (1)`；`i18n key 存活检测通过：829 个叶子全活。`）
-- PR #98 CI，评审处置后的一次推送 → 结果见 PR #98 的 Checks（合入前核对：无失败项才合入）
+- PR #98 CI，评审处置后的一次推送（head `6464cfec`）→ 6 项全部 `COMPLETED/SUCCESS`（`review` / `e2e-tests` / `frontend-unit-tests` / `lint-frontend` / `quick-checks` / `perf-budgets`）；合入后 main 的树与该 head 完全一致（`git rev-parse 6464cfec^{tree}` = `git rev-parse origin/main^{tree}`）
 
 ## 未验证边界
 
