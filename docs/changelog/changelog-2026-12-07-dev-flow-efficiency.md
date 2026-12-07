@@ -34,12 +34,13 @@
 - `make -n install` → `cd backend && uv run --with pre-commit pre-commit install --hook-type pre-commit --hook-type pre-push`
 - `sed -n '82,96p' Makefile | grep -n '^    '` → `(none)`（recipe 无非 Tab 缩进，`make` 不报 missing separator）
 - **行为级：hook 装机前后对照**——装前 `ls .git/hooks | grep -v sample` → `post-checkout / post-commit / post-merge / pre-push`（`pre-push` 为 git-lfs 单钩子，主题闸从未触发）；装后 → 多出 `pre-commit` 与 `pre-push`（生成物），原 git-lfs 钩子被迁为 `pre-push.legacy` 并保留（`Running in migration mode with existing hooks at .git/hooks/pre-push.legacy`）
-- **行为级：draft PR 零 CI**（本 PR 自身为探针）：`gh pr create --draft` 后确认 6 个 workflow 全部 skipped / 无运行记录，`gh pr ready` 后全矩阵一次性触发；结果待回填
+- **行为级：draft PR 零 CI**（本 PR #92 自身为探针）：`gh pr create --draft` 后 `gh run list --branch dev-flow-round-cap` → `AI Code Review / Quick Checks` 两条均为 `completed / skipped`（1s，零 job 运行），其余 4 个测试 workflow 因 `frontend/**`、`backend/**` 路径过滤未命中，本 PR 不触发（预期：本批不动代码）
+- **行为级：`gh pr ready` 一次性触发**→ `Quick Checks completed success`、`AI Code Review in_progress → pass`；转正式前的 draft 态无任何 job 运行
 - 真实行为级验证（draft PR 零 CI、gh pr ready 触发全矩阵）→ 本 PR 自身即探针，见下方「AI 评审记录」
 
 ## AI 评审记录（OCR）
 
-（待 PR 评审轮次回填）
+- 第 1 轮（PR #92，转正式后）→ `pass`，inline 评论 0 条、汇总评论无发现（`gh api pulls/92/comments` → `0`）。按本批新入约的轮次口径无需修订轮。
 
 ## 未验证边界
 
