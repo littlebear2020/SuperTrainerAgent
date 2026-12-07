@@ -61,13 +61,15 @@ export function RemotionCourseFrameOps({
 }: RemotionCourseFrameOpsProps) {
   const updateMut = useUpdateStoryboardFrame(taskId);
   const updateLayout = useUpdateFrameLayout(taskId);
+  // 父组件回调原样交给 hook，不包箭头：包装靠「隐式返回」带值，改成块体会静默丢掉返回值而 tsc 不报错
+  //（与 video-gen-frame-ops-panel.tsx 同一修法，守卫见 video-gen-frame-ops-panel-contract.dom.test.tsx）
   const audioRegenMut = useRegenerateFrame(taskId, {
-    onMutate: (i) => onRegenStart?.(i),
-    onSyncError: (i) => onRegenSyncError?.(i),
+    onMutate: onRegenStart,
+    onSyncError: onRegenSyncError,
     // 与画面路径同一契约：202 带 mode（audio_only）→ 父页面 done 文案才是「配音已更新」
-    onAccepted: (i, accepted) => onRegenAccepted?.(i, accepted),
+    onAccepted: onRegenAccepted,
     // 只有父组件接了确认窗才传：hook 以 onUnconfirmed 是否存在区分「交确认窗」与「维持旧行为」
-    onUnconfirmed: onRegenUnconfirmed && ((i: number) => onRegenUnconfirmed(i)),
+    onUnconfirmed: onRegenUnconfirmed,
   });
   const [narration, setNarration] = useState(frame.narration ?? "");
   const [prompt, setPrompt] = useState(frame.image_prompt ?? "");
