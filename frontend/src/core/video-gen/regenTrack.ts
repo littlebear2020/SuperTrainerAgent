@@ -178,7 +178,8 @@ export const ACCEPT_CONFIRM_WINDOW_MS = 10_000;
  * - `baselineAt`：点击时该帧的状态时间戳（服务端时钟）——闸门期内只接受「帧 running」或「严格晚于它的终态」；
  * - `deadline` / `deadlineFrom`：确认期限及其起算时刻（**本地时钟**），只在 POST 非 4xx 失败后才补——期限不自点击
  *   起算，否则「POST 在途超过 10 秒但服务端已受理」会被判未送达；
- * - `readDoneAt`：期限起算后由闸门显式发起的那次回读的成功完成时刻（本地时钟）。不能用 `dataUpdatedAt` 代替——
+ * - `readDoneAt`：期限**到期后**由闸门显式发起的回读的成功完成时刻（本地时钟）。开窗那一刻的回读不计入——它的完成
+ *   时刻紧挨起算点，计入则到期复核恒走 ⓐ、不再读新数据就判未送达。不能用 `dataUpdatedAt` 代替——
  *   点击乐观清空 / 编辑帧 / 批量兜底清错都会刷它；
  * - `nudgedAt`：最近一次由闸门主动触发回读的本地时刻（D7 ⓓ 的限频）。
  */
@@ -196,14 +197,14 @@ export const ACCEPT_CONFIRM_MAX_WAIT_MS = 30_000;
 /** 闸门主动触发回读的最小间隔（= 页面时钟的 5 秒节拍）。 */
 export const ACCEPT_CONFIRM_READ_NUDGE_MS = 5_000;
 
-/** 闸门此刻能看到的回读状态：`readDoneAt` = 起算后那次显式回读成功完成的时刻；`readInFlight` = 此刻是否有回读在途。 */
+/** 闸门此刻能看到的回读状态：`readDoneAt` = 到期后闸门发起的显式回读成功完成的时刻；`readInFlight` = 此刻是否有回读在途。 */
 export type ConfirmReadState = { readDoneAt?: number; readInFlight: boolean };
 
 export type ConfirmVerdict = "waiting" | "undelivered";
 
 /**
  * 确认期限到期判定（D7）——只在 `now >= deadline` 时有意义：
- * - ⓐ 到期且有起算后的成功回读 → 判定；
+ * - ⓐ 到期且到期后闸门发起的回读已成功完成 → 判定（判定用的就是那一次读到的数据）；
  * - ⓑ 到期、无成功回读、有回读在途 → 顺延（回读本身慢不等于数据没变，不对已受理并计费的结果误报「未送达」）；
  * - ⓒ 到期、无成功回读、无在途回读、距起算超 30 秒 → 判定（网络不可用兜底）；
  * - ⓓ 其余 → 等待，由调用方触发一次回读（见 `shouldNudgeConfirmRead`）。
