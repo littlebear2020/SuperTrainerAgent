@@ -3,7 +3,7 @@
 > **状态**：已执行（2026-12-07；PR 号与合入 commit 见计划 `docs/plans/2026-12-07-video-gen-preview-round-hardening-plan.md` 状态头回填；未部署，未调用付费 API）。计划 Task B（§6）；执行基线 commit `2f3eca11`（A2 合入后的 main）。
 > **TL;DR**：把前端「只认本轮终态」补成从**点击那一刻**起成立。① **受理闸门**点击即武装、无期限——修前「点击 → 202」在途窗口没有锚点，一次落地的旧终态回读就结案并弹成功；② 10 秒确认期限只在 POST 非 4xx 失败后起算，到期只认闸门显式发起的成功回读（在途顺延、30 秒兜底）；③ 帧漂移按「帧数 + 身份」判、「数据已加载」按有无 frames 判；④ 分镜路由按 taskId 复位并重挂载。预览与重生两页同一套规则；影响面 = `frontend/src/core/video-gen/{hooks,regenTrack,previewAll}.ts` + 两页 + 分流层 + 路由页共 7 个前端文件，后端零改动。
 > **用户可感知变更**：切任务时编辑器重建、不再复用上一条任务的组件状态（含已展开分组等本地 UI 状态）；闸门期内不再对上一轮的旧终态弹「画面已更新 / 重新生成完成」；`already_running` 且无时间戳时不再退回「任一终态即结案」。正常路径无新增可见状态。
-> **提交**：`5bafeaf0`（帧漂移 + 路由）→ `a6894b76`（受理闸门 + 期限）。闸门代码依赖帧快照 helper，故帧漂移批先落——与计划 Step 5 的编号顺序相反。
+> **提交**：`5bafeaf0`（帧漂移 + 路由）→ `a6894b76`（受理闸门 + 期限）→ `64036832`（评审第 1 轮修复）。闸门代码依赖帧快照 helper，故帧漂移批先落——与计划 Step 5 的编号顺序相反。
 
 ## 各条做了什么
 
@@ -16,10 +16,12 @@
 - **帧漂移 D4 / 数据已加载 D5**：`previewAll.ts` 新增导出 `frameIdentity` / `snapshotFrame` / `hasFrameDrifted`（三个计数函数未动）。点击时记帧数与目标帧身份（`narration` + `image_prompt`，不含 `duration`、不含 `index`）；帧数不变 → 不判漂移；帧数变化且该 index 身份不符 → 静默收口；index 消失 → 静默收口；`frames` 未加载（`{status:"generating"}` 占位经 `select` 归一）→ 不判，「数据已加载」从 `isSuccess` 改为 `frames !== undefined`。
 - **分镜路由 P0-3**：`StoryboardRouteSplit` 的落定结果与 taskId 一起记（换任务即视为未落定、`useVideoTask` 重新 `enabled`）；`storyboard/page.tsx` 加 `key={taskId}`。
 - **hook 契约（`hooks.ts`）**：`onSyncError` / `onAccepted` / `onUnconfirmed` 可返回 `false` = 父组件已不再跟踪该帧 → hook 跳过该次 toast，`invalidate` 照常。预览的 202 本就不弹提示，`usePreviewFrame.onAccepted` 的返回值仅为契约对称而允许 boolean。透传组件（`video-gen-frame-ops-panel`，ban 路径）未改：箭头函数 `(i) => onRegenSyncError?.(i)` 本就把返回值带回 hook，由源码正则钉住。
-- **回归与变异额外拦下的三处**（均为本批新代码 / 新测试里的缺陷，计划外）：
+- **回归、变异与评审额外拦下的五处**（本批新代码 / 新测试里的缺陷，或既有行为的同族缺陷）：
   1. `hasFrameDrifted` 初版在「点击时查询缓存里没有分镜」时把快照记成 `{count: 0, identity: null}`，真实帧数据一到就被判成漂移、在途轮次被静默丢弃——既有用例 `video-gen-detail-regen-release.dom.test.tsx`「already_running 且轮次在两次轮询间走完」拦下。修：快照 `identity` 为 null = 无依据，不判（只靠 index 消失）。
   2. 闸门回读完成后 `setPreviewClock(Date.now())` 在「回读于时钟刚 tick 完的同一毫秒内发起并完成」时与当前 state 同值，React bail out、结案 effect 不复核，判定被拖到下一拍（新用例 B⑥c 在假时钟下拦下；生产上对应「响应快于 1 毫秒」的小概率情形）。修：回读完成时时钟单调递增。
   3. B⑧b 初版钉不住页面级 `key`：换到**未缓存**的任务时分流层先出骨架屏、编辑器本来就卸载重挂（变异 M7「去掉 key」存活）。修：补「回访已缓存任务」断言。
+  4. **重生页 D5 失效**（评审第 1 轮 high）：结案 effect 的 `frames = storyboard?.frames ?? []` + `!f ||` 短路，让数据未加载时（任务状态离开 ready/draft/composing/failed 时分镜查询停用，或 `status=generating` 占位被 `select` 归一）每个在途帧都被当成「帧消失」静默遗忘。修：`frames` 未加载即返回（与分镜页同口径）。
+  5. **超时路径上的两处同族缺陷**（顺着评审第 1 轮 low 查出）：① 5 分钟超时分支把闸门整个摘掉，而 202 未到时没有锚点——超时释放后下一次 effect 就以缓存里点击时就在的**上一轮终态**结案并弹成功（「等待超时，可重试」刚弹完紧接一个假成功；修前行为同族）。修：只作废确认期限、保留闸门的点击基线，超时后只认 running 或更晚的终态。② 本地超时释放后才到的 202 会摘掉 timedOut 跟踪，此后无人跟踪、终态不提示；修：`trackRegenAccepted` 不摘 timedOut。另：已超时释放的帧不再开确认窗（期限判定只对等待中的帧跑）。
 
 ## RED 记录
 
@@ -45,7 +47,7 @@
 | B⑦b committed 起点残留（新增） | — | 红 | P3-2 |
 | B·契约 父组件不再跟踪时跳过 toast（新增） | — | 红 | 修前对已删帧的迟到 202 仍弹「已受理」 |
 
-**实现后补的用例**（由变异验证驱动，出生时实现已在；下表的「旧实现」列来自事后把 7 个实现文件换回 `origin/main` 跑最终测试集——4 个 dom 文件 **21 红 / 27 绿**，与上表逐条一致）：
+**实现后补的用例**（由变异验证驱动，出生时实现已在；下表的「旧实现」列来自事后把 7 个实现文件换回 `origin/main` 跑最终测试集——4 个 dom 文件 **24 红 / 28 绿**，上表逐条一致，评审修复的 4 条在旧实现下也全红）：
 
 | 用例 | 旧实现 | 由哪条变异驱动 | 守的是什么 |
 |---|---|---|---|
@@ -57,6 +59,10 @@
 | B·契约 的「同步 4xx / 网络失败」两档 | 红 | M19 / M20 | 重生 hook 同上 |
 | B⑧b 加强：回访已缓存任务 | 红 | M7 | 页面级 `key`（首访靠分流层复位也会重挂载） |
 | B⑥b 的 4 秒调用计数兜底 | 红 | — | 回读失败不得连成风暴；**区分不出有无限频**（见偏差 9） |
+| B⑤' 重生：数据未加载不释放 | 红 | 评审第 1 轮 high | D5 在重生页同样成立（修复前红：`toast.success` 0 次） |
+| B·超时后旧终态：202 未到、本地超时释放 | 红 | 评审修复时查出 | 超时后缓存里的上一轮终态不得结案；读到本轮终态后提示一次 |
+| B·迟到202：超时后 POST 才返回 202 | 红 | 评审第 1 轮 low | 迟到的 202 不摘 timedOut 跟踪（客户端从未看到 running，自动跟踪接不住） |
+| B·超时后网络失败：超时后 POST 才网络失败 | 红 | M24 | 不在等待中的帧不开确认窗（修复之后才写，出生即绿） |
 
 **node 用例**（新增导出的单测）：`regenTrack.test.ts` +13（`confirmDeadlineVerdict` ⓐ–ⓓ 与无期限条目、`shouldNudgeConfirmRead` 限频）、`previewAll.test.ts` +9（帧身份 / 快照 / 漂移判定的全部分支）。helper 先于 dom RED 写入，故出生即绿；「撤回即红」由 M8–M13、M15 证明。
 
@@ -67,60 +73,74 @@
 3. **⑦ 的场景**：计划的两步（超时释放 → 再点）构造不出误结案——超时后帧仍在 timedOut 集合被跟踪，上一轮终态一落地就被消费并清锚点。可达路径是三步（超时释放 → 同步 409 释放 → 上一轮终态落地 → 第三次点击 POST 在途），B⑦a 按此写。计划给 ⑦ 的变异「点击不清 `regenStartedAtRef`」在闸门优先的结构下**不可观测**（闸门在位时锚点不被读；变异 M4 存活）——清锚点属纵深防御，保留。可观测的是同处的 `regenCommittedStartRef`（M4b → B⑦b 红）。
 4. **D7「成功回读」的实现机制**按计划字面落：期限起算时显式 `refetch()` 并在其 promise 成功落定时记 `readDoneAt`，依赖 TanStack 静默取消后的 promise 链接；另加时钟单调递增（见上「各条做了什么」末节第 2 条）。
 5. **计划的 ⑥「守卫非 RED」实为意外红**（B⑥a / B⑥b）：旧代码到期即判，既不看回读在途也不等 30 秒兜底。如实记录，不计入必须红。
-6. **重生页的帧消失判定不收窄**：结案 effect 仍是 `!f`（index 消失即遗忘），没有像分镜页那样加「数据已加载」前提——时间轴隐藏时 `storyboard` 为 undefined，收窄会让在途重生改走 5 分钟超时提示。
+6. **重生页的「数据已加载」判定先偏离、后按评审判定改回**：实现时我有意让重生页保持 `!f`（index 消失即遗忘）、不加「数据已加载」前提，理由是担心收窄后在途重生会改走 5 分钟超时提示——这个顾虑不成立（数据未加载时整段循环都不跑，到不了超时判定），而且计划 §6 Interfaces 明写重生页「与预览第 1–5 步逐条对应」。评审第 1 轮以 high 指出后改为 `frames` 未加载即返回，用例 B⑤' 钉住。
 7. **计划外的测试加固与实现补丁**：变异验证暴露了 4 处测试缺口（M2b、M7、M11、M13 存活或只红 node 用例）和 1 处实现时序缺口（M16：回读完成后的同值 `setState` 被 React bail out）。对应补了上表 8 处测试、修了 2 处实现（`hasFrameDrifted` 无依据不判、时钟单调递增）。均落在 D2 / D3 / D7 的既定语义内，未扩大功能面。另有 2 条存活属不可观测（M4、M15 的页面级），如实记录、不补凑数断言。
 8. **ESLint 依赖写法**：`nudgeConfirmRead` 以 `storyboardQuery.refetch` 成员表达式作依赖不被 `exhaustive-deps` 认可，改为解构出稳定的 `refetch`（TanStack 构造时 bind）。`eslint-suppressions.json` 未动：`video-gen-storyboard.tsx` refs 13 / set-state-in-effect 4、`video-gen-detail.tsx` set-state-in-effect 1、`storyboard-route-split.tsx` set-state-in-effect 1，计数与修前一致。
 9. **限频的页面级接线没有 dom 用例**：`getStoryboard` 同步失败时 React 把「在途 → 失败」合并成一次渲染、effect 不会在失败后重跑，风暴在 dom 桩里形不成；改成异步失败后有无「限频」也只差 1 次调用，阈值过窄易抖动。限频逻辑由 node 用例钉住（M15 → node「限频」红），`gate.nudgedAt = now` 的页面接线未钉。
+10. **变异条数订正**：首版 changelog 写「24 条」，逐条清点实为 27 条（合并单元格的表格行少计了 M1b / M2b / M3b / M4b / M16b / M17b 等）；加上评审修复的 4 条（M5b / M22 / M23 / M24）共 **31 条**。
+11. **评审第 1 轮的处置**（详见「AI 评审记录」）：high 与一条 low 已修、medium 同根随 high 处理、两条 low 登 backlog；修复引出 4 条新用例与 4 条新变异。另修了重生页测试夹具（`beforeEach` 只 `clearAllMocks` 不复位实现，用例因变异提前失败时挂起的回读会漏给后面所有用例，造成连锁假红——首轮变异明细里的「M11 → 8 红」有 5 条是连锁）。
 
 ## 验收记录
 
 - 实现前 RED（实现未动，三份 dom）`cd frontend && pnpm exec vitest run tests/unit/components/workspace/video-gen/preview-sync-409-release.dom.test.tsx tests/unit/components/workspace/video-gen/video-gen-detail-regen-confirm.dom.test.tsx tests/unit/components/workspace/video-gen/storyboard-route-split.dom.test.tsx` → **14 红 / 20 绿**（共 34 条；必须红的 9 点全红，逐条见「RED 记录」）
-- 事后复核「旧实现 × 最终测试集」（把 7 个实现文件临时换回 `origin/main` 再跑 4 个 dom 文件）→ `21 failed | 27 passed (48)`；跑完工作区逐字节还原（`IDENTICAL`）
-- 实现后定向（同上三份 dom，最终提交）→ `Test Files  3 passed (3)` / `Tests  42 passed (42)`（分镜页 26、重生页 14、路由 2）
-- 两目录回归 `cd frontend && pnpm exec vitest run tests/unit/core/video-gen tests/unit/components/workspace/video-gen` → `Test Files  89 passed (89)` / `Tests  713 passed (713)`（含既有用例 `video-gen-detail-regen-release.dom.test.tsx`）
+- 评审第 1 轮修复的 RED（修复前，同一文件）→ `B⑤'`（`expected … to be called 1 times, but got 0 times`）、`B·超时后旧终态`、`B·迟到202`（弹的是「重新生成完成」）三条红；`B·超时后网络失败` 在修复之后才写，由变异 M24 钉住
+- 事后复核「旧实现 × 最终测试集」（把 7 个实现文件临时换回 `origin/main` 再跑 4 个 dom 文件）→ `24 failed | 28 passed (52)`；跑完工作区逐字节还原（`IDENTICAL`）
+- 实现后定向（最终状态）`cd frontend && pnpm exec vitest run <同上三份 dom>` → `Test Files  3 passed (3)` / `Tests  46 passed (46)`（分镜页 26、重生页 18、路由 2）
+- 两目录回归 `cd frontend && pnpm exec vitest run tests/unit/core/video-gen tests/unit/components/workspace/video-gen` → `Test Files  89 passed (89)` / `Tests  717 passed (717)`
 - 第一笔提交的中间状态（帧漂移 + 路由；闸门专属 4 个文件不在场）单独验证：`pnpm exec tsc --noEmit -p .` → exit 0；两目录 → `Test Files  89 passed (89)` / `Tests  682 passed (682)`
-- `pnpm exec tsc --noEmit -p .` → exit 0；改动文件 `pnpm exec eslint --ext .ts,.tsx <12 个文件>` → `0 errors`（26 warnings，均为存量 `no-unused-vars`）；`pnpm exec prettier --check <12 个文件>` → `All matched files use Prettier code style!`
-- 变异还原后 `git status --short` → 空（实现代码零残留）
-- 全量后端 `cd backend && CI=true PYTHONPATH=. uv run pytest tests/ -q -n auto --dist loadfile`（后台）→ `11180 passed, 108 skipped, 568 warnings in 182.23s (0:03:02)`，exit 0（与 A2 后基线条数一致：本批无后端改动）
-- 前端 `pnpm check`（后台）→ exit 0（`0 errors, 120 warnings`，均为存量；`All matched files use Prettier code style!`）；`pnpm test` → `Test Files  330 passed (330)` / `Tests  2678 passed (2678)`（A2 后基线 329 文件 / 2631 条 + 本批 1 文件 / 47 条）
+- `pnpm exec tsc --noEmit -p .` → exit 0；改动文件 `pnpm exec eslint --ext .ts,.tsx <12 个文件>` → `0 errors`（warnings 均为存量 `no-unused-vars`）；`pnpm exec prettier --check <12 个文件>` → `All matched files use Prettier code style!`
+- 变异还原后 `git status --short` → 与运行前一致（实现代码零残留）
+- 全量后端 `cd backend && CI=true PYTHONPATH=. uv run pytest tests/ -q -n auto --dist loadfile`（后台）→ `11180 passed, 108 skipped, 562 warnings in 81.52s (0:01:21)`，exit 0（与 A2 后基线条数一致：本批无后端改动；之后只动了前端测试文件）
+- 前端 `pnpm check`（后台，最终状态）→ exit 0（`0 errors, 120 warnings`，均为存量；`All matched files use Prettier code style!`）；`pnpm test` → `Test Files  330 passed (330)` / `Tests  2682 passed (2682)`（A2 后基线 329 文件 / 2631 条 + 本批 1 文件 / 51 条）
 - `python3 scripts/check_docs_convention.py` → `OK 仓库治理约定全过（docs 命名/位置/月度归档/根目录白名单/CLAUDE 指针/测试落位/plan 状态头/backend/docs 形态/二进制禁区门禁/禁区规则镜像一致性）`
 
 ## 变异记录（实现代码临时改动 → 跑红 → 还原；未进提交）
 
-对最终提交跑，每条跑 6 个测试文件（3 份 dom + 回归文件 `video-gen-detail-regen-release` + 2 份 node，共 122 条）：
+对最终状态跑，共 **31 条**（首版 27 条 + 评审修复 4 条），每条跑 6 个测试文件（3 份 dom + 回归文件 `video-gen-detail-regen-release` + 2 份 node，共 126 条）：
 
 | # | 变异（实现代码） | 结果 |
 |---|---|---|
 | M1 | 分镜页点击不武装闸门（`trackPreview` 不写闸门条目） | `4 failed`：B①、B②a、B③、改写的 ⑥ |
-| M1b | 重生页点击不武装闸门（`trackRegen` 不写闸门条目） | `3 failed`：B②a'、B③'、B⑦a |
+| M1b | 重生页点击不武装闸门（`trackRegen` 不写闸门条目） | `6 failed`：B②a'、B③'、B⑦a、B·迟到202、B·超时后旧终态、B·超时后网络失败 |
 | M2 | 分镜页期限改回点击起算 | `2 failed`：B②a、⑥ |
-| M2b | 重生页期限改回点击起算 | `1 failed`：B②a' |
+| M2b | 重生页期限改回点击起算 | `4 failed`：B②a'、B·迟到202、B·超时后旧终态、B·超时后网络失败 |
 | M3 | 分镜页 `started_at` 为 null 时写回 null 锚点 | `2 failed`：B③、⑥ |
 | M3b | 重生页 `started_at` 为 null 时写回 undefined 锚点 | `1 failed`：B③' |
 | M4 | 重生页点击不清 `regenStartedAtRef` | **存活**（不可观测，偏差 3） |
 | M4b | 重生页点击不清 `regenCommittedStartRef` | `1 failed`：B⑦b |
 | M5 | 分镜页「数据已加载」改回 `isSuccess`（连同 `frames ?? []` 一并还原） | `1 failed`：B⑤ |
+| M5b | 重生页去掉「数据未加载不收口」（折回空数组） | `1 failed`：B⑤' |
 | M6 | 去掉分流层按 taskId 复位 | `1 failed`：B⑧a |
 | M7 | 去掉路由页 `key={taskId}` | `1 failed`：B⑧b（回访已缓存任务那步） |
 | M8 | 去掉「帧数不变不判漂移」 | `3 failed`：B④a ×2、node「帧数不变」 |
 | M9 | 去掉帧漂移判定（不比对快照） | `2 failed`：B④c、node「帧数变化且身份不符」 |
 | M10 | 去掉「点击时读不到帧身份不判」 | `2 failed`：既有用例「already_running 且轮次在两次轮询间走完」、node「点击时查询缓存里没有分镜」 |
-| M11 | 去掉「回读在途顺延」 | `4 failed`：B⑥a、B⑥a'、B⑥c'、node ⓑ |
+| M11 | 去掉「回读在途顺延」 | `3 failed`：B⑥a、B⑥a'、node ⓑ |
 | M12 | 去掉 30 秒硬上限（到期无成功回读即判） | `4 failed`：B⑥b、node ⓒ / ⓓ /「起算之前的回读」 |
 | M13 | 到期后不再触发回读（`shouldNudgeConfirmRead` 恒 false） | `4 failed`：B⑥c、B⑥c'、node「到期、从未触发过」「限频」 |
 | M14 | 重生 hook：`onAccepted` 返回 false 仍弹 toast | `1 failed`：B·契约[202 已受理] |
 | M15 | 去掉闸门回读的限频 | `1 failed`：node「限频」（页面级不可观测，偏差 9） |
 | M16 / M16b | 分镜页 / 重生页：闸门回读完成时原样写 `Date.now()` | 各 `1 failed`：B⑥c / B⑥c' |
-| M17 / M17b | 重生页 / 分镜页：到期判定不看回读是否在途 | `2 failed`：B⑥a'、B⑥c' / `1 failed`：B⑥a |
+| M17 / M17b | 重生页 / 分镜页：到期判定不看回读是否在途 | `1 failed`：B⑥a' / `1 failed`：B⑥a |
 | M18 / M21 | 预览 hook：`onSyncError` / `onUnconfirmed` 返回 false 仍弹提示 | 各 `1 failed`：B④b[同步 4xx] / B④b[网络失败] |
-| M19 / M20 | 重生 hook：`onSyncError` / `onUnconfirmed` 返回 false 仍弹提示 | 各 `1 failed`：B·契约[同步 4xx] / B·契约[网络失败] |
+| M19 / M20 | 重生 hook：`onSyncError` / `onUnconfirmed` 返回 false 仍弹提示 | `1 failed`：B·契约[同步 4xx] / `2 failed`：B·契约[网络失败]、B·超时后网络失败 |
+| M22 | 重生页超时分支整个摘掉闸门（修前行为） | `3 failed`：B·超时后旧终态、B·迟到202、B·超时后网络失败 |
+| M23 | 重生页迟到的 202 摘掉 timedOut 跟踪（修前行为） | `1 failed`：B·迟到202 |
+| M24 | 重生页已超时释放的帧仍开确认窗 | `1 failed`：B·超时后网络失败 |
 
-- M4 存活 = 不可观测（偏差 3）；M15 仅 node 用例红（偏差 9）。
-- 驱动脚本自身的两处问题已修并重跑：初版把变异进程放在脱离跟踪的子 shell 里（结果只拿到一半）；改成「逐处从原始内容起手」后，同一文件两处改动的 M5 被第二处覆盖成半截变异而假存活——改为按文件累积后 M5 → B⑤ 红。B⑥a / B⑧b 的初版断言也属同类假绿（见「各条做了什么」末节第 3 条与上表）。
+- 30 条杀掉；M4 存活 = 不可观测（偏差 3）；M15 只红 node 用例（偏差 9）。
+- 驱动脚本与夹具自身的三处问题已修并重跑：① 初版把变异进程放在脱离跟踪的子 shell 里（结果只拿到一半）；② 改成「逐处从原始内容起手」后，同一文件两处改动的 M5 被第二处覆盖成半截变异而假存活——改为按文件累积后 M5 → B⑤ 红；③ 重生页测试夹具不复位 mock 实现，用例因变异提前失败时挂起的回读漏给后面所有用例——首轮明细里「M11 → 8 红」「M17 → 6 红」各有 5 条连锁假红，夹具修正后为 3 红 / 1 红。B⑥a / B⑧b 的初版断言也属同类假绿（见「各条做了什么」第 3 条与上表）。
 
 ## AI 评审记录（OCR）
 
-- 待 PR 评审后回填。
+- PR #96（`video-gen-accept-gate-frame-drift` → main）。**第 1 轮**（run 47779092604）：`Review complete: 5 finding(s) across 7 selected item(s).`——1 high / 1 medium / 3 low。
+  - **high**（重生页 D5 失效：`frames = storyboard?.frames ?? []` + `!f ||` 让数据未加载时在途帧被静默遗忘）：**已修**——`frames` 未加载即返回，与分镜页同口径；用例 B⑤'（修复前红）、变异 M5b。见偏差 6。
+  - **medium**（`!f ||` 与 `hasFrameDrifted` 重复，建议删 `!f ||`）：同根，随 high 处理，未按建议删——`!f` 是 TS 收窄所需，也是无快照条目「index 消失」的显式判定；D5 的守卫集中在 effect 开头一处（`hasFrameDrifted` 自身的空值保护留给逐帧循环、不提前返回的分镜页）。
+  - **low**（超时后迟到的 202 留下孤儿锚点，建议在超时分支删快照与锚点）：**已修，但未按建议改**——孤儿来自 `trackRegenAccepted` 摘掉 timedOut，在超时分支删锚点治不了根，还会让超时后的终态失去代际保护。改为不摘 timedOut；用例 B·迟到202、变异 M23。顺这条路径查出并修掉同族缺陷「超时后以缓存里的上一轮终态立即结案」（用例 B·超时后旧终态、变异 M22）。
+  - **low**（卸载后回读回调缺 mounted 守卫）：未修 → backlog。React 18+ 对已卸载组件的 `setState` 是无告警的空操作，无行为影响。
+  - **low**（两页闸门逻辑重复，建议抽 `useAcceptGate`）：未修 → backlog。计划 §10.6 显式推迟。
+  - 处置评论已留在 PR #96。
+- **第 2 轮**：待评审后回填（收尾批 C 追加）。
 
 ## 未验证边界
 
@@ -131,3 +151,4 @@
 - `already_running + null` 的闸门无期限，只受 5 分钟兜底约束——到期提示的是「超时」而非「未送达」。其后端前提（`_update_storyboard` 临界区内无 await）一旦被打破，须加占位等待上限并把该情形纳入确认期限（backlog）。
 - 课程分镜页（`remotion-course-storyboard.tsx`，ban 路径）仍从 202 才开始跟踪，没有点击闸门与确认窗（backlog）。
 - **范围外发现**（已记入 backlog）：`_localize_image` 的 data-uri 分支对非法 base64 字符静默丢弃，可能写出 0 字节文件并返回成功（A2 已记）；`tests/test_frame_visual_operation_conflicts.py` 的夹具与 `_visual()` 对 `_regen_visual_inflight` 用同款 `getattr(…, set())` 兜底（A2 已记）；`_update_storyboard` 写盘失败会在任务目录留下 `storyboard.json.tmp`（A2 已记）。
+- 评审第 1 轮两条 low 未修、已登记 backlog：卸载后回读回调的 `setState` 空操作（无 mounted 守卫）；两页闸门 / 确认期限逻辑重复未抽公共 hook（计划 §10.6）。
