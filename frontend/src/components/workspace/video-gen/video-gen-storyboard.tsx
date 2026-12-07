@@ -1172,6 +1172,11 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
             continue;
           case "wait":
             continue; // 等下一次数据更新 / 时钟 tick 复核
+          default: {
+            // 穷举检查（PR #98 AI 评审）：decideRoundStep 新增 action 而本页没接时 tsc 报错，不会静默等下一拍。
+            const _exhaustive: never = decision.action;
+            return _exhaustive;
+          }
         }
       }
     }

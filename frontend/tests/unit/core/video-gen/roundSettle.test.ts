@@ -573,5 +573,21 @@ describe("验收：判定只有一个定义——两页结案 effect 只 import 
       }
       expect(imported).toMatch(/\bdecideRoundStep\b/);
     });
+    // PR #98 AI 评审第 1 轮（low）：RoundAction 是封闭联合类型，两页按 action 分支时都要有编译期穷举检查——
+    // decideRoundStep 将来新增动作而某一页没接时，tsc 报错，而不是静默等下一拍。
+    it(`${page} 的 action 分支带编译期穷举检查`, () => {
+      const src = readFileSync(
+        resolve(
+          __dirname,
+          "../../../..",
+          "src/components/workspace/video-gen",
+          page,
+        ),
+        "utf-8",
+      );
+      expect(src).toMatch(
+        /const _exhaustive: never = decision\.action;\s*return _exhaustive;/,
+      );
+    });
   }
 });
