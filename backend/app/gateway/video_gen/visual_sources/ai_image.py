@@ -10,6 +10,7 @@ import asyncio
 import base64
 import logging
 import os
+import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
@@ -261,6 +262,23 @@ def _resolve_provider_kind(provider) -> str:
     return name
 
 
+def _part_path(out: Path) -> Path:
+    """本地化写入用的临时文件路径：与目标同目录的 ``.<正式名>.<uuid8>.part``。
+
+    同目录保证 ``replace`` 原子；前导点 + 唯一后缀对齐上传段约定（``.frame_000.<uuid>.png.upload``），
+    带前导点故不命中 ``_cleanup_regen_orphans`` 的 ``img_NNNN_*`` 通配，也不会被当成视觉素材。
+    """
+    return out.parent / f".{out.name}.{uuid.uuid4().hex[:8]}.part"
+
+
+def _drop_part(tmp: Path) -> None:
+    """失败路径只删本次临时文件；目标位置上的既有文件任何失败路径都不碰。"""
+    try:
+        tmp.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("cleanup partial localize file failed: %s", tmp, exc_info=True)
+
+
 async def _localize_image(url: str, frame, task_dir: Path, *, asset_tag: str | None = None) -> str | None:
     """下载/解码远程图到 task_dir/visuals/img_NNNN.png，返回相对路径；失败返 None。
 
@@ -269,31 +287,35 @@ async def _localize_image(url: str, frame, task_dir: Path, *, asset_tag: str | N
     失败时调用方保留远程 url，由 Worker _download_asset 兜底（现状行为不变）。
     asset_tag（单镜重生 / 单帧预览，2026-12-03 起预览也走操作专属路径）：文件名带操作标记
     ``img_NNNN_{tag}``，不先覆盖旧文件。
+
+    写入协议（2026-12-07 加固批）：两分支都先写临时文件、成功才 ``replace`` 到目标，任何失败只删
+    临时文件。固定名路径（无 asset_tag）上目标可能是上一轮仍被 storyboard 引用的成品——按目标路径
+    unlink 清半写残片会把它删掉；「删本次新文件」与「删既有文件」在固定名上只有临时文件能区分。
     """
     visuals_dir = task_dir / "visuals"
     visuals_dir.mkdir(parents=True, exist_ok=True)
 
     if url.startswith("data:"):
-        rel: str | None = None
+        tmp: Path | None = None
         try:
             header, b64 = url.split(",", 1)
             mime = header[5:].split(";")[0]
             ext = _MIME_EXT.get(mime, ".png")
             rel = tagged_visual_name("img", frame.index, asset_tag, ext)
-            (task_dir / rel).write_bytes(base64.b64decode(b64))
+            out = task_dir / rel
+            tmp = _part_path(out)
+            tmp.write_bytes(base64.b64decode(b64))
+            tmp.replace(out)
             return rel
         except Exception:
             logger.warning("localize data-uri image failed for frame %d", frame.index, exc_info=True)
-            # 2026-12-04 Task 4：异常路径删除本次目标文件（rel 已算出即可精确定位），不留半写残片。
-            if rel is not None:
-                try:
-                    (task_dir / rel).unlink(missing_ok=True)
-                except OSError:
-                    logger.warning("cleanup partial data-uri image failed: %s", rel, exc_info=True)
+            if tmp is not None:
+                _drop_part(tmp)
             return None
 
     rel = tagged_visual_name("img", frame.index, asset_tag, ".png")
     out = task_dir / rel
+    tmp = _part_path(out)
     last_err = None
     for delay in _LOCALIZE_RETRY_DELAYS:
         try:
@@ -302,18 +324,15 @@ async def _localize_image(url: str, frame, task_dir: Path, *, asset_tag: str | N
             if len(content) < 512:
                 last_err = f"content too small ({len(content)} bytes, likely error page)"
             else:
-                out.write_bytes(content)
+                tmp.write_bytes(content)
+                tmp.replace(out)
                 return rel
         except Exception as e:
             last_err = f"{type(e).__name__}: {e}"
+            # 写盘半写后抛错：当场清掉本次临时文件，重试与取消（重试间 sleep 被 cancel）都不留残片。
+            _drop_part(tmp)
         if delay:
             await asyncio.sleep(delay)
-    # OCR R1：http(s) 分支写盘半写后抛错、重试全失败时同样要清残片——D6 起「_rel is None」按失败处理，
-    # 不清理会让半写文件一直留在任务目录。
-    try:
-        out.unlink(missing_ok=True)
-    except OSError:
-        logger.warning("cleanup partial image failed: %s", rel, exc_info=True)
     logger.warning("localize image failed for frame %d: %s (keep remote url)", frame.index, last_err)
     return None
 
