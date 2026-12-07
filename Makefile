@@ -85,7 +85,10 @@ install:
 	@echo "Installing frontend dependencies..."
 	@cd frontend && pnpm install
 	@echo "Installing pre-commit hooks..."
-	@$(BACKEND_UV_RUN) --with pre-commit pre-commit install
+	# 必须两个阶段都装（2026-12-07 研发流程提效批）：只装 pre-commit 阶段时
+	# .pre-commit-config.yaml 里 stages: [pre-push] 的三道闸（backend 快测 /
+	# frontend 测试+typecheck / 核心路径禁直推 main）从不触发，等于本地门禁挂空档。
+	@$(BACKEND_UV_RUN) --with pre-commit pre-commit install --hook-type pre-commit --hook-type pre-push
 	@echo "✓ All dependencies installed"
 	@echo ""
 	@echo "=========================================="
