@@ -1,8 +1,5 @@
 import type { StoryboardData } from "./types";
 
-/** 单帧重生超时兜底（与预览 PREVIEW_TIMEOUT_MS 对齐）：后台任务随进程重启蒸发时防永远转圈。 */
-export const REGEN_TIMEOUT_MS = 300_000;
-
 /**
  * 点击重生的瞬间乐观清掉缓存中该帧旧 regen_state/regen_error——否则释放 effect 用缓存
  * 旧数据判 isRegenResolved 立即 true → spinner 秒停并弹出上一次陈旧错误 toast；
@@ -38,6 +35,24 @@ export function clearFrameRegenState(
 }
 
 /**
+ * 按轮次判代的结案判据——`isRegenResolved` / `isPreviewResolved` / `decideRoundStep` 共用的唯一实现（2026-12-07 round-settle）。
+ * 是否终态由调用方按各自的状态字段算好传入；没有锚点、或帧没有时间戳（旧后端）→ 任一终态即属于本轮；
+ * 时间戳解析失败（格式意外变化）同样放行，不因为比较不了而永远不结案。两个时间戳都来自服务端时钟。
+ */
+export function isTerminalOfRound(
+  terminal: boolean,
+  frameAt: string | null | undefined,
+  anchor: string | null | undefined,
+): boolean {
+  if (!terminal) return false;
+  if (!anchor || !frameAt) return true;
+  const terminalAt = parseServerIso(frameAt);
+  const started = parseServerIso(anchor);
+  if (Number.isNaN(terminalAt) || Number.isNaN(started)) return true;
+  return terminalAt >= started;
+}
+
+/**
  * 释放判定：后端写入终态（done/error）即结案；running/缺失 → 继续等。
  *
  * 2026-11-29（PR3）：传入本轮 `startedAt`（202 响应里的服务端时间戳）时按代际判——
@@ -50,14 +65,11 @@ export function isRegenResolved(
     | undefined,
   startedAt?: string | null,
 ): boolean {
-  if (frame?.regen_state !== "done" && frame?.regen_state !== "error") {
-    return false;
-  }
-  if (!startedAt || !frame.regen_state_at) return true;
-  const terminal = parseServerIso(frame.regen_state_at);
-  const started = parseServerIso(startedAt);
-  if (Number.isNaN(terminal) || Number.isNaN(started)) return true;
-  return terminal >= started;
+  return isTerminalOfRound(
+    frame?.regen_state === "done" || frame?.regen_state === "error",
+    frame?.regen_state_at,
+    startedAt,
+  );
 }
 
 /**
@@ -268,8 +280,4 @@ export function isRegenRoundFresh(
 ): boolean {
   const started = parseServerIso(startedAt);
   return !Number.isNaN(started) && now - started < REGEN_SERVER_FOLD_MS;
-}
-
-export function isRegenTimedOut(startedAt: number, now: number): boolean {
-  return now - startedAt > REGEN_TIMEOUT_MS;
 }

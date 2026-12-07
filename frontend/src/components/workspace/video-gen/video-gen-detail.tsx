@@ -67,16 +67,12 @@ import { parseUnavailableFrames } from "@/core/video-gen/recomposeError";
 import {
   ACCEPT_CONFIRM_WINDOW_MS,
   clearFrameRegenState,
-  confirmDeadlineVerdict,
   hasRunningRegen,
-  isAcceptedAfterBaseline,
-  isRegenResolved,
-  isRegenTimedOut,
   regenBlockReasonFor,
-  shouldNudgeConfirmRead,
   type AcceptGate,
 } from "@/core/video-gen/regenTrack";
 import { recomposeActionFor } from "@/core/video-gen/resume-actions";
+import { decideRoundStep } from "@/core/video-gen/roundSettle";
 import {
   hasVimaxShotManifest,
   resolveStoryboardCounts,
@@ -630,46 +626,51 @@ export function VideoGenDetailPage() {
     ]);
     for (const idx of tracked) {
       const f = frames.find((fr) => fr.index === idx);
+      const awaiting = regenPending.has(idx);
+      // 缺 seenAt（理论上不会：两个跟踪入口都写）→ 以现在起算，不静默关闭 300s 上限（回填在下方，只对仍在等待的帧做）
+      const startedAt = regenSeenAtRef.current.get(idx) ?? Date.now();
       // 帧已从分镜消失（在途重生期间被删），或帧数变化后该 index 已是另一帧（2026-12-07 加固批 D4：点击时记过
       // 快照的帧；删前面的帧导致重排）：整体遗忘——释放 pending、清各 ref，不让轮询/时钟空转、不跟错帧。
-      if (
-        !f ||
-        hasFrameDrifted(regenFrameSnapRef.current.get(idx), frames, idx)
-      ) {
+      // 单帧阶梯的判定顺序（漂移 → 受理闸门 → 按锚点结案 → 5 分钟超时 / 确认期限）只有一份实现：decideRoundStep
+      // （2026-12-07 round-settle，与分镜页共用）。这里只做输入投影与副作用；本页的差异都走输入——
+      // awaiting = 还在 pending 里（本地已超时转换的帧为 false：不再计时、不再判到期，但按锚点结案仍成立）；
+      // 没有旧后端指纹腿（不传 legacyUpdated）。
+      const decision = decideRoundStep({
+        frame: f && { state: f.regen_state, at: f.regen_state_at },
+        drifted:
+          !f ||
+          hasFrameDrifted(regenFrameSnapRef.current.get(idx), frames, idx),
+        anchor: regenStartedAtRef.current.get(idx),
+        gate: regenGateRef.current.get(idx),
+        startedAt,
+        awaiting,
+        readInFlight: storyboardFetching,
+        now: regenClock,
+      });
+      if (decision.action === "drift") {
         forgetRegen(idx);
         continue;
       }
       // 受理闸门（2026-12-07 加固批 D2；POST 在途、already_running 无时间戳、失败后的确认期限内都在闸门里）：
-      // 只认 running、或严格晚于点击基线的终态（isAcceptedAfterBaseline）——回读到与点击时相同的上一轮终态不得结案
+      // 只认 running、或严格晚于点击基线的终态——回读到与点击时相同的上一轮终态不得结案
       // （修前「点击 → 202」窗口没有锚点，一次落地的旧终态回读就结案）。
-      let gated = false;
-      const gate = regenGateRef.current.get(idx);
-      if (gate) {
-        if (
-          isAcceptedAfterBaseline(
-            { state: f.regen_state, at: f.regen_state_at },
-            gate.baselineAt,
-          )
-        ) {
-          // 已受理：以这次读到的时间戳为锚转正常跟踪；模式未知（没有 202）时 committed 起始值按首见 running 记
-          dropRegenGate(idx);
-          regenStartedAtRef.current.set(idx, f.regen_state_at ?? undefined);
-          if (!regenCommittedStartRef.current.has(idx)) {
-            // 已终态（快速轮次在两次轮询间走完）时 f.visual_committed 已被本轮写成 true，不能当起点；
-            // 用点击瞬间的快照（running 时服务端刚写 false，维持首见 running 口径）。
-            regenCommittedStartRef.current.set(
-              idx,
-              f.regen_state === "running"
-                ? f.visual_committed
-                : regenClickCommittedRef.current.get(idx),
-            );
-          }
-          // 已终态则紧接下面按本轮结案并提示；running 则继续跟踪
-        } else {
-          gated = true; // 等下一次数据更新 / 时钟 tick 复核（5 分钟兜底与确认期限在下方统一处理）
+      if (decision.accepted && f) {
+        // 已受理：以这次读到的时间戳为锚转正常跟踪；模式未知（没有 202）时 committed 起始值按首见 running 记
+        dropRegenGate(idx);
+        regenStartedAtRef.current.set(idx, f.regen_state_at ?? undefined);
+        if (!regenCommittedStartRef.current.has(idx)) {
+          // 已终态（快速轮次在两次轮询间走完）时 f.visual_committed 已被本轮写成 true，不能当起点；
+          // 用点击瞬间的快照（running 时服务端刚写 false，维持首见 running 口径）。
+          regenCommittedStartRef.current.set(
+            idx,
+            f.regen_state === "running"
+              ? f.visual_committed
+              : regenClickCommittedRef.current.get(idx),
+          );
         }
+        // 已终态则紧接下面按本轮结案并提示；running 则继续跟踪
       }
-      if (!gated && isRegenResolved(f, regenStartedAtRef.current.get(idx))) {
+      if (decision.action === "resolved") {
         // 先取后删：起始 committed 要留给下面的判据用（修前先 delete 再 get，守卫恒为真）
         const mode = regenModeRef.current.get(idx);
         const committedStart = regenCommittedStartRef.current.get(idx);
@@ -708,44 +709,43 @@ export function VideoGenDetailPage() {
         }
         continue;
       }
-      // 已超时提示过的帧不再计时（终态到达照常结案）
-      if (!regenPending.has(idx)) continue;
-      // 缺 seenAt（理论上不会：两个跟踪入口都写）→ 以现在起算并回填，不静默关闭 300s 上限
-      const seenAt = regenSeenAtRef.current.get(idx) ?? Date.now();
-      regenSeenAtRef.current.set(idx, seenAt);
-      if (isRegenTimedOut(seenAt, regenClock)) {
-        regenSeenAtRef.current.delete(idx);
-        regenTimedOutRef.current.add(idx);
-        // 只作废确认期限，**保留闸门的点击基线**：超时后帧仍在 timedOut 集合里跟到服务端终态，而 202 未到时
-        // 没有锚点——此时若把闸门整个摘掉，下一次 effect 就以缓存里点击时就在的上一轮终态结案并弹成功
-        // （isRegenResolved 无锚点 = 任一终态）。保留基线后只认 running 或更晚的终态。
-        clearTimeout(regenConfirmTimersRef.current.get(idx));
-        regenConfirmTimersRef.current.delete(idx);
-        const gate = regenGateRef.current.get(idx);
-        if (gate)
-          regenGateRef.current.set(idx, { baselineAt: gate.baselineAt });
-        regenClickBaselineRef.current.delete(idx);
-        releaseRegen(idx);
-        // 本地等待超时：明确提示可重试；轮询继续跟到服务端终态（后端 stale 折算为 10 分钟）
-        toast.warning(`帧 ${idx + 1} 等待超时，可重试`);
-        continue;
-      }
-      // 带确认期限的闸门到期按 D7 判定：ⓐ 到期后闸门发起的回读已成功完成 → 判；ⓑ 有回读在途 → 顺延；
-      // ⓒ 距起算超 30 秒 → 判（网络不可用兜底）；ⓓ 其余 → 触发一次回读并等待。
-      if (gated && gate?.deadline !== undefined) {
-        const read = {
-          readDoneAt: gate.readDoneAt,
-          readInFlight: storyboardFetching,
-        };
-        if (confirmDeadlineVerdict(gate, regenClock, read) === "undelivered") {
+      // 已超时提示过的帧不再计时、也不回填 seenAt（终态到达照常结案）
+      if (awaiting) regenSeenAtRef.current.set(idx, startedAt);
+      switch (decision.action) {
+        case "timeout": {
+          regenSeenAtRef.current.delete(idx);
+          regenTimedOutRef.current.add(idx);
+          // 只作废确认期限，**保留闸门的点击基线**：超时后帧仍在 timedOut 集合里跟到服务端终态，而 202 未到时
+          // 没有锚点——此时若把闸门整个摘掉，下一次 effect 就以缓存里点击时就在的上一轮终态结案并弹成功
+          // （isRegenResolved 无锚点 = 任一终态）。保留基线后只认 running 或更晚的终态。
+          clearTimeout(regenConfirmTimersRef.current.get(idx));
+          regenConfirmTimersRef.current.delete(idx);
+          const gate = regenGateRef.current.get(idx);
+          if (gate)
+            regenGateRef.current.set(idx, { baselineAt: gate.baselineAt });
+          regenClickBaselineRef.current.delete(idx);
+          releaseRegen(idx);
+          // 本地等待超时：明确提示可重试；轮询继续跟到服务端终态（后端 stale 折算为 10 分钟）
+          toast.warning(`帧 ${idx + 1} 等待超时，可重试`);
+          continue;
+        }
+        case "undelivered":
           forgetRegen(idx);
           toast.error(`帧 ${idx + 1} 重新生成请求未送达，请重试`);
           continue;
+        case "nudge": {
+          // 带确认期限的闸门到期按 D7 判定：ⓐ 到期后闸门发起的回读已成功完成 → 判；ⓑ 有回读在途 → 顺延；
+          // ⓒ 距起算超 30 秒 → 判（网络不可用兜底）——这三种都在 decideRoundStep 里；落到这里的只有 ⓓ：
+          // 触发一次回读并等待下一次数据更新 / 时钟 tick 复核
+          const gate = regenGateRef.current.get(idx);
+          if (gate) {
+            gate.nudgedAt = regenClock;
+            nudgeRegenConfirmRead(idx, gate, true);
+          }
+          break;
         }
-        if (shouldNudgeConfirmRead(gate, regenClock, read)) {
-          gate.nudgedAt = regenClock;
-          nudgeRegenConfirmRead(idx, gate, true);
-        }
+        default:
+          break;
       }
     }
   }, [

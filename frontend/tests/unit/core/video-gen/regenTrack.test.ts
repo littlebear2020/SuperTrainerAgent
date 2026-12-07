@@ -10,10 +10,8 @@ import {
   hasRunningRegen,
   isAcceptedAfterBaseline,
   isRegenResolved,
-  isRegenTimedOut,
   parseServerIso,
   REGEN_SERVER_FOLD_MS,
-  REGEN_TIMEOUT_MS,
   isRegenRoundFresh,
   regenBlockReasonFor,
   regenFailureHint,
@@ -129,11 +127,6 @@ test("isRegenRoundFresh：202 受理后尚未见 running 的条目只在服务�
   expect(isRegenRoundFresh(undefined, now)).toBe(false);
   expect(isRegenRoundFresh("garbage", now)).toBe(false);
   expect(REGEN_SERVER_FOLD_MS).toBe(600_000);
-});
-
-test("isRegenTimedOut", () => {
-  expect(isRegenTimedOut(1000, 1000 + REGEN_TIMEOUT_MS + 1)).toBe(true);
-  expect(isRegenTimedOut(1000, 1000 + 1000)).toBe(false);
 });
 
 // ── PR3（2026-11-29 单镜重生计划 §7 Task 9）：按服务端 started_at 判代 ─────────────

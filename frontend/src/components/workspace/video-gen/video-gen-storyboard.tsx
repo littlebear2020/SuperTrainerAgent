@@ -74,7 +74,6 @@ import {
   frameVisualFingerprint,
   hasFrameDrifted,
   isLegacyBackendPreviewUpdate,
-  isPreviewResolved,
   isPreviewTimedOut,
   pendingPreviewFrames,
   snapshotFrame,
@@ -84,11 +83,9 @@ import {
 } from "@/core/video-gen/previewAll";
 import {
   ACCEPT_CONFIRM_WINDOW_MS,
-  confirmDeadlineVerdict,
-  isAcceptedAfterBaseline,
-  shouldNudgeConfirmRead,
   type AcceptGate,
 } from "@/core/video-gen/regenTrack";
+import { decideRoundStep } from "@/core/video-gen/roundSettle";
 import { deriveDisplayGroups } from "@/core/video-gen/scene-groups";
 import type {
   ShotDirectionData,
@@ -1093,98 +1090,88 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
       const dataLoaded = frames !== undefined;
       for (const idx of Array.from(previewPending)) {
         const f = frames?.find((fr) => fr.index === idx);
+        const gate = previewGateRef.current.get(idx);
         // 2026-12-04 Task 3 + 2026-12-07 D4：预览在途时目标帧被删（数据已加载且查不到该帧），或帧数变化后该 index
         // 已是另一帧（删前面的帧导致重排）→ 立即静默收口（不弹成功/失败 toast、不等 5 分钟）。
-        // 必须先于闸门分支：闸门期内 / 确认窗内的帧被删同样立即释放，不白等 10 秒判「未送达」。
-        if (
-          dataLoaded &&
-          hasFrameDrifted(previewFrameSnapRef.current.get(idx), frames, idx)
-        ) {
-          settlePreview(idx);
-          continue;
+        // 单帧阶梯的判定顺序（漂移 → 受理闸门 → 按锚点结案 → 旧后端指纹 → 5 分钟超时 / 确认期限）只有一份实现：
+        // decideRoundStep（2026-12-07 round-settle，与重生页共用）。这里只做输入投影与副作用。
+        const decision = decideRoundStep({
+          frame: f && {
+            state: f.preview_state,
+            at: f.preview_state_at,
+            legacyTerminal: !!f.preview_error,
+          },
+          drifted:
+            dataLoaded &&
+            hasFrameDrifted(previewFrameSnapRef.current.get(idx), frames, idx),
+          anchor: previewAnchorRef.current.get(idx),
+          gate,
+          startedAt: previewStartedAtRef.current.get(idx) ?? now,
+          awaiting: true,
+          readInFlight: storyboardQuery.isFetching,
+          now,
+          // 受理闸门（2026-12-07 加固批 D2；POST 在途、already_running 无时间戳、失败后的确认期限内都在闸门里）：
+          // 窗内旧后端兼容腿对本帧不直接生效——只认「指纹确实变了」这一种证据（批量留下的无时间戳终态不得
+          // 假成功：点击时图已在，指纹不会变）。
+          legacyUpdated: isLegacyBackendPreviewUpdate(
+            previewBaselineRef.current.get(idx),
+            f,
+          ),
+        });
+        if (decision.accepted) {
+          // 已受理：以这次读到的时间戳为锚落回常规按锚点结案——running 转正常跟踪；已终态则紧接下面按本轮结案并提示。
+          // 已知退化边界：running 但 preview_state_at 为 null（批量占位 / 旧后端读不到时间戳）时锚点写成 null →
+          // 退回「任一终态即结案」。与既有兼容腿同源，不另加判据。
+          previewAnchorRef.current.set(idx, f?.preview_state_at ?? null);
+          dropPreviewGate(idx);
+        } else if (decision.gateReleased) {
+          // 旧后端（无状态机）已写回新图：指纹变化是「画面确实换了」的证据。删闸门，紧接下面按指纹腿结案。
+          dropPreviewGate(idx);
         }
-        // 受理闸门（2026-12-07 加固批 D2；POST 在途、already_running 无时间戳、失败后的确认期限内都在闸门里）：
-        // 只认 running、或严格晚于点击基线的终态（isAcceptedAfterBaseline）。窗内下面的旧后端兼容腿对本帧不直接生效——
-        // 只认「指纹确实变了」这一种证据（批量留下的无时间戳终态不得假成功：点击时图已在，指纹不会变）。
-        const gate = previewGateRef.current.get(idx);
-        if (gate) {
-          if (
-            isAcceptedAfterBaseline(
-              { state: f?.preview_state, at: f?.preview_state_at },
-              gate.baselineAt,
-            )
-          ) {
-            // 已受理：以这次读到的时间戳为锚落回常规按锚点结案——running 转正常跟踪；已终态则紧接下面按本轮结案并提示。
-            // 已知退化边界：running 但 preview_state_at 为 null（批量占位 / 旧后端读不到时间戳）时锚点写成 null →
-            // 退回「任一终态即结案」。与既有兼容腿同源，不另加判据。
-            previewAnchorRef.current.set(idx, f?.preview_state_at ?? null);
-            dropPreviewGate(idx);
-          } else if (
-            isLegacyBackendPreviewUpdate(previewBaselineRef.current.get(idx), f)
-          ) {
-            // 旧后端（无状态机）已写回新图：指纹变化是「画面确实换了」的证据。删闸门，紧接下面按指纹腿结案。
-            dropPreviewGate(idx);
-          } else {
-            // 等待中：无期限的闸门只受 5 分钟兜底约束；带期限的条目到期按 D7 判定——
+        switch (decision.action) {
+          case "drift":
+            settlePreview(idx);
+            continue;
+          case "timeout":
+            settlePreview(idx);
+            toast.error(`分镜 ${idx + 1} 预览超时，请重试`);
+            continue;
+          case "undelivered":
+            // settlePreview 内已删确认窗 / 点击基线 / 锚点等全部 ref——结案路径只在这一处收口
+            settlePreview(idx);
+            toast.error(`分镜 ${idx + 1} 预览请求未送达，请重试`);
+            continue;
+          case "nudge":
+            // 闸门等待中：无期限的闸门只受 5 分钟兜底约束；带期限的条目到期按 D7 判定——
             // ⓐ 到期后闸门发起的回读已成功完成 → 判；ⓑ 有回读在途 → 顺延；ⓒ 距起算超 30 秒 → 判；ⓓ 其余 → 触发一次回读并等待。
-            if (
-              isPreviewTimedOut(
-                previewStartedAtRef.current.get(idx) ?? now,
-                now,
-              )
-            ) {
-              settlePreview(idx);
-              toast.error(`分镜 ${idx + 1} 预览超时，请重试`);
-              continue;
+            if (gate) {
+              gate.nudgedAt = now;
+              nudgeConfirmRead(idx, gate, true);
             }
-            if (gate.deadline !== undefined) {
-              const read = {
-                readDoneAt: gate.readDoneAt,
-                readInFlight: storyboardQuery.isFetching,
-              };
-              if (confirmDeadlineVerdict(gate, now, read) === "undelivered") {
-                // settlePreview 内已删确认窗 / 点击基线 / 锚点等全部 ref——结案路径只在这一处收口
-                settlePreview(idx);
-                toast.error(`分镜 ${idx + 1} 预览请求未送达，请重试`);
-                continue;
-              }
-              if (shouldNudgeConfirmRead(gate, now, read)) {
-                gate.nudgedAt = now;
-                nudgeConfirmRead(idx, gate, true);
-              }
+            continue;
+          case "resolved":
+            // 2026-12-04 D2：按本轮锚点判代——只认 preview_state_at ≥ started_at 的终态
+            settlePreview(idx);
+            if (f?.preview_error) {
+              toast.error(`分镜 ${idx + 1} 预览失败：${f.preview_error}`);
+            } else {
+              // 2026-07-28 产品评审：微调 prompt 后新旧图相近时，
+              // 无反馈用户无法判断是否真更新（反复点浪费配额）
+              toast.success(`分镜 ${idx + 1} 画面已更新`);
             }
+            continue;
+          case "legacy-update":
+            // 条目 34（2026-09-12 缺陷批）：旧后端探测——画面指纹变化且 preview_state
+            // 持续缺席（新后端 POST 202 后立即写 running）→ 旧后端已写回新图，按画面
+            // 已更新结案；提示页面级一次（勿逐帧重复）。同版部署走上方正常结案。
+            settlePreview(idx);
+            if (!legacyBackendHintShownRef.current) {
+              legacyBackendHintShownRef.current = true;
+              toast.error("后端需升级以获得预览状态跟踪");
+            }
+            continue;
+          case "wait":
             continue; // 等下一次数据更新 / 时钟 tick 复核
-          }
-        }
-        // 2026-12-04 D2：按本轮锚点判代——只认 preview_state_at ≥ started_at 的终态
-        if (isPreviewResolved(f, previewAnchorRef.current.get(idx))) {
-          settlePreview(idx);
-          if (f?.preview_error) {
-            toast.error(`分镜 ${idx + 1} 预览失败：${f.preview_error}`);
-          } else {
-            // 2026-07-28 产品评审：微调 prompt 后新旧图相近时，
-            // 无反馈用户无法判断是否真更新（反复点浪费配额）
-            toast.success(`分镜 ${idx + 1} 画面已更新`);
-          }
-          continue;
-        }
-        // 条目 34（2026-09-12 缺陷批）：旧后端探测——画面指纹变化且 preview_state
-        // 持续缺席（新后端 POST 202 后立即写 running）→ 旧后端已写回新图，按画面
-        // 已更新结案；提示页面级一次（勿逐帧重复）。同版部署走上方正常结案。
-        if (
-          isLegacyBackendPreviewUpdate(previewBaselineRef.current.get(idx), f)
-        ) {
-          settlePreview(idx);
-          if (!legacyBackendHintShownRef.current) {
-            legacyBackendHintShownRef.current = true;
-            toast.error("后端需升级以获得预览状态跟踪");
-          }
-          continue;
-        }
-        const startedAt = previewStartedAtRef.current.get(idx) ?? now;
-        if (isPreviewTimedOut(startedAt, now)) {
-          settlePreview(idx);
-          toast.error(`分镜 ${idx + 1} 预览超时，请重试`);
         }
       }
     }

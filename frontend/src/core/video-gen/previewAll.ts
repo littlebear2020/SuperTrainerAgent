@@ -1,4 +1,4 @@
-import { parseServerIso } from "./regenTrack";
+import { isTerminalOfRound } from "./regenTrack";
 
 export type FrameLite = {
   index: number;
@@ -72,22 +72,20 @@ export function failedPreviewCount(frames: FrameLite[]): number {
  * 只有 `preview_state_at ≥ startedAt` 的终态才属于本轮；上一轮的 done/error 不再提前结案或触发成功提示
  * （与 isRegenResolved 同款 ≥ 判代）。不传 / 为 null（already_running 读不到 running 时间戳）→ 旧语义；
  * 帧缺 `preview_state_at`（旧后端终态）→ 旧语义。两个时间戳都来自服务端时钟，从不与浏览器时间比大小。
+ * 判据本体在 `isTerminalOfRound`（与 isRegenResolved / decideRoundStep 共用），这里只负责「预览是否终态」。
  */
 export function isPreviewResolved(
   f: FrameLite | undefined,
   startedAt?: string | null,
 ): boolean {
-  const terminal =
+  return isTerminalOfRound(
     !!f &&
-    (f.preview_state === "done" ||
-      f.preview_state === "error" ||
-      !!f.preview_error);
-  if (!terminal) return false;
-  if (!startedAt || !f?.preview_state_at) return true;
-  const terminalAt = parseServerIso(f.preview_state_at);
-  const started = parseServerIso(startedAt);
-  if (Number.isNaN(terminalAt) || Number.isNaN(started)) return true;
-  return terminalAt >= started;
+      (f.preview_state === "done" ||
+        f.preview_state === "error" ||
+        !!f.preview_error),
+    f?.preview_state_at,
+    startedAt,
+  );
 }
 
 /**
