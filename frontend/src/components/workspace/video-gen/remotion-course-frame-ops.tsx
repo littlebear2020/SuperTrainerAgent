@@ -39,10 +39,13 @@ export interface RemotionCourseFrameOpsProps {
   /** 批量重生配音在途：全部帧都在后端在途表里，上传会被 409（素材区上传按钮同步禁用）。 */
   batchAudioRunning?: boolean;
   onRegenStart?: (frameIndex: number) => void;
-  onRegenSyncError?: (frameIndex: number) => void;
-  onRegenAccepted?: (frameIndex: number, accepted: RegenAccepted) => void;
+  /** 以下三个回调原样交给 useRegenerateFrame：返回 `false` = 父组件已不再跟踪该帧 → hook 跳过该次 toast。
+   *  与 FrameOpsPanel 同为严格的 `=> boolean`：本组件唯一的父组件就是它（课程形态转发详情页的处理器，详情页
+   *  依赖这个返回值）。不收 `void`——父组件不再返回 boolean 时要 tsc 报错。 */
+  onRegenSyncError?: (frameIndex: number) => boolean;
+  onRegenAccepted?: (frameIndex: number, accepted: RegenAccepted) => boolean;
   /** 非 4xx 失败回调（2026-12-04 D3）：父组件开受理确认窗，不立即释放；缺省维持旧行为。 */
-  onRegenUnconfirmed?: (frameIndex: number) => void;
+  onRegenUnconfirmed?: (frameIndex: number) => boolean;
   onVisualChanged?: () => void;
 }
 
@@ -62,7 +65,8 @@ export function RemotionCourseFrameOps({
   const updateMut = useUpdateStoryboardFrame(taskId);
   const updateLayout = useUpdateFrameLayout(taskId);
   // 父组件回调原样交给 hook，不包箭头：包装靠「隐式返回」带值，改成块体会静默丢掉返回值而 tsc 不报错
-  //（与 video-gen-frame-ops-panel.tsx 同一修法，守卫见 video-gen-frame-ops-panel-contract.dom.test.tsx）
+  //（hook 选项类型收 void；props 的严格 boolean 管的是父组件那一头）。行为级守卫见
+  // video-gen-frame-ops-panel-contract.dom.test.tsx 的「课程形态」组。
   const audioRegenMut = useRegenerateFrame(taskId, {
     onMutate: onRegenStart,
     onSyncError: onRegenSyncError,

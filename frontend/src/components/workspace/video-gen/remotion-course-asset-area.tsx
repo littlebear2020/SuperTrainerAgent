@@ -25,6 +25,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import type { RegenAccepted } from "@/core/video-gen/api";
 import {
+  type TrackedCallback,
   useRegenerateFrame,
   useUpdateStoryboardFrame,
   useUploadFrameVisual,
@@ -58,10 +59,15 @@ export interface RemotionCourseAssetAreaProps {
   /** PR3：重生三件套——onMutate（父组件登记 pending + 乐观清旧状态）、同步失败释放、202 受理回传。
    *  成功文案与预览刷新由父页面在本轮 done 时统一处理。 */
   onRegenStart?: (frameIndex: number) => void;
-  onRegenSyncError?: (frameIndex: number) => void;
-  onRegenAccepted?: (frameIndex: number, accepted: RegenAccepted) => void;
+  /** 以下三个回调原样交给 useRegenerateFrame：返回 `false` = 父组件已不再跟踪该帧 → hook 跳过该次 toast。
+   *  本组件有两种父组件：详情页经 RemotionCourseFrameOps 转发（处理器返回 boolean，依赖这个返回值）、
+   *  课程分镜页（只传 onRegenAccepted，不返回值）——所以用 TrackedCallback（收 `void`），不收紧成 `=> boolean`。 */
+  onRegenSyncError?: TrackedCallback<[frameIndex: number]>;
+  onRegenAccepted?: TrackedCallback<
+    [frameIndex: number, accepted: RegenAccepted]
+  >;
   /** 非 4xx 失败回调（2026-12-04 D3）：父组件开受理确认窗、不释放 pending（在途态由 regenPending 接管）；缺省维持旧行为。 */
-  onRegenUnconfirmed?: (frameIndex: number) => void;
+  onRegenUnconfirmed?: TrackedCallback<[frameIndex: number]>;
   /** 该帧重生在途（父页面跟踪）：重生按钮禁用、显示在途态。 */
   regenPending?: boolean;
   /** 批量重生配音在途（父页面 payload.audio_regen_running）：上传会被后端 409，按钮同步禁用。 */
@@ -106,7 +112,8 @@ export function RemotionCourseAssetArea({
   // 「首见 running」会把 202 刚回传的 mode 覆盖掉。
   const regenMut = useRegenerateFrame(taskId, {
     // 父组件回调原样交给 hook，不包箭头：包装靠「隐式返回」带值，改成块体会静默丢掉返回值而 tsc 不报错
-    //（与 video-gen-frame-ops-panel.tsx 同一修法，守卫见 video-gen-frame-ops-panel-contract.dom.test.tsx）
+    //（hook 选项类型收 void，这一层没有类型把关）。行为级守卫见 video-gen-frame-ops-panel-contract.dom.test.tsx
+    // 的「课程形态」组。
     onMutate: onRegenStart,
     onSyncError: onRegenSyncError,
     onAccepted: onRegenAccepted,

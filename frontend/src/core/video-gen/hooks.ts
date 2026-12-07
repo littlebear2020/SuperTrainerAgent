@@ -454,6 +454,19 @@ export function useUpdateStory(taskId: string) {
   });
 }
 
+/**
+ * 「父组件可能已不再跟踪该帧」的回调（2026-12-07 加固批）：返回 `false` = 已不再跟踪 → hook 跳过该次 toast；
+ * 返回其余值或不返回 = 仍在跟踪。
+ * 这类回调往下透传时（面板 → hook）必须原样交给 hook，不要包箭头：包装靠「隐式返回」带值，改成块体会静默丢掉
+ * 返回值，而本类型收 `void`，tsc 不会报（PR #97 对照变异实测）。所以往下透传的中间层按它的父组件二选一：
+ * 父组件依赖这个返回值（详情页 → FrameOpsPanel / RemotionCourseFrameOps）就把 props 收紧成 `=> boolean`，由 tsc 把关；
+ * 父组件两种形态都有（详情页与课程分镜页共用 → RemotionCourseAssetArea）用本类型，如实说明「可以返回 false」，
+ * 透传本身由 dom 用例守（video-gen-frame-ops-panel-contract.dom.test.tsx）。
+ */
+export type TrackedCallback<Args extends unknown[]> = (
+  ...args: Args
+) => void | boolean;
+
 export function useRegenerateFrame(
   taskId: string,
   opts?: {
@@ -461,15 +474,15 @@ export function useRegenerateFrame(
     /** 同步校验错误（400/404/409/422）：立即释放 pending（不会有 storyboard 变化到来）。
      *  三个回调（onSyncError / onAccepted / onUnconfirmed）都可返回 `false` 表示「父组件已不再跟踪该帧」
      *  （如帧在 POST 在途期间被删）→ hook 跳过该次 toast，invalidate 照常（2026-12-07 加固批）。 */
-    onSyncError?: (i: number) => void | boolean;
+    onSyncError?: TrackedCallback<[frameIndex: number]>;
     /** 202 受理回调：拿到本轮服务端 started_at（started / already_running 都带），父组件据此判代。 */
-    onAccepted?: (i: number, accepted: RegenAccepted) => void | boolean;
+    onAccepted?: TrackedCallback<[frameIndex: number, accepted: RegenAccepted]>;
     /**
      * 非 4xx 失败（网络层 / 5xx，2026-12-04 D3）：服务端可能已受理——不释放，交父组件的受理确认窗
      * （10 秒内回读到 running 或更晚终态即已受理，否则判未送达）。未提供时退回旧行为（立即释放）。
      * 确认期限自本回调起算（2026-12-07 加固批）：「点击 → 202」的在途窗口由父组件的受理闸门覆盖，不计入期限。
      */
-    onUnconfirmed?: (i: number) => void | boolean;
+    onUnconfirmed?: TrackedCallback<[frameIndex: number]>;
   },
 ) {
   const qc = useQueryClient();
@@ -649,14 +662,16 @@ export function usePreviewFrame(
      *  （2026-12-03 分镜画面隔离；与 useRegenerateFrame.onSyncError 同构）。
      *  onSyncError / onUnconfirmed 可返回 `false` 表示「父组件已不再跟踪该帧」→ hook 跳过该次 toast，
      *  invalidate 照常（2026-12-07 加固批）。 */
-    onSyncError?: (i: number) => void | boolean;
+    onSyncError?: TrackedCallback<[frameIndex: number]>;
     /** 202 受理回调（2026-12-04 D2）：started / already_running 都带本轮服务端 started_at
      *  （= 帧上 running 的 preview_state_at；旧后端/批量占位读不到时为空），父组件据此按轮次判终态。
      *  返回值仅为与 useRegenerateFrame 对称而允许 boolean——预览的 202 本就不弹提示，hook 不读它。 */
-    onAccepted?: (i: number, accepted: PreviewAccepted) => void | boolean;
+    onAccepted?: TrackedCallback<
+      [frameIndex: number, accepted: PreviewAccepted]
+    >;
     /** 非 4xx 失败（网络层 / 5xx，2026-12-04 D3）：服务端可能已受理——不释放，交父组件的受理确认窗。
      *  确认期限自本回调起算（2026-12-07 加固批）：「点击 → 202」的在途窗口由父组件的受理闸门覆盖，不计入期限。 */
-    onUnconfirmed?: (i: number) => void | boolean;
+    onUnconfirmed?: TrackedCallback<[frameIndex: number]>;
   },
 ) {
   const qc = useQueryClient();
