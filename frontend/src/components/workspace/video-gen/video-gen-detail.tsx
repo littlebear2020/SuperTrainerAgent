@@ -744,8 +744,16 @@ export function VideoGenDetailPage() {
           }
           break;
         }
-        default:
+        // 到得了 switch 且这一拍不做事的动作只有两个，列全是为了穷举：legacy-update 需要旧后端指纹腿、本页不传；
+        // wait = 等下一次数据更新 / 时钟 tick。drift / resolved 在上面已处理并 continue。default 里的 never 检查
+        // 保证 decideRoundStep 新增 action 而本页没接时 tsc 报错，不会静默等下一拍（PR #98 AI 评审）。
+        case "legacy-update":
+        case "wait":
           break;
+        default: {
+          const _exhaustive: never = decision.action;
+          return _exhaustive;
+        }
       }
     }
   }, [
