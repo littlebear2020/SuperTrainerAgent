@@ -26,6 +26,7 @@
 ## 完成定义（交付前自查）
 
 - CI 静态门禁的本地对应物 = 根 `make check`（backend ruff + frontend eslint/tsc/prettier/knip/i18n + docs convention，2026-10-08 CI 优化批 A1）。
+- **本机 git hooks 必须两阶段都装**（2026-12-07 研发流程提效批）：`pre-commit install --hook-type pre-commit --hook-type pre-push`（`make install` 已带）。只装 pre-commit 阶段时，`.pre-commit-config.yaml` 里 `stages: [pre-push]` 的三道闸（backend 快测 / frontend 测试+typecheck / 核心路径禁直推 main）从不触发——2026-12-07 排查发现本机 `pre-push` 一直是 git-lfs 单钩子，本地门禁长期挂空档。新 clone / 新 worktree 先装 hooks 再开工，`ls .git/hooks | grep -v sample` 自检。
 - backend 改动：`cd backend && uv run pytest tests/ -q` 全绿（至少定向测试 + 相关回归）；pre-commit 的 ruff 必须过。
 - backend 测试分层（markers 权威声明见 `backend/pyproject.toml`，此处为速览）：`slow`（真实等待 >1s）/ `e2e`（跨多层真实管线）/ `integration`（跨进程边界，预留）/ `live`（打真实付费 API，需 `RUN_LIVE=1` 显式 opt-in，默认不跑）。
 - 测试落位（放错位置静默不跑、CI 假绿）：backend pytest 只放 `backend/tests/`（豁免：`backend/scripts/` live 探针、vendored vimax、`docker/production-worker/` 独立套件）；frontend vitest 收 `tests/unit`/`src` 的 `.test.*`、playwright 收 `tests/e2e`。
@@ -42,7 +43,10 @@
 - **PR 评审流（2026-10-12 入约，agent 自动执行，用户无需指定）**：AI Code Review（ai-review.yml）仅 PR 触发——直推 main 永远吃不到评审层。判定规则：
   - **直推 main**：小修（单主题、≤5 文件、非跨 backend/frontend 层）与纯 docs 批次（评审对这类 diff 无增益，docs 路径本就 paths-ignore）。
   - **分支 + PR**：成批工作——plan 驱动批次、>5 文件、跨层改动、或动核心链路（provider 包裹链/中间件链/config schema/沙箱）。
-  - agent 侧全自动流程：建分支（`<主题>-kebab-case`）→ 常规提交粒度逐笔 commit → push → `gh pr create`（标题 = 批次摘要，正文带 plan/changelog 链接；gh 调用须设 `GH_REPO` 防解析到 upstream）→ 等 AI 评审 + PR 侧 CI（后台完成通知驱动，不轮询）→ 读评审结论（`gh pr view --comments` / reviews API）：无 Critical/Important 发现且 CI 绿 → `gh pr merge --rebase`（保逐笔主题提交、保线性历史）自动合并并回报用户；有发现 → 修复或带回拍板，修复后重推分支复跑。
+  - agent 侧全自动流程：建分支（`<主题>-kebab-case`）→ 常规提交粒度逐笔 commit → push → `gh pr create`（标题 = 批次摘要，正文带 plan/changelog 链接；gh 调用须设 `GH_REPO` 防解析到 upstream）→ 等 AI 评审 + PR 侧 CI（后台完成通知驱动，不轮询）→ 读评审结论（`gh pr view --comments` / reviews API）：无 high 发现且 CI 绿 → `gh pr merge --rebase`（保逐笔主题提交、保线性历史）自动合并并回报用户；有发现 → 按下方「评审轮次上限与分流」处理，修复后重推分支复跑（一轮一推）。
+  - **draft PR 作 WIP 通道（2026-12-07 入约）**：成批工作先 `gh pr create --draft`——WIP 期间任意 push 零 CI 成本（测试 workflow 与 AI 评审均有 `draft == false` 守卫），自查绿（本地全量测试 + 定向 E2E）后再 `gh pr ready` 一次性触发全矩阵（`ready_for_review` 已列进各 workflow 的 types）。不要在正式态 PR 上边修边推：一次 push 买一次完整矩阵，实测关键路径 ≈ E2E 8–10 分钟。小修一次成型的（≤2 commit）可直接开正式 PR。
+  - **一轮一推（2026-12-07 入约）**：评审发现攒齐后一次修完再推，不按条推；推送前先本地自查（`make check` + 定向测试 + 必要时 `/code-review`），把能在本地发现的问题挡在 push 之前；已开 PR 的分支不要为每个 commit 推一次。轮数与墙钟近线性（2026-12-04 实测）：1 轮 ≈ 6–7 分钟、2 轮 ≈ 60–70 分钟、5 轮 ≈ 175 分钟。
+  - **评审轮次上限与分流（2026-12-07 入约）**：AI 评审每轮对全量 PR diff 重审，发现非单调（同一问题换措辞复现、已婉拒项会再提），无限轮次没有收敛保证。上限 3 轮：第 3 轮起仅 `high` 必修；`medium` 二选一——成本低就顺手修，否则登记 `docs/findings-backlog.md`（`- [ ] YYYY-MM-DD 一句话 + 指针`）并在 PR 留处置评论后合入；`low` 默认不修、批量记 backlog。处置必须留痕（PR 评论或 backlog 条目），不静默丢弃。
   - PR 流程只叠加评审层，**不豁免本地门禁**（推送前全量测试绿的完成定义不变）；用户明确要求直推时以用户为准。
 - **不可直推核心路径清单**（2026-10-13 MA-P0 C3 入约）：命中以下路径的改动**必须**走分支 + PR + OCR，「≤5 文件小修直推」豁免不适用——文件数少 ≠ 风险小（P0-3）。清单 SoT = `scripts/check_main_push_paths.py` 的 `CORE_PATH_PATTERNS`（镜像一致性由 check 脚本校验项 19 兜底；本机 pre-push 拦截 + push 后 CI 报警的形态见本节「合入门补偿控制」条）：
   - `backend/app/**/auth*`、`backend/app/**/*_auth*`（鉴权/凭据，含 admin_auth 类后缀形态）
