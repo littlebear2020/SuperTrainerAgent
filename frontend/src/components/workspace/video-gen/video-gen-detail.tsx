@@ -361,6 +361,19 @@ export function VideoGenDetailPage() {
         accepted.status === "started" ? accepted.mode : undefined,
       );
       if (accepted.started_at) {
+        // already_running 接管的是「点击时服务端已在跑的同一轮」（点击基线 = 该轮 started_at）：点击瞬间缓存里的
+        // visual_committed 就是本轮起点，在这里补记。不补则下一拍直接读到终态时（202 后 hook 立即回读，这一轮
+        // 恰在此刻跑完、客户端没再见到 running）起点缺失，本轮提交的画面会被判成「未更新」（e2e：本地等待超时后
+        // 手动重试）。点击基线 ≠ started_at（他标签页刚发起、本地缓存还是上一轮终态）→ 起点未知，维持保守口径。
+        const clickCommitted = regenClickCommittedRef.current.get(i);
+        if (
+          accepted.status !== "started" &&
+          (clickCommitted === true || clickCommitted === false) &&
+          accepted.started_at === regenClickBaselineRef.current.get(i) &&
+          !regenCommittedStartRef.current.has(i)
+        ) {
+          regenCommittedStartRef.current.set(i, clickCommitted);
+        }
         regenStartedAtRef.current.set(i, accepted.started_at);
         dropRegenGate(i);
         regenClickBaselineRef.current.delete(i);

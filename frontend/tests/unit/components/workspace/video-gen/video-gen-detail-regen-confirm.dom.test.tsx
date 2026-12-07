@@ -742,6 +742,79 @@ describe("详情页重生：POST 响应丢失的受理确认窗（2026-12-04 Tas
     expect(thumbVersionKeys()).toEqual(["0"]);
   });
 
+  it("B·超时后重试同轮 本地等待超时后手动重试、服务端仍在跑同一轮：already_running（started_at = 点击基线）后下一拍直接 done（没再见到 running）→ 仍按「画面已更新」结案", async () => {
+    await renderDetailAndSelectFrame0();
+    vi.mocked(regenerateFrame).mockResolvedValueOnce({
+      status: "started",
+      mode: "all",
+      started_at: T_RUN,
+    });
+
+    await clickRegen();
+    setServerFrame({
+      regen_state: "running",
+      regen_state_at: T_RUN,
+      visual_committed: false,
+    });
+    await advance(310_000); // 服务端一直 running：越过本地 5 分钟 → 提示一次并释放等待（帧仍在 timedOut 集合里）
+    expect(toast.warning).toHaveBeenCalledWith(TIMEOUT_HINT_TEXT);
+    expect(regenPending()).toBe(false);
+    expect(toast.success).not.toHaveBeenCalled();
+
+    // 手动重试：缓存里这一帧仍是同一轮的 running → 服务端回 already_running（带该轮 started_at）。
+    // 202 一到 hook 就 invalidate、立刻回读一次；这一轮恰在此刻跑完——这次回读直接读到 done，
+    // 点击之后客户端没再见到 running（同 e2e：终态在点击前就已排队）
+    vi.mocked(regenerateFrame).mockResolvedValueOnce({
+      status: "already_running",
+      started_at: T_RUN,
+    });
+    setServerFrame({
+      regen_state: "done",
+      regen_state_at: T_END,
+      visual_committed: true,
+    });
+    await clickRegen();
+    expect(toast.info).toHaveBeenCalledWith("第 1 帧正在重新生成，等待完成");
+
+    await advance(3000);
+    expect(regenPending()).toBe(false);
+    expect(toast.success).toHaveBeenCalledWith("帧 1 画面已更新"); // 修前：起点缺失 → 被判成「画面未更新」
+    expect(toast.success).not.toHaveBeenCalledWith("帧 1 重新生成完成");
+    expect(toast.warning).toHaveBeenCalledTimes(1); // 重试是新一轮计时：不重复提示超时
+    expect(thumbVersionKeys()).toEqual(["0"]);
+  });
+
+  it("B·他标签页同帧重试 他标签页刚发起、本地缓存仍是上一轮终态（committed=true）时点重生：already_running 的 started_at ≠ 点击基线 → 不拿点击快照当起点；读到 running（committed=false）→ done → 按首见 running 判「画面已更新」", async () => {
+    await renderDetailAndSelectFrame0(); // 缓存：上一轮 done（T_OLD，visual_committed=true）
+    vi.mocked(regenerateFrame).mockResolvedValueOnce({
+      status: "already_running",
+      started_at: T_RUN,
+    });
+
+    await clickRegen();
+    expect(toast.info).toHaveBeenCalledWith("第 1 帧正在重新生成，等待完成");
+
+    // 读到他标签页发起的这一轮在跑：后端写 running 时同次写 visual_committed=false
+    setServerFrame({
+      regen_state: "running",
+      regen_state_at: T_RUN,
+      visual_committed: false,
+    });
+    await advance(3000);
+    expect(regenPending()).toBe(true);
+
+    setServerFrame({
+      regen_state: "done",
+      regen_state_at: T_END,
+      visual_committed: true,
+    });
+    await advance(3000);
+    expect(regenPending()).toBe(false);
+    expect(toast.success).toHaveBeenCalledWith("帧 1 画面已更新"); // 起点取首见 running 的 false，不是点击快照的 true
+    expect(toast.success).not.toHaveBeenCalledWith("帧 1 重新生成完成");
+    expect(thumbVersionKeys()).toEqual(["0"]);
+  });
+
   it("B·迟到202 本地超时释放后 POST 才返回 202（客户端从未看到 running）：帧仍跟到本轮终态并提示", async () => {
     await renderDetailAndSelectFrame0();
     const post = deferredPost();
