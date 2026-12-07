@@ -179,3 +179,56 @@ export function clearFramePreviewState<T extends { frames?: FrameLite[] }>(
     ),
   };
 }
+
+/** 帧身份输入（2026-12-07 加固批 D4）：帧数变化时据此判「该 index 是否还是点击时的那一帧」。 */
+export type FrameIdentityInput = {
+  index: number;
+  narration?: string | null;
+  image_prompt?: string | null;
+};
+
+/**
+ * 帧身份：`narration` + `image_prompt` 的稳定拼接。
+ * 不含 `duration`（批量配音会写回，后端提交指纹也不含它）；不含 `index`（它正是要对冲的东西）。
+ */
+export function frameIdentity(
+  f: { narration?: string | null; image_prompt?: string | null } | undefined,
+): string | null {
+  if (!f) return null;
+  return JSON.stringify([f.narration ?? "", f.image_prompt ?? ""]);
+}
+
+/** 点击时的帧数 + 目标帧身份快照。 */
+export type FrameSnapshot = { count: number; identity: string | null };
+
+export function snapshotFrame(
+  frames: FrameIdentityInput[] | undefined,
+  index: number,
+): FrameSnapshot {
+  return {
+    count: frames?.length ?? 0,
+    identity: frameIdentity(frames?.find((f) => f.index === index)),
+  };
+}
+
+/**
+ * 帧漂移判定（D4 / D5）：跟踪条目按帧 index 存，分镜增删帧后会指到另一帧上。
+ * - 数据未加载（`frames` 为 undefined，如 `{status:"generating"}` 占位被组件层归一）→ 不判——「未加载」不是「已删除」；
+ * - index 消失 → 漂移（帧自身被删）；
+ * - 帧数不变 → 视为同一帧（在途改旁白 / 改画面描述照常跟踪，由后端决定提交与否）；
+ * - 点击时读不到该帧身份（快照 `identity` 为 null：那一刻查询缓存里没有分镜）→ 无从比对，不判——
+ *   否则首次拿到真实帧数据就被当成「帧数变了 + 身份不符」，在途轮次被静默丢弃；
+ * - 帧数变化且该 index 身份与快照不符 → 漂移（删前面的帧导致重排）。
+ */
+export function hasFrameDrifted(
+  snapshot: FrameSnapshot | undefined,
+  frames: FrameIdentityInput[] | undefined,
+  index: number,
+): boolean {
+  if (!frames) return false;
+  const f = frames.find((fr) => fr.index === index);
+  if (!f) return true;
+  if (!snapshot || frames.length === snapshot.count) return false;
+  if (snapshot.identity === null) return false;
+  return frameIdentity(f) !== snapshot.identity;
+}

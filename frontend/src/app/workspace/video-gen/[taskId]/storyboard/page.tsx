@@ -25,9 +25,12 @@ function StoryboardPageWrapper({
   // flex-1 inside h-screen SidebarProvider, so h-full = viewport height →
   // overflow-y-auto scrolls long storyboard. Does NOT touch global SidebarInset
   // (which wraps all workspace pages → avoids cross-page regression, reviewer #9).
+  // 2026-12-07 加固批 P0-3：以 taskId 作 key——同一动态路由在任务间切换时实例不重建，编辑器组件
+  //（含按帧 index 存的受理闸门 / 基线 ref）会跨任务复用、串到新任务同 index 的帧上。
   return (
     <div className="scrollbar-none h-full overflow-y-auto">
       <StoryboardRouteSplit
+        key={taskId}
         taskId={taskId}
         renderCourse={(id) => <RemotionCourseStoryboard taskId={id} />}
         renderDefault={(id) => <VideoGenStoryboard taskId={id} />}

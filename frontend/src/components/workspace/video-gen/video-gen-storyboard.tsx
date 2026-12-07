@@ -72,11 +72,14 @@ import {
   clearFramePreviewState,
   failedPreviewCount,
   frameVisualFingerprint,
+  hasFrameDrifted,
   isLegacyBackendPreviewUpdate,
   isPreviewResolved,
   isPreviewTimedOut,
   pendingPreviewFrames,
+  snapshotFrame,
   unresolvedPreviewCount,
+  type FrameSnapshot,
   type PreviewErrorSnapshot,
 } from "@/core/video-gen/previewAll";
 import {
@@ -784,6 +787,8 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
       { baselineAt: string | null | undefined; deadline: number }
     >(),
   );
+  // 点击时的帧数 + 身份快照（D4）：帧数变化后据此判「该 index 是否还是点击时的那一帧」。
+  const previewFrameSnapRef = useRef(new Map<number, FrameSnapshot>());
   const previewClickBaselineRef = useRef(
     new Map<number, string | null | undefined>(),
   );
@@ -814,6 +819,12 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
           .getQueryData<StoryboardData>([STORYBOARD_KEY, taskId])
           ?.frames?.find((fr) => fr.index === i);
         previewBaselineRef.current.set(i, frameVisualFingerprint(before));
+        // D4：帧数 + 身份快照——在途删帧导致重排时判「该 index 是否还是点击时的那一帧」
+        const cachedFrames = qc.getQueryData<StoryboardData>([
+          STORYBOARD_KEY,
+          taskId,
+        ])?.frames;
+        previewFrameSnapRef.current.set(i, snapshotFrame(cachedFrames, i));
         // D3：点击时的时间戳基线——下面的乐观清空会抹掉它，须先记；POST 响应丢失时受理确认窗据此判「更晚终态」。
         // 它只用于确认窗的严格大于，不传给 isPreviewResolved（其 ≥ 会把上一轮终态当本轮）。
         previewClickBaselineRef.current.set(i, before?.preview_state_at);
@@ -837,6 +848,7 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
       previewAnchorRef.current.delete(i);
       dropPreviewConfirm(i);
       previewClickBaselineRef.current.delete(i);
+      previewFrameSnapRef.current.delete(i);
       previewBaselineRef.current.delete(i);
       releasePreview(i);
     },
@@ -1035,13 +1047,19 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
     // 以时钟 state 为「现在」：previewClock 在依赖里且被读取——到期判定（5 分钟兜底 / 确认窗）由时钟推进驱动
     const now = previewClock;
     if (previewPending.size > 0) {
-      const frames = storyboardQuery.data?.frames ?? [];
+      const frames = storyboardQuery.data?.frames;
+      // D5（2026-12-07 加固批）：「数据已加载」= 有 frames。status=generating 的占位响应经 select 归一为 undefined，
+      // 但 isSuccess 仍为 true——用它判会把「未加载」当成「帧已删除」静默释放在途预览。
+      const dataLoaded = frames !== undefined;
       for (const idx of Array.from(previewPending)) {
-        const f = frames.find((fr) => fr.index === idx);
-        // 2026-12-04 Task 3（D5）：预览在途时目标帧被删——数据已加载且查不到该帧 → 立即收口
-        // （不弹成功/失败 toast、不等 5 分钟）。必须先于确认窗分支：确认窗内的帧被删同样立即释放，
-        // 不白等 10 秒判「未送达」。数据未加载（isSuccess false）时保持等待，不把「未加载」误判为「已删除」。
-        if (f === undefined && storyboardQuery.isSuccess) {
+        const f = frames?.find((fr) => fr.index === idx);
+        // 2026-12-04 Task 3 + 2026-12-07 D4：预览在途时目标帧被删（数据已加载且查不到该帧），或帧数变化后该 index
+        // 已是另一帧（删前面的帧导致重排）→ 立即静默收口（不弹成功/失败 toast、不等 5 分钟）。
+        // 必须先于确认窗分支：确认窗内的帧被删同样立即释放，不白等 10 秒判「未送达」。
+        if (
+          dataLoaded &&
+          hasFrameDrifted(previewFrameSnapRef.current.get(idx), frames, idx)
+        ) {
           settlePreview(idx);
           continue;
         }
@@ -1187,7 +1205,6 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
     }
   }, [
     storyboardQuery.data,
-    storyboardQuery.isSuccess,
     previewPending,
     settlePreview,
     bulkPreviewActive,

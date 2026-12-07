@@ -7,11 +7,14 @@ import {
   clearFramePreviewError,
   clearFramePreviewState,
   failedPreviewCount,
+  frameIdentity,
   frameVisualFingerprint,
+  hasFrameDrifted,
   isLegacyBackendPreviewUpdate,
   isPreviewResolved,
   isPreviewTimedOut,
   pendingPreviewFrames,
+  snapshotFrame,
   unresolvedPreviewCount,
   PREVIEW_TIMEOUT_MS,
 } from "@/core/video-gen/previewAll";
@@ -363,5 +366,89 @@ describe("isPreviewResolved 按轮次判代（2026-12-04 预览按轮次结案 D
     expect(isPreviewResolved(stale)).toBe(true);
     expect(isPreviewResolved(stale, null)).toBe(true);
     expect(isPreviewResolved(stale, undefined)).toBe(true);
+  });
+});
+
+describe("帧漂移判定 frameIdentity / snapshotFrame / hasFrameDrifted（2026-12-07 加固批 D4/D5）", () => {
+  const fr = (index: number, narration: string, image_prompt: string) => ({
+    index,
+    narration,
+    image_prompt,
+  });
+  const f0 = fr(0, "镜头一", "画面一");
+  const f1 = fr(1, "镜头二", "画面二");
+  const f2 = fr(2, "镜头三", "画面三");
+  const frames = [f0, f1, f2];
+
+  it("frameIdentity：narration + image_prompt 的稳定拼接——不含 index（它正是要对冲的）、不含 duration（批量配音会写回）", () => {
+    expect(frameIdentity(fr(1, "镜头二", "画面二"))).toBe(
+      frameIdentity(fr(7, "镜头二", "画面二")),
+    );
+    expect(frameIdentity(fr(1, "镜头二", "画面二"))).not.toBe(
+      frameIdentity(fr(1, "镜头二", "改画面")),
+    );
+    expect(frameIdentity(fr(1, "改旁白", "画面二"))).not.toBe(
+      frameIdentity(fr(1, "镜头二", "画面二")),
+    );
+    // null 与缺省按空串归一
+    expect(frameIdentity({ narration: null })).toBe(
+      frameIdentity({ narration: "", image_prompt: "" }),
+    );
+    expect(frameIdentity(undefined)).toBeNull();
+  });
+
+  it("snapshotFrame：记点击时的帧数与目标帧身份；缓存未加载 → count 0 / identity null", () => {
+    expect(snapshotFrame(frames, 1)).toEqual({
+      count: 3,
+      identity: frameIdentity(f1),
+    });
+    expect(snapshotFrame(frames, 9)).toEqual({ count: 3, identity: null });
+    expect(snapshotFrame(undefined, 1)).toEqual({ count: 0, identity: null });
+  });
+
+  it("数据未加载（frames 为 undefined，如 generating 占位被归一）→ 不判漂移：「未加载」不是「已删除」", () => {
+    expect(hasFrameDrifted(snapshotFrame(frames, 1), undefined, 1)).toBe(false);
+  });
+
+  it("index 消失 → 漂移（帧自身被删）", () => {
+    expect(hasFrameDrifted(snapshotFrame(frames, 1), [f0], 1)).toBe(true);
+    expect(hasFrameDrifted(undefined, [f0], 1)).toBe(true);
+  });
+
+  it("帧数不变 → 不判漂移（在途改旁白 / 改画面描述照常跟踪，由后端决定提交与否）", () => {
+    const edited = [f0, fr(1, "改了旁白", "改了画面"), f2];
+    expect(hasFrameDrifted(snapshotFrame(frames, 1), edited, 1)).toBe(false);
+  });
+
+  it("帧数变化且该 index 身份与快照不符 → 漂移（删前面的帧导致重排，index 指向另一帧）", () => {
+    // 删掉第 0 帧：原第 2 帧重排到 index 1
+    const shifted = [fr(0, "镜头二", "画面二"), fr(1, "镜头三", "画面三")];
+    expect(hasFrameDrifted(snapshotFrame(frames, 1), shifted, 1)).toBe(true);
+    // 末尾追加一帧：index 1 仍是点击时的那一帧 → 不漂移
+    expect(
+      hasFrameDrifted(
+        snapshotFrame(frames, 1),
+        [...frames, fr(3, "四", "四")],
+        1,
+      ),
+    ).toBe(false);
+  });
+
+  it("帧数变化但该 index 身份一致（删的是别的帧、本帧未移位）→ 不判漂移", () => {
+    const dropped = [f0, f2]; // 删掉第 1 帧自身 → index 1 消失，已在上面判
+    expect(hasFrameDrifted(snapshotFrame(frames, 0), dropped, 0)).toBe(false);
+  });
+
+  it("没有快照（旧跟踪条目 / 首见 running 登记的帧）→ 只在 index 消失时判漂移", () => {
+    expect(hasFrameDrifted(undefined, [f0], 0)).toBe(false);
+    expect(hasFrameDrifted(undefined, frames, 2)).toBe(false);
+  });
+
+  it("点击时查询缓存里没有分镜（identity 无依据）→ 帧数无从比对、不判漂移：首次拿到真实帧数据不得把在途轮次静默丢弃", () => {
+    const noBasis = snapshotFrame(undefined, 1); // { count: 0, identity: null }
+    expect(noBasis).toEqual({ count: 0, identity: null });
+    expect(hasFrameDrifted(noBasis, frames, 1)).toBe(false);
+    // index 消失仍然判（不依赖快照）
+    expect(hasFrameDrifted(noBasis, [f0], 1)).toBe(true);
   });
 });

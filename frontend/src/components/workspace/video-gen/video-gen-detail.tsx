@@ -58,6 +58,11 @@ import {
   STORYBOARD_KEY,
   VIDEO_KEY,
 } from "@/core/video-gen/hooks";
+import {
+  hasFrameDrifted,
+  snapshotFrame,
+  type FrameSnapshot,
+} from "@/core/video-gen/previewAll";
 import { parseUnavailableFrames } from "@/core/video-gen/recomposeError";
 import {
   ACCEPT_CONFIRM_WINDOW_MS,
@@ -266,6 +271,8 @@ export function VideoGenDetailPage() {
   const regenClickCommittedRef = useRef(
     new Map<number, boolean | null | undefined>(),
   );
+  // 点击时的帧数 + 身份快照（D4）：帧数变化后据此判「该 index 是否还是点击时的那一帧」。
+  const regenFrameSnapRef = useRef(new Map<number, FrameSnapshot>());
   // 本地时钟（5s tick，2026-11-29 PR3）：声明在此——确认窗回调要推进它；定时器 effect 在下方
   const [regenClock, setRegenClock] = useState(() => Date.now());
   // 确认期限的精确唤醒（与分镜页同款）：开窗时预约一次性定时器在期限那一刻推进时钟
@@ -292,6 +299,12 @@ export function VideoGenDetailPage() {
         regenClickBaselineRef.current.set(i, before?.regen_state_at);
         // OCR R4：同一时刻的画面提交快照——确认窗首个回读已是终态时用它判本轮是否提交了画面。
         regenClickCommittedRef.current.set(i, before?.visual_committed);
+        // D4：帧数 + 身份快照——在途删帧导致重排时判「该 index 是否还是点击时的那一帧」
+        const allFrames = qc.getQueryData<StoryboardData>([
+          STORYBOARD_KEY,
+          params.taskId,
+        ])?.frames;
+        regenFrameSnapRef.current.set(i, snapshotFrame(allFrames, i));
       }
       qc.setQueryData<StoryboardData>([STORYBOARD_KEY, params.taskId], (old) =>
         clearFrameRegenState(old, i),
@@ -343,6 +356,7 @@ export function VideoGenDetailPage() {
       dropRegenConfirm(i);
       regenClickBaselineRef.current.delete(i);
       regenClickCommittedRef.current.delete(i);
+      regenFrameSnapRef.current.delete(i);
       releaseRegen(i);
     },
     [dropRegenConfirm, releaseRegen],
@@ -531,8 +545,16 @@ export function VideoGenDetailPage() {
     ]);
     for (const idx of tracked) {
       const f = frames.find((fr) => fr.index === idx);
-      // 帧已从分镜消失（在途重生期间被删）：整体遗忘——释放 pending、清各 ref，不让轮询/时钟空转
-      if (!f) {
+      // 帧已从分镜消失（在途重生期间被删），或帧数变化后该 index 已是另一帧（2026-12-07 加固批 D4：点击时记过
+      // 快照的帧；删前面的帧导致重排）：整体遗忘——释放 pending、清各 ref，不让轮询/时钟空转、不跟错帧。
+      if (
+        !f ||
+        hasFrameDrifted(
+          regenFrameSnapRef.current.get(idx),
+          storyboard?.frames,
+          idx,
+        )
+      ) {
         regenStartedAtRef.current.delete(idx);
         regenSeenAtRef.current.delete(idx);
         regenModeRef.current.delete(idx);
@@ -541,6 +563,7 @@ export function VideoGenDetailPage() {
         dropRegenConfirm(idx);
         regenClickBaselineRef.current.delete(idx);
         regenClickCommittedRef.current.delete(idx);
+        regenFrameSnapRef.current.delete(idx);
         releaseRegen(idx);
         continue;
       }
@@ -573,6 +596,7 @@ export function VideoGenDetailPage() {
           dropRegenConfirm(idx);
           regenClickBaselineRef.current.delete(idx);
           regenClickCommittedRef.current.delete(idx);
+          regenFrameSnapRef.current.delete(idx);
           regenStartedAtRef.current.delete(idx);
           regenSeenAtRef.current.delete(idx);
           regenModeRef.current.delete(idx);
@@ -596,6 +620,7 @@ export function VideoGenDetailPage() {
         dropRegenConfirm(idx);
         regenClickBaselineRef.current.delete(idx);
         regenClickCommittedRef.current.delete(idx);
+        regenFrameSnapRef.current.delete(idx);
         releaseRegen(idx);
         // 画面是否本轮提交：audio_only 一定没有；其余看数据（PR1 与 done 同次写 visual_committed）
         // 模式已知：audio_only 一定没更新画面，其余看 committed；模式未知：只认「起始明确为 false →

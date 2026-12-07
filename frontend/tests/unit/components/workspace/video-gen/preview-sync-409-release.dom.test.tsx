@@ -26,6 +26,7 @@ import {
 } from "@/core/video-gen/api";
 import type * as VideoGenApi from "@/core/video-gen/api";
 import type * as VideoGenHooks from "@/core/video-gen/hooks";
+import type { StoryboardData } from "@/core/video-gen/types";
 
 const h = vi.hoisted(() => ({
   qc: undefined as QueryClient | undefined,
@@ -192,7 +193,11 @@ describe("分镜页单帧预览：按轮次结案 + 受理确认窗 + 预览时�
     vi.mocked(previewFrame).mockRejectedValue(
       new VideoApiError(CONFLICT_DETAIL, 409),
     );
-    vi.mocked(getStoryboard).mockClear();
+    // mockClear 不复位实现：上一条用例用 mockImplementation / mockRejectedValue 改过的取数行为会漏到下一条
+    vi.mocked(getStoryboard).mockReset();
+    vi.mocked(getStoryboard).mockImplementation(
+      async () => structuredClone(h.board) as StoryboardData,
+    );
     h.board = board([
       frame(0, {
         visual_url: "http://x/old0.png",
@@ -574,5 +579,164 @@ describe("分镜页单帧预览：按轮次结案 + 受理确认窗 + 预览时�
     // 远超过 5 分钟也不再弹超时（pending 已释放）
     await advance(300_000);
     expect(h.toastError).not.toHaveBeenCalledWith(TIMEOUT_TEXT);
+  });
+
+  // ── 2026-12-07 加固批 Task B：帧漂移判据（D4）/ 数据已加载判据（D5） ──────────────────────
+
+  type Accepted = Awaited<ReturnType<typeof previewFrame>>;
+
+  /** 手动可控的 POST：模拟「点击 → 202」在途窗口（POST 往返 = 入口数据库查询 + 同步写盘 + 网络）。 */
+  function deferredPost() {
+    let resolve!: (v: Accepted) => void;
+    let reject!: (e: unknown) => void;
+    const promise = new Promise<Accepted>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  async function resolvePost(
+    post: ReturnType<typeof deferredPost>,
+    value: Accepted,
+  ) {
+    await act(async () => {
+      post.resolve(value);
+    });
+    await flush();
+  }
+
+  const doneFrame = (i: number) =>
+    frame(i, {
+      visual_url: `http://x/old${i}.png`,
+      preview_state: "done",
+      preview_state_at: T_OLD,
+    });
+
+  it.each([
+    [
+      "旁白",
+      { narration: "改过的旁白" },
+      { preview_state: "done", preview_error: null },
+      "分镜 1 画面已更新",
+      "success",
+    ],
+    [
+      "画面描述",
+      { image_prompt: "改过的画面描述" },
+      {
+        preview_state: "error",
+        preview_error: "画面描述或生成设置已修改，本次预览未应用",
+      },
+      "分镜 1 预览失败：画面描述或生成设置已修改，本次预览未应用",
+      "error",
+    ],
+  ] as const)(
+    "B④a 在途改%s（帧数不变）→ 不收口；后端终态到达后照常结案并显示后端提示",
+    async (_label, edit, terminal, text, kind) => {
+      await mount();
+      vi.mocked(previewFrame).mockResolvedValueOnce({
+        status: "started",
+        started_at: T_RUN,
+      });
+      setServerFrame(0, { preview_state: "running", preview_state_at: T_RUN });
+
+      await clickPreview(0);
+      await advance(3000); // 回读到 running，正常跟踪
+      expect(isTracked(0)).toBe(true);
+
+      setServerFrame(0, edit); // 帧自身被编辑：帧数不变
+      await advance(3000);
+      expect(isTracked(0)).toBe(true);
+      expect(h.toastSuccess).not.toHaveBeenCalled();
+      expect(h.toastError).not.toHaveBeenCalled();
+
+      setServerFrame(0, { ...terminal, preview_state_at: T_END });
+      await advance(3000);
+      expect(isTracked(0)).toBe(false);
+      expect(
+        kind === "success" ? h.toastSuccess : h.toastError,
+      ).toHaveBeenCalledWith(text);
+    },
+  );
+
+  it("B④b 预览在途（POST 未返回）时目标帧被删（index 消失）→ 静默收口、无 toast（守卫非 RED：修前已绿）", async () => {
+    await mount();
+    const post = deferredPost();
+    vi.mocked(previewFrame).mockReturnValueOnce(post.promise);
+
+    await clickPreview(0);
+    h.board = board([]);
+    await advance(3000);
+
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+    expect(h.toastError).not.toHaveBeenCalled();
+    const settledCalls = vi.mocked(getStoryboard).mock.calls.length;
+    await advance(6000);
+    expect(vi.mocked(getStoryboard).mock.calls.length).toBe(settledCalls); // 已释放：不再轮询
+
+    await resolvePost(post, { status: "started", started_at: T_RUN }); // 迟到的 202：帧已不在跟踪
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+    expect(h.toastError).not.toHaveBeenCalled();
+  });
+
+  it("B④c 删前面的帧（帧数变化、该 index 已是另一帧）→ 静默收口、无 toast", async () => {
+    h.board = board([doneFrame(0), doneFrame(1), doneFrame(2), doneFrame(3)]);
+    await mount();
+    expect(previewButtons().length).toBe(4);
+    vi.mocked(previewFrame).mockResolvedValueOnce({
+      status: "started",
+      started_at: T_RUN,
+    });
+    setServerFrame(2, { preview_state: "running", preview_state_at: T_RUN });
+
+    await clickPreview(2);
+    await advance(3000); // 回读到本轮 running，正常跟踪
+    expect(isTracked(2)).toBe(true);
+
+    // 删掉前面的帧 1：后端重排 0..N，原帧 3 变成 index 2——按 index 跟踪会跟到另一帧上
+    const before = h.board as Board;
+    h.board = board(
+      before.frames
+        .filter((f) => f.index !== 1)
+        .map((f, i) => ({ ...f, index: i })),
+    );
+    await advance(3000);
+
+    expect(isTracked(2)).toBe(false); // 修前：index 2 仍存在（已是另一帧），继续等一个不属于本轮的终态
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+    expect(h.toastError).not.toHaveBeenCalled();
+  });
+
+  it('B⑤ 回读到 {status:"generating"} 占位（组件层 data 归一为 undefined、isSuccess 仍 true）→ 在途预览不得被释放', async () => {
+    await mount();
+    vi.mocked(previewFrame).mockResolvedValueOnce({
+      status: "started",
+      started_at: T_RUN,
+    });
+    setServerFrame(0, { preview_state: "running", preview_state_at: T_RUN });
+
+    await clickPreview(0);
+    await advance(3000); // 回读到 running，正常跟踪
+    expect(isTracked(0)).toBe(true);
+
+    h.board = { status: "generating" }; // 占位响应：数据「未加载」，不是「帧已删除」
+    await advance(3000);
+
+    h.board = board([doneFrame(0)]);
+    setServerFrame(0, { preview_state: "running", preview_state_at: T_RUN });
+    await advance(3000); // 数据回来：仍在跟踪
+    expect(isTracked(0)).toBe(true); // 修前：把「未加载」当「已删除」静默释放
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+    expect(h.toastError).not.toHaveBeenCalled();
+
+    setServerFrame(0, {
+      preview_state: "done",
+      preview_state_at: T_END,
+      visual_url: "http://x/new0.png",
+    });
+    await advance(3000);
+    expect(isTracked(0)).toBe(false);
+    expect(h.toastSuccess).toHaveBeenCalledTimes(1);
   });
 });
