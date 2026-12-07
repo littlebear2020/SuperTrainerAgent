@@ -3,7 +3,7 @@
 > **状态**：已执行（2026-12-07；PR 号与合入 commit 见计划 `docs/plans/2026-12-07-video-gen-preview-round-hardening-plan.md` 状态头回填；未部署，未调用付费 API）。计划 Task B（§6）；执行基线 commit `2f3eca11`（A2 合入后的 main）。
 > **TL;DR**：把前端「只认本轮终态」补成从**点击那一刻**起成立。① **受理闸门**点击即武装、无期限——修前「点击 → 202」在途窗口没有锚点，一次落地的旧终态回读就结案并弹成功；② 10 秒确认期限只在 POST 非 4xx 失败后起算，到期**先由闸门再读一次**、只认这次读到的数据（在途顺延、30 秒兜底）；③ 帧漂移按「帧数 + 身份」判、「数据已加载」按有无 frames 判；④ 分镜路由按 taskId 复位并重挂载。预览与重生两页同一套规则；影响面 = `frontend/src/core/video-gen/{hooks,regenTrack,previewAll}.ts` + 两页 + 分流层 + 路由页共 7 个前端文件，后端零改动。
 > **用户可感知变更**：切任务时编辑器重建、不再复用上一条任务的组件状态（含已展开分组等本地 UI 状态）；闸门期内不再对上一轮的旧终态弹「画面已更新 / 重新生成完成」；`already_running` 且无时间戳时不再退回「任一终态即结案」。正常路径无新增可见状态。
-> **提交**：`5bafeaf0`（帧漂移 + 路由）→ `a6894b76`（受理闸门 + 期限）→ `64036832`（评审第 1 轮修复）→ `74387086`（评审第 2 轮修复）。闸门代码依赖帧快照 helper，故帧漂移批先落——与计划 Step 5 的编号顺序相反。
+> **提交**：`5bafeaf0`（帧漂移 + 路由）→ `a6894b76`（受理闸门 + 期限）→ `64036832`（评审第 1 轮修复）→ `74387086`（评审第 2 轮修复）→ `4f100029`（E2E 回归修复）。闸门代码依赖帧快照 helper，故帧漂移批先落——与计划 Step 5 的编号顺序相反。
 
 ## 各条做了什么
 
@@ -16,13 +16,14 @@
 - **帧漂移 D4 / 数据已加载 D5**：`previewAll.ts` 新增导出 `frameIdentity` / `snapshotFrame` / `hasFrameDrifted`（三个计数函数未动）。点击时记帧数与目标帧身份（`narration` + `image_prompt`，不含 `duration`、不含 `index`）；帧数不变 → 不判漂移；帧数变化且该 index 身份不符 → 静默收口；index 消失 → 静默收口；`frames` 未加载（`{status:"generating"}` 占位经 `select` 归一）→ 不判，「数据已加载」从 `isSuccess` 改为 `frames !== undefined`。
 - **分镜路由 P0-3**：`StoryboardRouteSplit` 的落定结果与 taskId 一起记（换任务即视为未落定、`useVideoTask` 重新 `enabled`）；`storyboard/page.tsx` 加 `key={taskId}`。
 - **hook 契约（`hooks.ts`）**：`onSyncError` / `onAccepted` / `onUnconfirmed` 可返回 `false` = 父组件已不再跟踪该帧 → hook 跳过该次 toast，`invalidate` 照常。预览的 202 本就不弹提示，`usePreviewFrame.onAccepted` 的返回值仅为契约对称而允许 boolean。透传组件（`video-gen-frame-ops-panel`，ban 路径）未改：箭头函数 `(i) => onRegenSyncError?.(i)` 本就把返回值带回 hook，由源码正则钉住。
-- **回归、变异与评审额外拦下的六处**（本批新代码 / 新测试里的缺陷，或既有行为的同族缺陷）：
+- **回归、变异与评审额外拦下的七处**（本批新代码 / 新测试里的缺陷，或既有行为的同族缺陷）：
   1. `hasFrameDrifted` 初版在「点击时查询缓存里没有分镜」时把快照记成 `{count: 0, identity: null}`，真实帧数据一到就被判成漂移、在途轮次被静默丢弃——既有用例 `video-gen-detail-regen-release.dom.test.tsx`「already_running 且轮次在两次轮询间走完」拦下。修：快照 `identity` 为 null = 无依据，不判（只靠 index 消失）。
   2. 闸门回读完成后 `setPreviewClock(Date.now())` 在「回读于时钟刚 tick 完的同一毫秒内发起并完成」时与当前 state 同值，React bail out、结案 effect 不复核，判定被拖到下一拍（新用例 B⑥c 在假时钟下拦下；生产上对应「响应快于 1 毫秒」的小概率情形）。修：回读完成时时钟单调递增。
   3. B⑧b 初版钉不住页面级 `key`：换到**未缓存**的任务时分流层先出骨架屏、编辑器本来就卸载重挂（变异 M7「去掉 key」存活）。修：补「回访已缓存任务」断言。
   4. **重生页 D5 失效**（评审第 1 轮 high）：结案 effect 的 `frames = storyboard?.frames ?? []` + `!f ||` 短路，让数据未加载时（任务状态离开 ready/draft/composing/failed 时分镜查询停用，或 `status=generating` 占位被 `select` 归一）每个在途帧都被当成「帧消失」静默遗忘。修：`frames` 未加载即返回（与分镜页同口径）。
   5. **超时路径上的两处同族缺陷**（顺着评审第 1 轮 low 查出）：① 5 分钟超时分支把闸门整个摘掉，而 202 未到时没有锚点——超时释放后下一次 effect 就以缓存里点击时就在的**上一轮终态**结案并弹成功（「等待超时，可重试」刚弹完紧接一个假成功；修前行为同族）。修：只作废确认期限、保留闸门的点击基线，超时后只认 running 或更晚的终态。② 本地超时释放后才到的 202 会摘掉 timedOut 跟踪，此后无人跟踪、终态不提示；修：`trackRegenAccepted` 不摘 timedOut。另：已超时释放的帧不再开确认窗（期限判定只对等待中的帧跑）。
   6. **到期判定不再读新数据**（评审第 2 轮 medium，两页同修）：开窗时那次回读的完成时刻紧挨起算点，计入 `readDoneAt` 后到期复核恒走 ⓐ——服务端在到期前最后一次轮询（第 9 秒）之后才写 running 时，第 10 秒仍凭开窗那次读到的旧状态判「未送达」并释放。修：`nudgeConfirmRead` / `nudgeRegenConfirmRead` 加 `forVerdict` 参数，只有到期后闸门触发的那次回读计入；用例 B⑥d / B⑥d'（修复前红）、变异 M25 / M25b / M26 / M26b。
+  7. **E2E 回归：本地等待超时后手动重试漏报「画面已更新」**（CI 的 E2E 拦下，`tests/e2e/video-gen-frame-regen.spec.ts:689`）：本批给重生页点击补的「清上一轮 committed 起点」（P3-2，见上面受理闸门条目）没给「`already_running` 接管点击时服务端已在跑的同一轮」这条路径留起点来源——202 一到 hook 立即回读，这一轮恰在此刻跑完时客户端没再见到 running，起点缺失 → 本轮提交的画面被判成「未更新」（提示「重新生成完成」、不刷缩略图）。main 上没暴露，是因为旧代码靠上一轮残留的起点（恰好是 false）蒙对。修：`trackRegenAccepted` 在「`already_running` 且 `started_at` = 点击基线」时补记点击瞬间的快照；基线不等于 `started_at`（他标签页刚发起、缓存还是上一轮终态）→ 起点未知，维持保守口径。用例 B·超时后重试同轮（修复前红）、B·他标签页同帧重试（钉限定条件）；变异 M27 / M28。
 
 ## RED 记录
 
@@ -48,7 +49,7 @@
 | B⑦b committed 起点残留（新增） | — | 红 | P3-2 |
 | B·契约 父组件不再跟踪时跳过 toast（新增） | — | 红 | 修前对已删帧的迟到 202 仍弹「已受理」 |
 
-**实现后补的用例**（由变异验证驱动，出生时实现已在；下表的「旧实现」列来自事后把 7 个实现文件换回 `origin/main` 跑最终测试集——4 个 dom 文件 **26 红 / 28 绿（共 54 条；评审第 2 轮修复后重跑）**，上表逐条一致，评审修复的 6 条在旧实现下也全红）：
+**实现后补的用例**（由变异验证驱动，出生时实现已在；下表的「旧实现」列来自事后把 7 个实现文件换回 `origin/main` 跑最终测试集——4 个 dom 文件 **26 红 / 30 绿（共 56 条；E2E 回归修复后重跑）**，上表逐条一致，评审修复的 6 条在旧实现下也全红；E2E 回归的两条守卫在旧实现下为绿——它们守的是本批自己不引入回归）：
 
 | 用例 | 旧实现 | 由哪条变异驱动 | 守的是什么 |
 |---|---|---|---|
@@ -65,6 +66,8 @@
 | B·迟到202：超时后 POST 才返回 202 | 红 | 评审第 1 轮 low | 迟到的 202 不摘 timedOut 跟踪（客户端从未看到 running，自动跟踪接不住） |
 | B·超时后网络失败：超时后 POST 才网络失败 | 红 | M24 | 不在等待中的帧不开确认窗（修复之后才写，出生即绿） |
 | B⑥d / B⑥d' 到期前最后一次轮询之后才写 running | 红 | 评审第 2 轮 medium（M25 / M25b） | 到期先由闸门再读一次，不对已受理的轮次误判「未送达」 |
+| B·超时后重试同轮 本地超时 → 手动重试 → `already_running` 同一轮 → 下一拍直接 done | 绿 | CI E2E（M27） | 接管同一轮时以点击快照为起点，不漏报「画面已更新」 |
+| B·他标签页同帧重试 缓存是上一轮终态时点重生 → `already_running`（`started_at` ≠ 点击基线） | 绿 | M28 | **守卫非 RED**：限定条件——不拿旧终态的快照当起点，起点取首见 running |
 
 **node 用例**（新增导出的单测）：`regenTrack.test.ts` +13（`confirmDeadlineVerdict` ⓐ–ⓓ 与无期限条目、`shouldNudgeConfirmRead` 限频）、`previewAll.test.ts` +9（帧身份 / 快照 / 漂移判定的全部分支）。helper 先于 dom RED 写入，故出生即绿；「撤回即红」由 M8–M13、M15 证明。
 
@@ -82,25 +85,32 @@
 10. **变异条数订正**：首版 changelog 写「24 条」，逐条清点实为 27 条（合并单元格的表格行少计了 M1b / M2b / M3b / M4b / M16b / M17b 等）；加上评审修复的 4 条（M5b / M22 / M23 / M24）共 **31 条**；评审第 2 轮修复再加 4 条（M25 / M25b / M26 / M26b），终态共 **35 条**。
 11. **评审第 1 轮的处置**（详见「AI 评审记录」）：high 与一条 low 已修、medium 同根随 high 处理、两条 low 登 backlog；修复引出 4 条新用例与 4 条新变异。另修了重生页测试夹具（`beforeEach` 只 `clearAllMocks` 不复位实现，用例因变异提前失败时挂起的回读会漏给后面所有用例，造成连锁假红——首轮变异明细里的「M11 → 8 红」有 5 条是连锁）。
 12. **评审第 2 轮的处置**（无 high，详见「AI 评审记录」）：两条 medium 同题、**已修**——D7 口径细化，偏离计划 §6 D7「起算时显式发起一次 `refetch()` 并记录其完成时刻」的字面：开窗那次回读只用于尽快刷新数据，不计入 ⓐ 的成功回读，ⓐ 只认到期后闸门触发的那次。依据是计划 D7 的本意（不对已受理并计费的结果误报未送达）；代价是每次确认期限到期多一次 GET（只发生在 POST 非 4xx 失败之后）。三条 low：`trackRegen` 同一份查询缓存读两次——顺手修（两行）；重生页 `frames` 未加载时整体返回、跳过期限判定（与分镜页口径不一）与两页逻辑重复未抽公共 hook——未修，登 backlog（前者只在「确认窗开着的同时分镜数据被卸载」时可达，此时时间轴不展示、用户看不到该帧）。
+13. **E2E 回归与核实疏漏**：PR #96 前三次推送的 CI 里 `E2E Tests` 都是红的（`c7060b8e` / `be14d11e` / `7c668c5b`），我当时只核对了评审与其余检查，把 E2E 的 pending 与监视脚本异常当成网络问题，没有读失败日志就继续做评审处置——第三次推送后才发现。本地门禁（`pnpm check` + `pnpm test`）不含 Playwright，这类回归只有 CI 的 E2E 能拦。回归本身见「各条做了什么」第 7 条。
 
 ## 验收记录
 
 - 实现前 RED（实现未动，三份 dom）`cd frontend && pnpm exec vitest run tests/unit/components/workspace/video-gen/preview-sync-409-release.dom.test.tsx tests/unit/components/workspace/video-gen/video-gen-detail-regen-confirm.dom.test.tsx tests/unit/components/workspace/video-gen/storyboard-route-split.dom.test.tsx` → **14 红 / 20 绿**（共 34 条；必须红的 9 点全红，逐条见「RED 记录」）
 - 评审第 1 轮修复的 RED（修复前，同一文件）→ `B⑤'`（`expected … to be called 1 times, but got 0 times`）、`B·超时后旧终态`、`B·迟到202`（弹的是「重新生成完成」）三条红；`B·超时后网络失败` 在修复之后才写，由变异 M24 钉住
-- 事后复核「旧实现 × 最终测试集」（把 7 个实现文件临时换回 `origin/main` 再跑 4 个 dom 文件）→ 首版 `24 failed | 28 passed (52)`；评审第 2 轮修复后重跑 → `26 failed | 28 passed (54)`（新增两条在旧实现下也红）；跑完工作区逐字节还原（`IDENTICAL`）
+- 事后复核「旧实现 × 最终测试集」（把 7 个实现文件临时换回 `origin/main` 再跑 4 个 dom 文件）→ 首版 `24 failed | 28 passed (52)`；评审第 2 轮修复后重跑 → `26 failed | 28 passed (54)`（新增两条在旧实现下也红）；E2E 回归修复后重跑 → `26 failed | 30 passed (56)`（两条 E2E 守卫在旧实现下为绿）；跑完工作区逐字节还原（`IDENTICAL`）
 - 评审第 2 轮修复的 RED（修复前，同一文件）→ `2 failed | 44 passed (46)`：`B⑥d`、`B⑥d'`（`expected false to be true`——到期即被释放）
-- 实现后定向（最终状态）`cd frontend && pnpm exec vitest run <同上三份 dom>` → `Test Files  3 passed (3)` / `Tests  48 passed (48)`（分镜页 27、重生页 19、路由 2）
-- 两目录回归 `cd frontend && pnpm exec vitest run tests/unit/core/video-gen tests/unit/components/workspace/video-gen` → `Test Files  89 passed (89)` / `Tests  719 passed (719)`
+- **E2E（CI 拦下）**：PR #96 前三次推送 `E2E Tests` 均 `completed/failure`——`1 failed / 2 flaky / 247 passed (8.7m)`，失败项 `video-gen-frame-regen.spec.ts:689`「本地等待超时后手动重试：服务端仍在跑 → already_running → done 结案」（三次重试全红，`expect(arrived).toBe(true)`）。main 上同一工作流为绿（`24d6f7d7`）
+- E2E 本地复现（修复前）`cd frontend && pnpm exec playwright test tests/e2e/video-gen-frame-regen.spec.ts -g "本地等待超时后手动重试"` → `1 failed`（同断言 `:702`）；修复后整份 `pnpm exec playwright test tests/e2e/video-gen-frame-regen.spec.ts` → `22 passed (32.0s)`
+- E2E 回归修复的 RED（修复前，重生页 dom 文件）→ `1 failed | 19 passed (20)`：`B·超时后重试同轮`（弹的不是「画面已更新」）。初版 dom 复现是绿的——我把服务端终态改在点击之后，而 202 一到 hook 就回读、读到的是 running；改成与 e2e 一致（终态先排队、再点击）才红
+- 四份 dom（最终状态）`pnpm exec vitest run <四份 dom>` → `Tests  56 passed (56)`
+- 本地全套 E2E（修复后）`cd frontend && pnpm exec playwright test` → `1 failed / 3 skipped / 249 passed (2.8m)`：唯一失败 `chat-thread-recovery.spec.ts:961`（聊天滚动锚定，与 video-gen 无关；本地多 worker 并行、无重试）单独重跑 ×3 → `3 passed (7.1s)`，PR 的 CI 上该用例为绿
+- 两条 flaky（`agent-new-chat-guide.spec.ts:464`、`agent-showcase-style-workflow.spec.ts:262`，Agent 展示页布局用例，重试即过）与本批无关，登 backlog
+- 实现后定向（最终状态）`cd frontend && pnpm exec vitest run <同上三份 dom>` → `Test Files  3 passed (3)` / `Tests  50 passed (50)`（分镜页 27、重生页 21、路由 2）
+- 两目录回归 `cd frontend && pnpm exec vitest run tests/unit/core/video-gen tests/unit/components/workspace/video-gen` → `Test Files  89 passed (89)` / `Tests  721 passed (721)`
 - 第一笔提交的中间状态（帧漂移 + 路由；闸门专属 4 个文件不在场）单独验证：`pnpm exec tsc --noEmit -p .` → exit 0；两目录 → `Test Files  89 passed (89)` / `Tests  682 passed (682)`
 - `pnpm exec tsc --noEmit -p .` → exit 0；改动文件 `pnpm exec eslint --ext .ts,.tsx <12 个文件>` → `0 errors`（warnings 均为存量 `no-unused-vars`）；`pnpm exec prettier --check <12 个文件>` → `All matched files use Prettier code style!`
 - 变异还原后 `git status --short` → 与运行前一致（实现代码零残留）
-- 全量后端 `cd backend && CI=true PYTHONPATH=. uv run pytest tests/ -q -n auto --dist loadfile`（后台）→ `11180 passed, 108 skipped, 562 warnings in 81.52s (0:01:21)`，exit 0；评审第 2 轮修复后重跑（终态）→ `11180 passed, 108 skipped, 564 warnings in 101.54s (0:01:41)`，exit 0（与 A2 后基线条数一致：本批无后端改动）
-- 前端 `pnpm check`（后台，最终状态）→ exit 0（`0 errors, 120 warnings`，均为存量；`All matched files use Prettier code style!`）；`pnpm test` → `Test Files  330 passed (330)` / `Tests  2682 passed (2682)`（A2 后基线 329 文件 / 2631 条 + 本批 1 文件 / 51 条）。评审第 2 轮修复后重跑（终态）：`pnpm check` → `exit 0（`0 errors, 120 warnings`，均为存量；`All matched files use Prettier code style!`）`；`pnpm test` → ``Test Files  330 passed (330)` / `Tests  2684 passed (2684)``（本批 1 文件 / 53 条）
+- 全量后端 `cd backend && CI=true PYTHONPATH=. uv run pytest tests/ -q -n auto --dist loadfile`（后台）→ `11180 passed, 108 skipped, 562 warnings in 81.52s (0:01:21)`，exit 0；评审第 2 轮修复后重跑 → `11180 passed, 108 skipped, 564 warnings in 101.54s (0:01:41)`，exit 0；E2E 回归修复后重跑（终态）→ `11180 passed, 108 skipped, 564 warnings in 91.99s (0:01:31)`，exit 0（与 A2 后基线条数一致：本批无后端改动）
+- 前端 `pnpm check`（后台，最终状态）→ exit 0（`0 errors, 120 warnings`，均为存量；`All matched files use Prettier code style!`）；`pnpm test` → `Test Files  330 passed (330)` / `Tests  2682 passed (2682)`（A2 后基线 329 文件 / 2631 条 + 本批 1 文件 / 51 条）。评审第 2 轮修复后重跑（终态）：`pnpm check` → `exit 0（`0 errors, 120 warnings`，均为存量；`All matched files use Prettier code style!`）`；`pnpm test` → ``Test Files  330 passed (330)` / `Tests  2684 passed (2684)``（本批 1 文件 / 53 条）。E2E 回归修复后重跑（终态）：`pnpm check` → `exit 0（`0 errors, 120 warnings`，均为存量；`All matched files use Prettier code style!`）`；`pnpm test` → ``Test Files  330 passed (330)` / `Tests  2686 passed (2686)``（本批 1 文件 / 55 条）
 - `python3 scripts/check_docs_convention.py` → `OK 仓库治理约定全过（docs 命名/位置/月度归档/根目录白名单/CLAUDE 指针/测试落位/plan 状态头/backend/docs 形态/二进制禁区门禁/禁区规则镜像一致性）`
 
 ## 变异记录（实现代码临时改动 → 跑红 → 还原；未进提交）
 
-对最终状态跑，共 **35 条**（首版 27 条 + 评审第 1 轮修复 4 条 + 评审第 2 轮修复 4 条），每条跑 6 个测试文件（3 份 dom + 回归文件 `video-gen-detail-regen-release` + 2 份 node，共 128 条）：
+对最终状态跑，共 **37 条**（首版 27 条 + 评审第 1 轮修复 4 条 + 评审第 2 轮修复 4 条 + E2E 回归修复 2 条），每条跑 6 个测试文件（3 份 dom + 回归文件 `video-gen-detail-regen-release` + 2 份 node，共 130 条）：
 
 | # | 变异（实现代码） | 结果 |
 |---|---|---|
@@ -133,9 +143,11 @@
 | M24 | 重生页已超时释放的帧仍开确认窗 | `1 failed`：B·超时后网络失败 |
 | M25 / M25b | 分镜页 / 重生页：开窗那次回读计入 `readDoneAt`（评审第 2 轮 medium 的修前行为） | 各 `1 failed`：B⑥d / B⑥d' |
 | M26 / M26b | 分镜页 / 重生页：到期后闸门发起的回读不计入 `readDoneAt`（到期不再按 ⓐ 判） | `4 failed`：②、③、④、B⑥c / `2 failed`：⑧b、B⑥c' |
+| M27 | 重生页：去掉 `already_running` 接管同一轮时补记点击快照（E2E 回归的修前行为） | `1 failed`：B·超时后重试同轮 |
+| M28 | 重生页：补记点击快照不看「点击基线 = `started_at`」 | `1 failed`：B·他标签页同帧重试 |
 
-- 34 条杀掉；M4 存活 = 不可观测（偏差 3）；M15 只红 node 用例（偏差 9）。评审第 2 轮修复后，「到期 → 闸门再读一次 → 判定」成了每次确认期限到期的必经路径（此前只在开窗那次回读失败时才走 ⓓ），ⓓ 相关变异的杀伤面随之变大：M13 4 → 8 红、M16 1 → 4 红、M16b 1 → 2 红、M12 4 → 6 红（新增红的是 ② / ③ / ④ / ⑧b / B⑥d / B⑥d'）。M26b 的期望红初写为「⑧b + B⑥a'」，后者未红：该场景把在途回读拖过 30 秒，硬上限 ⓒ 本就会判，与这条变异无关——订正期望后单独重跑，`⑧b`、`B⑥c'` 红。
-- 驱动脚本与夹具自身的三处问题已修并重跑：① 初版把变异进程放在脱离跟踪的子 shell 里（结果只拿到一半）；② 改成「逐处从原始内容起手」后，同一文件两处改动的 M5 被第二处覆盖成半截变异而假存活——改为按文件累积后 M5 → B⑤ 红；③ 重生页测试夹具不复位 mock 实现，用例因变异提前失败时挂起的回读漏给后面所有用例——首轮明细里「M11 → 8 红」「M17 → 6 红」各有 5 条连锁假红，夹具修正后为 3 红 / 1 红。B⑥a / B⑧b 的初版断言也属同类假绿（见「各条做了什么」第 3 条与上表）。
+- 36 条杀掉；M4 存活 = 不可观测（偏差 3）；M15 只红 node 用例（偏差 9）。评审第 2 轮修复后，「到期 → 闸门再读一次 → 判定」成了每次确认期限到期的必经路径（此前只在开窗那次回读失败时才走 ⓓ），ⓓ 相关变异的杀伤面随之变大：M13 4 → 8 红、M16 1 → 4 红、M16b 1 → 2 红、M12 4 → 6 红（新增红的是 ② / ③ / ④ / ⑧b / B⑥d / B⑥d'）。M26b 的期望红初写为「⑧b + B⑥a'」，后者未红：该场景把在途回读拖过 30 秒，硬上限 ⓒ 本就会判，与这条变异无关——订正期望后单独重跑，`⑧b`、`B⑥c'` 红。
+- 驱动脚本与夹具自身的三处问题已修并重跑：① 初版把变异进程放在脱离跟踪的子 shell 里（结果只拿到一半）；② 改成「逐处从原始内容起手」后，同一文件两处改动的 M5 被第二处覆盖成半截变异而假存活——改为按文件累积后 M5 → B⑤ 红；③ 重生页测试夹具不复位 mock 实现，用例因变异提前失败时挂起的回读漏给后面所有用例——首轮明细里「M11 → 8 红」「M17 → 6 红」各有 5 条连锁假红，夹具修正后为 3 红 / 1 红。B⑥a / B⑧b 的初版断言也属同类假绿（见「各条做了什么」第 3 条与上表）。④ E2E 回归修复改了 `trackRegenAccepted`，旧变异 M3b / M23 的锚点随之失配——驱动在断言处中止两次（中止前未写盘、已写入的由 `finally` 按字节还原，事后核对工作区与运行前一致）；更新两条锚点并给驱动加 `--check` 模式（先把全部锚点校验一遍）后整套重跑，上表为终态。
 
 ## AI 评审记录（OCR）
 
@@ -152,12 +164,14 @@
   - **low**（重生页结案 effect 在 `frames` 未加载时整体返回，跳过所有在途帧的期限判定与硬上限，与分镜页口径不一）：未修 → backlog。只在「确认窗开着的同时分镜数据被卸载」时可达，此时时间轴不展示、用户看不到该帧。
   - **low**（两页闸门逻辑重复，建议抽共享 hook）：未修 → backlog（第 1 轮已登记，计划 §10.6 显式推迟）。
   - 处置评论已留在 PR #96。
+  - **评审之外的发现**：本轮修复推送后 CI 的 `E2E Tests` 为红——本分支前三次推送其实均已红而未被核实。回归修复 `4f100029`，见偏差 13 与「各条做了什么」第 7 条；处置另见 PR 评论。
 - **第 3 轮**：待 PR 评审后回填。
 
 ## 未验证边界
 
 - 未部署、未调用付费 API；全部为 jsdom + 真实 React / TanStack Query + 桩网络层。**「点击 → 202」在途窗口在实际部署里的命中率未实测**（取决于 POST 往返与轮询相位，计划 §1 P0-2a 同样标注未实测）；计划 §5 的部署后验收未执行。
 - **单进程前提**：`already_running + null` 不退回旧语义的后端前提（`_update_storyboard` 临界区内无 await、占位登记在进程内）与上批同口径，只在单 Gateway 进程内成立；`GATEWAY_WORKERS` 调大即失效（部署侧已确认为 1）。
+- 本地全套 E2E 为多 worker 并行跑（CI 为单 worker + 2 次重试），两侧的抖动项不同：本地抖 `chat-thread-recovery.spec.ts:961`，CI 抖两条 Agent 展示页布局用例；均与 video-gen 无关。全套以 PR 的 CI 结论为准。
 - 既有退化路径未动（计划 D2 明示）：running 但帧上无时间戳时锚点写成 null → 退回「任一终态即结案」；「他标签页在点击前刚写完、本地缓存尚未刷新」的带时间戳终态会被当成本轮（`isAcceptedAfterBaseline` 的既有边界，宁可多认也不丢已付费结果）。
 - 帧身份是兜底不是根治：只判「帧数变化 + 该 index 身份不符」。本地增删帧后的重映射、稳定帧 ID 未做（backlog）；点击时查询缓存里没有分镜的帧不判漂移，只靠 index 消失。
 - `already_running + null` 的闸门无期限，只受 5 分钟兜底约束——到期提示的是「超时」而非「未送达」。其后端前提（`_update_storyboard` 临界区内无 await）一旦被打破，须加占位等待上限并把该情形纳入确认期限（backlog）。
