@@ -9,11 +9,8 @@
  * Harness 沿用 video-gen-detail-regen-release.dom.test.tsx（createRoot + act + 面板/分镜条 mock），差异：真实 QueryClient +
  * 真实 useStoryboardWithAudioPolling（只桩 api.getStoryboard = 服务端盘面快照、api.regenerateFrame）；FrameOpsPanel 的 mock
  * 内用**真实** useRegenerateFrame 复刻真实面板的接线（onMutate / onSyncError / onAccepted / onUnconfirmed 四路透传），
- * 真实面板的透传由源码断言钉住。时钟：假 setInterval + 假 Date（3s 轮询、5s regenClock、10s 确认窗都要时间推进）。
+ * 真实面板的透传与「详情页 → 面板 → hook」的接线由行为断言钉住（面板自身的契约另见 video-gen-frame-ops-panel-contract.dom.test.tsx）。时钟：假 setInterval + 假 Date（3s 轮询、5s regenClock、10s 确认窗都要时间推进）。
  */
-
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
@@ -22,6 +19,8 @@ import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { VideoGenDetailPage } from "@/components/workspace/video-gen/video-gen-detail";
+import type * as FrameOpsPanelModule from "@/components/workspace/video-gen/video-gen-frame-ops-panel";
+import type { FrameOpsPanelProps } from "@/components/workspace/video-gen/video-gen-frame-ops-panel";
 import {
   getStoryboard,
   regenerateFrame,
@@ -44,6 +43,8 @@ const h = vi.hoisted(() => ({
   panelProps: undefined as Record<string, unknown> | undefined,
   stripProps: undefined as Record<string, unknown> | undefined,
   regenMutate: undefined as ((args: RegenArgs) => void) | undefined,
+  /** 为真时面板 mock 改渲染真实面板（行为级接线用例用）；每条用例结束前复位。 */
+  realPanel: false,
   taskQuery: {
     data: undefined as Record<string, unknown> | undefined,
     isLoading: false,
@@ -117,31 +118,29 @@ vi.mock("@/components/workspace/video-gen/audio-preview-bar", () => ({
 vi.mock("@/components/workspace/video-gen/scene-group-progress", () => ({
   SceneGroupProgress: () => null,
 }));
-// 面板 mock：记录父组件传入的 props，并用真实 useRegenerateFrame 复刻真实面板的四路接线
+// 面板 mock：记录父组件传入的 props，并用真实 useRegenerateFrame 复刻真实面板的四路接线。
+// h.realPanel 为真时改渲染真实面板——行为级接线用例用它验证「详情页 → 面板 → hook」整条链。
 vi.mock(
   "@/components/workspace/video-gen/video-gen-frame-ops-panel",
-  async () => {
+  async (importOriginal) => {
+    const actual = await importOriginal<typeof FrameOpsPanelModule>();
     const { useRegenerateFrame } = await import("@/core/video-gen/hooks");
+    const { createElement } = await import("react");
     const cast = <T,>(v: unknown): T => v as T;
     return {
-      FrameOpsPanel: (props: Record<string, unknown>) => {
-        h.panelProps = props;
-        const mut = useRegenerateFrame(cast<string>(props.taskId), {
-          onMutate: (i) =>
-            cast<((i: number) => void) | undefined>(props.onRegenStart)?.(i),
-          onSyncError: (i) =>
-            cast<((i: number) => void) | undefined>(props.onRegenSyncError)?.(
-              i,
-            ),
-          onAccepted: (i, a) =>
-            cast<((i: number, a: unknown) => void) | undefined>(
-              props.onRegenAccepted,
-            )?.(i, a),
-          onUnconfirmed: (i) =>
-            cast<((i: number) => void) | undefined>(props.onRegenUnconfirmed)?.(
-              i,
-            ),
+      FrameOpsPanel: (props: FrameOpsPanelProps) => {
+        // 与真实面板同形：父组件回调原样交给 hook（返回值 false = 父组件已不再跟踪，由 hook 读取后跳过 toast）。
+        // hook 无条件调用（hooks 顺序）；h.realPanel 为真时这个实例不会被触发，渲染的是真实面板自带的实例
+        const mut = useRegenerateFrame(props.taskId, {
+          onMutate: props.onRegenStart,
+          onSyncError: props.onRegenSyncError,
+          onAccepted: props.onRegenAccepted,
+          onUnconfirmed: props.onRegenUnconfirmed,
         });
+        if (h.realPanel) {
+          return createElement(actual.FrameOpsPanel, props);
+        }
+        h.panelProps = cast<Record<string, unknown>>(props);
         h.regenMutate = (args) => mut.mutate(args);
         return null;
       },
@@ -920,30 +919,30 @@ describe("详情页重生：POST 响应丢失的受理确认窗（2026-12-04 Tas
     expect(toast.error).not.toHaveBeenCalledWith(UNDELIVERED_TEXT);
   });
 
-  it("接线：真实面板把 onRegenUnconfirmed 透传给 useRegenerateFrame，详情页把确认窗回调传给面板", () => {
-    const panelSrc = readFileSync(
-      resolve(
-        process.cwd(),
-        "src/components/workspace/video-gen/video-gen-frame-ops-panel.tsx",
-      ),
-      "utf8",
-    );
-    // 只有父组件传了 onRegenUnconfirmed 才把 onUnconfirmed 交给 hook（hook 以它是否存在区分「交确认窗」与「维持旧行为」）
-    expect(panelSrc).toMatch(/onUnconfirmed:\s*onRegenUnconfirmed &&/);
-    // 加固批：三路回调都要把父组件的返回值原样带回 hook（false = 父组件已不再跟踪 → hook 跳过该次 toast）
-    expect(panelSrc).toMatch(
-      /onSyncError:\s*\(i\) => onRegenSyncError\?\.\(i\)/,
-    );
-    expect(panelSrc).toMatch(
-      /onAccepted:\s*\(i, accepted\) => onRegenAccepted\?\.\(i, accepted\)/,
-    );
-    const detailSrc = readFileSync(
-      resolve(
-        process.cwd(),
-        "src/components/workspace/video-gen/video-gen-detail.tsx",
-      ),
-      "utf8",
-    );
-    expect(detailSrc).toContain("onRegenUnconfirmed=");
+  it("接线（行为级）：真实面板挂在真实详情页上——POST 网络失败走受理确认窗，而不是立即释放", async () => {
+    h.realPanel = true;
+    try {
+      await renderDetailAndSelectFrame0();
+      vi.mocked(regenerateFrame).mockRejectedValueOnce(
+        new TypeError("Failed to fetch"),
+      );
+      const btn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="frame-regen-visual"]',
+      );
+      expect(btn, "选中帧后真实面板应渲染「重生画面」按钮").toBeTruthy();
+      expect(btn?.disabled).toBe(false);
+      await act(async () => {
+        btn?.click();
+      });
+      await flush();
+      // 详情页把 onRegenUnconfirmed 接到了面板 → hook 走「交确认窗」分支。没接时 hook 会走「维持旧行为」分支：
+      // 弹「重新生成失败」并立即释放。原「接线」用例靠源码正则钉这一处，现由行为断言接管。
+      expect(toast.error).toHaveBeenCalledWith(CONFIRMING_TEXT);
+      expect(toast.error).not.toHaveBeenCalledWith(
+        "重新生成失败：Failed to fetch",
+      );
+    } finally {
+      h.realPanel = false;
+    }
   });
 });

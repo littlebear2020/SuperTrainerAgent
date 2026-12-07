@@ -40,12 +40,15 @@ export interface FrameOpsPanelProps {
   batchAudioRunning?: boolean;
   /** H4: 重生点击回调（父组件据此 track pending + 乐观清旧 regen_state）。 */
   onRegenStart?: (frameIndex: number) => void;
-  /** H4: 同步校验错误回调（立即释放 pending）。 */
-  onRegenSyncError?: (frameIndex: number) => void;
-  /** 202 受理回传（started/already_running + started_at + mode）：父组件据此判代、定文案。 */
-  onRegenAccepted?: (frameIndex: number, accepted: RegenAccepted) => void;
-  /** 非 4xx 失败回调（2026-12-04 D3）：POST 响应丢失、服务端可能已受理——父组件开受理确认窗，不立即释放。 */
-  onRegenUnconfirmed?: (frameIndex: number) => void;
+  /**
+   * H4: 同步校验错误回调（立即释放 pending）。返回 `false` = 父组件已不再跟踪该帧 → hook 跳过该次 toast。
+   * 三个带返回值的回调都要求显式返回 boolean（不收 `void`）：链路上没有包装箭头替它补返回值。
+   */
+  onRegenSyncError?: (frameIndex: number) => boolean;
+  /** 202 受理回传（started/already_running + started_at + mode）：父组件据此判代、定文案。返回 `false` = 已不再跟踪 → hook 跳过「已受理」提示。 */
+  onRegenAccepted?: (frameIndex: number, accepted: RegenAccepted) => boolean;
+  /** 非 4xx 失败回调（2026-12-04 D3）：POST 响应丢失、服务端可能已受理——父组件开受理确认窗，不立即释放。返回 `false` = 已不再跟踪 → hook 跳过「正在确认」。 */
+  onRegenUnconfirmed?: (frameIndex: number) => boolean;
   /**
    * T13（2026-09-10 独立管线计划，决策 14）：任务类型——remotion_course 换专属形态
    * （版式切换 + 静帧预览 + 素材区，替换「重生画面」三件套）。缺省走 AI 管线形态
@@ -108,12 +111,15 @@ export function FrameOpsPanel({
   onRegenUnconfirmed,
   videoType,
 }: FrameOpsPanelProps) {
+  // 父组件回调原样交给 hook：返回值 false = 父组件已不再跟踪该帧，由 hook 读取后跳过该次 toast（2026-12-07 加固批）。
+  // 不包一层箭头——包装靠「隐式返回」带值，TypeScript 看不见：谁把箭头改成块体，false 就静默丢了、tsc 不报错
+  //（加固批的评审复核指出；守卫见 video-gen-frame-ops-panel-contract.dom.test.tsx）。
   const regenMut = useRegenerateFrame(taskId, {
-    onMutate: (i) => onRegenStart?.(i),
-    onSyncError: (i) => onRegenSyncError?.(i),
-    onAccepted: (i, accepted) => onRegenAccepted?.(i, accepted),
+    onMutate: onRegenStart,
+    onSyncError: onRegenSyncError,
+    onAccepted: onRegenAccepted,
     // 只有父组件接了确认窗才传：hook 以 onUnconfirmed 是否存在区分「交确认窗」与「维持旧行为」
-    onUnconfirmed: onRegenUnconfirmed && ((i: number) => onRegenUnconfirmed(i)),
+    onUnconfirmed: onRegenUnconfirmed,
   });
   const dismissMut = useDismissFrameRegen(taskId);
   // PR3：放弃重生二次确认（文案明确“沿用重生前的画面”）

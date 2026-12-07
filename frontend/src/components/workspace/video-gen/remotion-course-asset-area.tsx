@@ -105,11 +105,13 @@ export function RemotionCourseAssetArea({
   // 三个回调同一 hook 实例：缺 onMutate 则父页面不会登记 pending、缓存不清旧状态，
   // 「首见 running」会把 202 刚回传的 mode 覆盖掉。
   const regenMut = useRegenerateFrame(taskId, {
-    onMutate: (i) => onRegenStart?.(i),
-    onSyncError: (i) => onRegenSyncError?.(i),
-    onAccepted: (i, accepted) => onRegenAccepted?.(i, accepted),
+    // 父组件回调原样交给 hook，不包箭头：包装靠「隐式返回」带值，改成块体会静默丢掉返回值而 tsc 不报错
+    //（与 video-gen-frame-ops-panel.tsx 同一修法，守卫见 video-gen-frame-ops-panel-contract.dom.test.tsx）
+    onMutate: onRegenStart,
+    onSyncError: onRegenSyncError,
+    onAccepted: onRegenAccepted,
     // 只有父组件接了确认窗才传：hook 以 onUnconfirmed 是否存在区分「交确认窗」与「维持旧行为」
-    onUnconfirmed: onRegenUnconfirmed && ((i: number) => onRegenUnconfirmed(i)),
+    onUnconfirmed: onRegenUnconfirmed,
   });
   // 点击 → 下一次轮询返回 running 之间的窗口：按钮保持禁用（服务端写 running 后 regenPending 接管；
   // 同步失败 isError 关窗）。以点击时该帧的 regen_state_at 为锚：服务端一写状态它就变
