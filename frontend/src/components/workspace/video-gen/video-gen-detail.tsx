@@ -67,11 +67,14 @@ import { parseUnavailableFrames } from "@/core/video-gen/recomposeError";
 import {
   ACCEPT_CONFIRM_WINDOW_MS,
   clearFrameRegenState,
+  confirmDeadlineVerdict,
   hasRunningRegen,
   isAcceptedAfterBaseline,
   isRegenResolved,
   isRegenTimedOut,
   regenBlockReasonFor,
+  shouldNudgeConfirmRead,
+  type AcceptGate,
 } from "@/core/video-gen/regenTrack";
 import { recomposeActionFor } from "@/core/video-gen/resume-actions";
 import {
@@ -260,14 +263,13 @@ export function VideoGenDetailPage() {
   // 本地 300s 已超时提示过的帧：不再重复提示、不被「首见 running」重新计时，但轮询仍跟到服务端终态
   //（done/error 到达照常结案）；用户对本帧再次发起重生时清除（新一轮重新计时）
   const regenTimedOutRef = useRef(new Set<number>());
-  // 2026-12-04 D3 受理确认窗：POST 响应丢失的帧 → 点击时 regen_state_at 基线 + 10 秒确认期限。
-  const regenConfirmRef = useRef(
-    new Map<number, { baselineAt: string | undefined; deadline: number }>(),
-  );
+  // 受理闸门（2026-12-07 加固批 D2/D3/D7，由原「受理确认窗」升级；与分镜页预览同一套规则）：
+  // **点击即武装、无期限**——覆盖「点击 → 202」的 POST 在途窗口；10 秒确认期限只在 POST 非 4xx 失败后才补在条目上。
+  const regenGateRef = useRef(new Map<number, AcceptGate>());
   const regenClickBaselineRef = useRef(new Map<number, string | undefined>());
-  // OCR R4：点击瞬间的 visual_committed 快照——确认窗首次回读已是本轮终态（快速轮次在两次轮询间走完）
+  // OCR R4：点击瞬间的 visual_committed 快照——闸门首个回读已是本轮终态（快速轮次在两次轮询间走完）
   // 时用它当「本轮起点」；终态里的 visual_committed 已被本轮写成 true，拿现值会把 false→true 翻转判没。
-  // 只用于确认窗的「已终态」路径：running 路径仍以首见 running 的 visual_committed 为起点（后端此时写 false）。
+  // 只用于闸门的「已终态」路径：running 路径仍以首见 running 的 visual_committed 为起点（后端此时写 false）。
   const regenClickCommittedRef = useRef(
     new Map<number, boolean | null | undefined>(),
   );
@@ -279,44 +281,78 @@ export function VideoGenDetailPage() {
   const regenConfirmTimersRef = useRef(
     new Map<number, ReturnType<typeof setTimeout>>(),
   );
-  const dropRegenConfirm = useCallback((idx: number) => {
-    regenConfirmRef.current.delete(idx);
+  const dropRegenGate = useCallback((idx: number) => {
+    regenGateRef.current.delete(idx);
     clearTimeout(regenConfirmTimersRef.current.get(idx));
     regenConfirmTimersRef.current.delete(idx);
   }, []);
+  /** 该帧此刻是否仍被本页跟踪（点击登记的，或本地超时提示后仍跟到服务端终态的）。回调据此判断要不要接管这次 202 / 失败。 */
+  const isRegenTracked = useCallback(
+    (idx: number) =>
+      regenSeenAtRef.current.has(idx) || regenTimedOutRef.current.has(idx),
+    [],
+  );
   const trackRegen = useCallback(
     (i: number) => {
       regenSeenAtRef.current.set(i, Date.now());
       regenTimedOutRef.current.delete(i);
       regenModeRef.current.delete(i);
-      dropRegenConfirm(i);
+      // P0-2b / P3-2（2026-12-07 加固批）：清上一轮的锚点与 committed 起点。超时 / 4xx 释放路径不清它们——
+      // 残留锚点会让下一轮点击直接结在上一轮终态上，残留的 committed 起点会让「画面已更新」被判成 false。
+      regenStartedAtRef.current.delete(i);
+      regenCommittedStartRef.current.delete(i);
+      dropRegenGate(i);
       {
-        // 2026-12-04 D3：点击时的时间戳基线——下面的乐观清空会抹掉它，须先记。只用于受理确认窗的严格大于，
-        // 不传给 isRegenResolved（其 ≥ 会把上一轮终态当本轮）。
-        const before = qc
+        const cachedFrames = qc
           .getQueryData<StoryboardData>([STORYBOARD_KEY, params.taskId])
           ?.frames?.find((fr) => fr.index === i);
-        regenClickBaselineRef.current.set(i, before?.regen_state_at);
-        // OCR R4：同一时刻的画面提交快照——确认窗首个回读已是终态时用它判本轮是否提交了画面。
-        regenClickCommittedRef.current.set(i, before?.visual_committed);
-        // D4：帧数 + 身份快照——在途删帧导致重排时判「该 index 是否还是点击时的那一帧」
         const allFrames = qc.getQueryData<StoryboardData>([
           STORYBOARD_KEY,
           params.taskId,
         ])?.frames;
+        // 2026-12-04 D3：点击时的时间戳基线——下面的乐观清空会抹掉它，须先记。只用于受理闸门的严格大于，
+        // 不传给 isRegenResolved（其 ≥ 会把上一轮终态当本轮）。
+        regenClickBaselineRef.current.set(i, cachedFrames?.regen_state_at);
+        // OCR R4：同一时刻的画面提交快照——闸门首个回读已是终态时用它判本轮是否提交了画面。
+        regenClickCommittedRef.current.set(i, cachedFrames?.visual_committed);
+        // D4：帧数 + 身份快照——在途删帧导致重排时判「该 index 是否还是点击时的那一帧」
         regenFrameSnapRef.current.set(i, snapshotFrame(allFrames, i));
+        // D2：闸门自点击即武装（无期限）——POST 在途窗口内只认帧 running 或严格晚于点击基线的终态
+        regenGateRef.current.set(i, {
+          baselineAt: cachedFrames?.regen_state_at,
+        });
       }
       qc.setQueryData<StoryboardData>([STORYBOARD_KEY, params.taskId], (old) =>
         clearFrameRegenState(old, i),
       );
       trackRegenRaw(i);
     },
-    [qc, params.taskId, trackRegenRaw, dropRegenConfirm],
+    [qc, params.taskId, trackRegenRaw, dropRegenGate],
   );
+  // 重生结案的统一收口（与分镜页 settlePreview 同口径）：清该帧全部跟踪状态 + 释放 pending——
+  // 结案 effect 各分支与同步 4xx 的 onSyncError 共用（给结案路径补清理时只改这一处）。
+  const forgetRegen = useCallback(
+    (idx: number) => {
+      regenStartedAtRef.current.delete(idx);
+      regenSeenAtRef.current.delete(idx);
+      regenModeRef.current.delete(idx);
+      regenCommittedStartRef.current.delete(idx);
+      regenTimedOutRef.current.delete(idx);
+      dropRegenGate(idx);
+      regenClickBaselineRef.current.delete(idx);
+      regenClickCommittedRef.current.delete(idx);
+      regenFrameSnapRef.current.delete(idx);
+      releaseRegen(idx);
+    },
+    [dropRegenGate, releaseRegen],
+  );
+  // 2026-12-07 加固批 D2：202 受理。started_at 非空 → 写本轮锚点、解除闸门；为 null（already_running 读不到
+  // running 时间戳——批量配音入口一次性登记全部目标帧、running 由后台逐帧写，没轮到的帧仍带上一轮终态；或旧后端）→
+  // **保留闸门、不写锚点、不设期限**，继续按点击基线等。修前写 undefined 锚点 = 退回「任一终态即结案」。
+  // 父组件已不再跟踪该帧（帧在 POST 在途期间被删 / 已收口）→ 返回 false，hook 据此跳过该次 toast。
   const trackRegenAccepted = useCallback(
-    (i: number, accepted: RegenAccepted) => {
-      // already_running 的 started_at 可能为 null（后端不可读）→ 不判代，任一终态释放
-      regenStartedAtRef.current.set(i, accepted.started_at ?? undefined);
+    (i: number, accepted: RegenAccepted): boolean => {
+      if (!isRegenTracked(i)) return false;
       // committed 起始值不在这里取：onMutate 已把缓存里该帧清空，读到的一定是 undefined——
       // 改由首见 effect 在首次从服务端看到 running 时记录
       regenTimedOutRef.current.delete(i);
@@ -324,42 +360,26 @@ export function VideoGenDetailPage() {
         i,
         accepted.status === "started" ? accepted.mode : undefined,
       );
-      dropRegenConfirm(i);
-      regenClickBaselineRef.current.delete(i);
-      regenClickCommittedRef.current.delete(i);
+      if (accepted.started_at) {
+        regenStartedAtRef.current.set(i, accepted.started_at);
+        dropRegenGate(i);
+        regenClickBaselineRef.current.delete(i);
+        regenClickCommittedRef.current.delete(i);
+      }
+      return true;
     },
-    [dropRegenConfirm],
+    [dropRegenGate, isRegenTracked],
   );
-  // 2026-12-04 D3：POST 响应丢失（网络失败 / 5xx）——服务端可能已受理，不释放；开 10 秒受理确认窗，释放 effect 在
-  // 每次数据更新与时钟 tick 复核：running 或严格晚于点击基线的终态 → 已受理；到期仍无变化 → 释放并提示失败。
-  const handleRegenUnconfirmed = useCallback(
-    (i: number) => {
-      // 同帧重复开窗（mutation 重试 / 父组件重复触发）：先清掉旧期限的定时器，
-      // 否则旧句柄被覆盖后无人清理，到期会在已结案后白推进一次时钟。
-      dropRegenConfirm(i);
-      regenConfirmRef.current.set(i, {
-        baselineAt: regenClickBaselineRef.current.get(i),
-        deadline: Date.now() + ACCEPT_CONFIRM_WINDOW_MS,
-      });
-      // 期限那一刻精确唤醒时钟，不靠 5s tick 的相位
-      regenConfirmTimersRef.current.set(
-        i,
-        setTimeout(() => setRegenClock(Date.now()), ACCEPT_CONFIRM_WINDOW_MS),
-      );
-    },
-    [dropRegenConfirm],
-  );
-  // 2026-12-04 R3 评审：同步 4xx 释放走 onSyncError，不经过下方结案 effect 的清理分支——
-  // 在这里把确认窗与点击基线一并清掉，与分镜页 settlePreview 同口径收口（防基线残留到下次点击）。
+  // 2026-12-04 R3 评审 + 2026-12-07 加固批：同步 4xx 释放走 onSyncError，不经过下方结案 effect 的清理分支——
+  // 在这里把全部跟踪状态一并清掉（防锚点 / committed 起点残留到下次点击）。返回收口前是否仍在跟踪：hook 据此
+  // 决定该不该弹 toast（帧已不在跟踪时不弹）。
   const releaseRegenSync = useCallback(
-    (i: number) => {
-      dropRegenConfirm(i);
-      regenClickBaselineRef.current.delete(i);
-      regenClickCommittedRef.current.delete(i);
-      regenFrameSnapRef.current.delete(i);
-      releaseRegen(i);
+    (i: number): boolean => {
+      const tracked = isRegenTracked(i);
+      forgetRegen(i);
+      return tracked;
     },
-    [dropRegenConfirm, releaseRegen],
+    [isRegenTracked, forgetRegen],
   );
   // FP1-10: draft 任务音频在后台生成——audioGenerating=false 时也要轮询到就绪，
   // 否则详情页 AudioPreviewBar 永远显示「旁白音频未准备」。
@@ -367,7 +387,11 @@ export function VideoGenDetailPage() {
   // 批量重生配音在途（音频设置区发起）：逐帧 running 由它自己的 watcher 负责反馈，
   // 详情页不再把这些帧当「首见 running」逐帧跟踪（否则每帧弹一次成功、帧条反复刷新）
   const batchAudioRunning = task?.payload?.audio_regen_running === true;
-  const { data: storyboard } = useStoryboardWithAudioPolling(
+  const {
+    data: storyboard,
+    isFetching: storyboardFetching,
+    refetch: refetchStoryboard,
+  } = useStoryboardWithAudioPolling(
     showTimeline ? params.taskId : undefined,
     audioGenerating || task?.status === "draft",
     task?.status === "failed",
@@ -379,6 +403,47 @@ export function VideoGenDetailPage() {
       hasRunningRegen(
         qc.getQueryData<StoryboardData>([STORYBOARD_KEY, params.taskId]),
       ),
+  );
+  // D3 / D7：由闸门显式发起一次回读，并只在其**成功完成**时记到条目上——结案 effect 的到期判定只认「起算之后
+  // 真打到服务端并拿到响应」的回读（同分镜页 nudgeConfirmRead）。
+  const nudgeRegenConfirmRead = useCallback(
+    (idx: number, gate: AcceptGate) => {
+      void refetchStoryboard().then((result) => {
+        // 期限已被重置 / 帧已收口：这次回读不属于当前条目；回读失败不算「成功回读」
+        if (regenGateRef.current.get(idx) !== gate || result.isError) return;
+        gate.readDoneAt = Date.now();
+        // 数据未变时也要让结案 effect 立即复核。时钟单调递增（同分镜页 nudgeConfirmRead）：原样写 Date.now()
+        // 可能与时钟刚 tick 完的 state 相同 → React bail out、effect 不复核，判定被拖到下一拍。
+        setRegenClock((prev) => Math.max(Date.now(), prev + 1));
+      });
+    },
+    [refetchStoryboard],
+  );
+  // 2026-12-04 D3 + 2026-12-07 加固批：POST 响应丢失（网络失败 / 5xx）——服务端可能已受理，不释放；在已有闸门
+  // 条目上补 10 秒确认期限，期限**自此刻起算**（不自点击起算）。结案 effect 在每次数据更新与时钟 tick 复核：
+  // running 或严格晚于点击基线的终态 → 已受理；到期（按 D7）仍无变化 → 释放并提示失败。
+  const handleRegenUnconfirmed = useCallback(
+    (i: number): boolean => {
+      if (!isRegenTracked(i)) return false;
+      // 同帧重复开窗（mutation 重试 / 父组件重复触发）：先清掉旧期限的定时器，
+      // 否则旧句柄被覆盖后无人清理，到期会在已结案后白推进一次时钟。
+      dropRegenGate(i);
+      const deadlineFrom = Date.now();
+      const gate: AcceptGate = {
+        baselineAt: regenClickBaselineRef.current.get(i),
+        deadlineFrom,
+        deadline: deadlineFrom + ACCEPT_CONFIRM_WINDOW_MS,
+      };
+      regenGateRef.current.set(i, gate);
+      // 期限那一刻精确唤醒时钟，不靠 5s tick 的相位
+      regenConfirmTimersRef.current.set(
+        i,
+        setTimeout(() => setRegenClock(Date.now()), ACCEPT_CONFIRM_WINDOW_MS),
+      );
+      nudgeRegenConfirmRead(i, gate);
+      return true;
+    },
+    [dropRegenGate, nudgeRegenConfirmRead, isRegenTracked],
   );
   // 2026-10-20 Task 4：帧数走服务端摘要（盘面 storyboard），镜头数来自渲染 manifest。
   const storyboardCounts = resolveStoryboardCounts(task, storyboard);
@@ -555,32 +620,24 @@ export function VideoGenDetailPage() {
           idx,
         )
       ) {
-        regenStartedAtRef.current.delete(idx);
-        regenSeenAtRef.current.delete(idx);
-        regenModeRef.current.delete(idx);
-        regenCommittedStartRef.current.delete(idx);
-        regenTimedOutRef.current.delete(idx);
-        dropRegenConfirm(idx);
-        regenClickBaselineRef.current.delete(idx);
-        regenClickCommittedRef.current.delete(idx);
-        regenFrameSnapRef.current.delete(idx);
-        releaseRegen(idx);
+        forgetRegen(idx);
         continue;
       }
-      // 2026-12-04 D3 受理确认窗：POST 响应丢失的帧只认 running、或严格晚于点击基线的终态（isAcceptedAfterBaseline）；
-      // 回读到与点击时相同的上一轮终态不得结案（修前立即释放、结果要刷新才看到）。到期仍无变化 → 释放并提示失败。
-      const confirm = regenConfirmRef.current.get(idx);
-      if (confirm) {
+      // 受理闸门（2026-12-07 加固批 D2；POST 在途、already_running 无时间戳、失败后的确认期限内都在闸门里）：
+      // 只认 running、或严格晚于点击基线的终态（isAcceptedAfterBaseline）——回读到与点击时相同的上一轮终态不得结案
+      // （修前「点击 → 202」窗口没有锚点，一次落地的旧终态回读就结案）。
+      let gated = false;
+      const gate = regenGateRef.current.get(idx);
+      if (gate) {
         if (
           isAcceptedAfterBaseline(
             { state: f.regen_state, at: f.regen_state_at },
-            confirm.baselineAt,
+            gate.baselineAt,
           )
         ) {
-          // 已受理：以这次读到的时间戳为锚转正常跟踪；模式未知（没有 202），committed 起始值按首见 running 记
-          dropRegenConfirm(idx);
+          // 已受理：以这次读到的时间戳为锚转正常跟踪；模式未知（没有 202）时 committed 起始值按首见 running 记
+          dropRegenGate(idx);
           regenStartedAtRef.current.set(idx, f.regen_state_at ?? undefined);
-          regenModeRef.current.set(idx, undefined);
           if (!regenCommittedStartRef.current.has(idx)) {
             // 已终态（快速轮次在两次轮询间走完）时 f.visual_committed 已被本轮写成 true，不能当起点；
             // 用点击瞬间的快照（running 时服务端刚写 false，维持首见 running 口径）。
@@ -592,36 +649,15 @@ export function VideoGenDetailPage() {
             );
           }
           // 已终态则紧接下面按本轮结案并提示；running 则继续跟踪
-        } else if (regenClock >= confirm.deadline) {
-          dropRegenConfirm(idx);
-          regenClickBaselineRef.current.delete(idx);
-          regenClickCommittedRef.current.delete(idx);
-          regenFrameSnapRef.current.delete(idx);
-          regenStartedAtRef.current.delete(idx);
-          regenSeenAtRef.current.delete(idx);
-          regenModeRef.current.delete(idx);
-          regenCommittedStartRef.current.delete(idx);
-          releaseRegen(idx);
-          toast.error(`帧 ${idx + 1} 重新生成请求未送达，请重试`);
-          continue;
         } else {
-          continue; // 等下一次数据更新 / 时钟 tick 复核
+          gated = true; // 等下一次数据更新 / 时钟 tick 复核（5 分钟兜底与确认期限在下方统一处理）
         }
       }
-      if (isRegenResolved(f, regenStartedAtRef.current.get(idx))) {
+      if (!gated && isRegenResolved(f, regenStartedAtRef.current.get(idx))) {
         // 先取后删：起始 committed 要留给下面的判据用（修前先 delete 再 get，守卫恒为真）
         const mode = regenModeRef.current.get(idx);
         const committedStart = regenCommittedStartRef.current.get(idx);
-        regenStartedAtRef.current.delete(idx);
-        regenSeenAtRef.current.delete(idx);
-        regenModeRef.current.delete(idx);
-        regenCommittedStartRef.current.delete(idx);
-        regenTimedOutRef.current.delete(idx);
-        dropRegenConfirm(idx);
-        regenClickBaselineRef.current.delete(idx);
-        regenClickCommittedRef.current.delete(idx);
-        regenFrameSnapRef.current.delete(idx);
-        releaseRegen(idx);
+        forgetRegen(idx);
         // 画面是否本轮提交：audio_only 一定没有；其余看数据（PR1 与 done 同次写 visual_committed）
         // 模式已知：audio_only 一定没更新画面，其余看 committed；模式未知：只认「起始明确为 false →
         // 终态 true」的翻转——起始已为 true（跨轮次残留）或未知（轮次在两次轮询间走完、从未以 running
@@ -664,19 +700,40 @@ export function VideoGenDetailPage() {
       if (isRegenTimedOut(seenAt, regenClock)) {
         regenSeenAtRef.current.delete(idx);
         regenTimedOutRef.current.add(idx);
-        dropRegenConfirm(idx);
+        dropRegenGate(idx);
         regenClickBaselineRef.current.delete(idx);
         regenClickCommittedRef.current.delete(idx);
         releaseRegen(idx);
         // 本地等待超时：明确提示可重试；轮询继续跟到服务端终态（后端 stale 折算为 10 分钟）
         toast.warning(`帧 ${idx + 1} 等待超时，可重试`);
+        continue;
+      }
+      // 带确认期限的闸门到期按 D7 判定：ⓐ 已有起算后的成功回读 → 判；ⓑ 有回读在途 → 顺延；
+      // ⓒ 距起算超 30 秒 → 判（网络不可用兜底）；ⓓ 其余 → 触发一次回读并等待。
+      if (gated && gate?.deadline !== undefined) {
+        const read = {
+          readDoneAt: gate.readDoneAt,
+          readInFlight: storyboardFetching,
+        };
+        if (confirmDeadlineVerdict(gate, regenClock, read) === "undelivered") {
+          forgetRegen(idx);
+          toast.error(`帧 ${idx + 1} 重新生成请求未送达，请重试`);
+          continue;
+        }
+        if (shouldNudgeConfirmRead(gate, regenClock, read)) {
+          gate.nudgedAt = regenClock;
+          nudgeRegenConfirmRead(idx, gate);
+        }
       }
     }
   }, [
     storyboard,
     regenPending,
     releaseRegen,
-    dropRegenConfirm,
+    forgetRegen,
+    dropRegenGate,
+    nudgeRegenConfirmRead,
+    storyboardFetching,
     qc,
     params.taskId,
     regenClock,

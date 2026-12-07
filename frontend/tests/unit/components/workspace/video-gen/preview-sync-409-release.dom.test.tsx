@@ -468,18 +468,42 @@ describe("分镜页单帧预览：按轮次结案 + 受理确认窗 + 预览时�
     expect(h.toastSuccess).toHaveBeenCalledWith("分镜 1 画面已更新");
   });
 
-  it("⑥ 旧后端兼容腿：202 成功但无 started_at、帧终态无 preview_state_at → 终态即结案", async () => {
+  // 2026-12-07 加固批 D2：202 不带 started_at（旧后端 / already_running 读不到时间戳）不再写 null 锚点——
+  // 那等于退回「任一终态即结案」。闸门保留，只认帧 running 或严格晚于点击基线的终态。
+  it("⑥ 旧后端 202 无 started_at：闸门保留——回读到无时间戳的上一轮终态不结案（不假成功），由 5 分钟兜底释放", async () => {
     h.board = board([
       frame(0, { visual_url: "http://x/batch0.png", preview_state: "done" }),
-    ]); // 旧后端终态：无时间戳
+    ]); // 无时间戳终态
     await mount();
     vi.mocked(previewFrame).mockResolvedValueOnce({ status: "started" }); // 旧后端：无 started_at
 
     await clickPreview(0);
+    await advance(3000); // 回读到无时间戳的上一轮 done
 
-    // 回读到旧后端的终态（无时间戳）→ 旧语义结案（无确认窗时兼容腿生效）
+    expect(isTracked(0)).toBe(true); // 修前：写 null 锚点 → 任一终态即结案并弹「画面已更新」
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+
+    await advance(310_000); // 越过 5 分钟兜底（判定为严格大于）
     expect(isTracked(0)).toBe(false);
-    expect(h.toastSuccess).toHaveBeenCalledWith("分镜 1 画面已更新");
+    expect(h.toastError).toHaveBeenCalledWith(TIMEOUT_TEXT);
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it("⑥' 旧后端（无状态机）202 无 started_at + 旧后端写回新图（指纹变化）→ 按指纹腿结案并提示升级", async () => {
+    h.board = board([frame(0, { visual_url: "http://x/old0.png" })]); // 旧后端：从不写 preview_state
+    await mount();
+    vi.mocked(previewFrame).mockResolvedValueOnce({ status: "started" });
+
+    await clickPreview(0);
+    await advance(3000); // 回读：仍是旧图、无状态
+    expect(isTracked(0)).toBe(true);
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+
+    setServerFrame(0, { visual_url: "http://x/new0.png" }); // 旧后端直接写回新图（指纹变化、仍无状态）
+    await advance(3000);
+    expect(isTracked(0)).toBe(false);
+    expect(h.toastError).toHaveBeenCalledWith("后端需升级以获得预览状态跟踪");
+    expect(h.toastSuccess).not.toHaveBeenCalled();
   });
 
   it("⑦ 服务端后台丢失（数据一直是 running 不变）→ 5 分钟兜底按时触发，不空转", async () => {
@@ -581,7 +605,8 @@ describe("分镜页单帧预览：按轮次结案 + 受理确认窗 + 预览时�
     expect(h.toastError).not.toHaveBeenCalledWith(TIMEOUT_TEXT);
   });
 
-  // ── 2026-12-07 加固批 Task B：帧漂移判据（D4）/ 数据已加载判据（D5） ──────────────────────
+  // ── 2026-12-07 加固批 Task B：受理闸门自点击生效（D2）/ 期限只在 POST 失败后起算（D3）/
+  //    帧漂移判据（D4）/ 数据已加载判据（D5）/ 到期判定（D7） ─────────────────────────────
 
   type Accepted = Awaited<ReturnType<typeof previewFrame>>;
 
@@ -612,6 +637,86 @@ describe("分镜页单帧预览：按轮次结案 + 受理确认窗 + 预览时�
       preview_state: "done",
       preview_state_at: T_OLD,
     });
+
+  it("B① 点击→202 在途：窗口内落地一次旧终态回读 → 不结案、不弹「画面已更新」；202 后按本轮结案一次", async () => {
+    await mount(); // 帧 0 = 上一轮 done（T_OLD）
+    const post = deferredPost();
+    vi.mocked(previewFrame).mockReturnValueOnce(post.promise);
+
+    await clickPreview(0);
+    expect(isTracked(0)).toBe(true);
+
+    await advance(3000); // POST 往返期间落地一次轮询：服务端仍是上一轮 done
+    expect(isTracked(0)).toBe(true); // 修前：无锚点 → 任一终态即结案
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+    expect(h.toastError).not.toHaveBeenCalled();
+
+    await resolvePost(post, { status: "started", started_at: T_RUN });
+    expect(isTracked(0)).toBe(true);
+
+    setServerFrame(0, {
+      preview_state: "done",
+      preview_state_at: T_END,
+      visual_url: "http://x/new0.png",
+    });
+    await advance(3000);
+    expect(isTracked(0)).toBe(false);
+    expect(h.toastSuccess).toHaveBeenCalledTimes(1);
+    expect(h.toastSuccess).toHaveBeenCalledWith("分镜 1 画面已更新");
+  });
+
+  it("B②a POST 很慢（远超 10 秒）但最终 202：全程不结案、不弹未送达 / 成功，最终按本轮正常结案一次", async () => {
+    await mount();
+    const post = deferredPost();
+    vi.mocked(previewFrame).mockReturnValueOnce(post.promise);
+
+    await clickPreview(0);
+    await advance(18_000); // POST 仍在途，期间多次回读到上一轮 done
+
+    expect(isTracked(0)).toBe(true);
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+    expect(h.toastError).not.toHaveBeenCalledWith(UNDELIVERED_TEXT); // 期限不得自点击起算
+
+    await resolvePost(post, { status: "started", started_at: T_RUN });
+    setServerFrame(0, { preview_state: "running", preview_state_at: T_RUN });
+    await advance(3000);
+    expect(isTracked(0)).toBe(true);
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+
+    setServerFrame(0, {
+      preview_state: "done",
+      preview_state_at: T_END,
+      visual_url: "http://x/new0.png",
+    });
+    await advance(3000);
+    expect(isTracked(0)).toBe(false);
+    expect(h.toastSuccess).toHaveBeenCalledTimes(1);
+    expect(h.toastError).not.toHaveBeenCalledWith(UNDELIVERED_TEXT);
+  });
+
+  it("B③ already_running + started_at=null：回读仍是旧终态（等于点击基线）→ 不得立即结案；晚于基线的 done 落地后结案并弹成功", async () => {
+    await mount(); // 帧 0 = 上一轮 done（T_OLD）
+    vi.mocked(previewFrame).mockResolvedValueOnce({
+      status: "already_running",
+      started_at: null,
+    });
+
+    await clickPreview(0); // onSuccess 后立即回读：仍是上一轮 done（preview_state_at == 点击基线）
+
+    expect(getStoryboard).toHaveBeenCalled();
+    expect(isTracked(0)).toBe(true); // 修前：写 null 锚点 → 旧终态即结案并弹成功
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+
+    setServerFrame(0, {
+      preview_state: "done",
+      preview_state_at: T_END,
+      visual_url: "http://x/new0.png",
+    });
+    await advance(3000);
+    expect(isTracked(0)).toBe(false);
+    expect(h.toastSuccess).toHaveBeenCalledTimes(1);
+    expect(h.toastSuccess).toHaveBeenCalledWith("分镜 1 画面已更新");
+  });
 
   it.each([
     [
@@ -660,25 +765,42 @@ describe("分镜页单帧预览：按轮次结案 + 受理确认窗 + 预览时�
     },
   );
 
-  it("B④b 预览在途（POST 未返回）时目标帧被删（index 消失）→ 静默收口、无 toast（守卫非 RED：修前已绿）", async () => {
-    await mount();
-    const post = deferredPost();
-    vi.mocked(previewFrame).mockReturnValueOnce(post.promise);
+  it.each([
+    ["202 已受理", "resolve"],
+    ["同步 4xx", "reject-4xx"],
+    ["网络失败", "reject-network"],
+  ] as const)(
+    "B④b 预览在途（POST 未返回）时目标帧被删（index 消失）→ 静默收口、无 toast；迟到的「%s」也不弹提示（收口本身为守卫：修前已绿）",
+    async (_label, outcome) => {
+      await mount();
+      const post = deferredPost();
+      vi.mocked(previewFrame).mockReturnValueOnce(post.promise);
 
-    await clickPreview(0);
-    h.board = board([]);
-    await advance(3000);
+      await clickPreview(0);
+      h.board = board([]);
+      await advance(3000);
 
-    expect(h.toastSuccess).not.toHaveBeenCalled();
-    expect(h.toastError).not.toHaveBeenCalled();
-    const settledCalls = vi.mocked(getStoryboard).mock.calls.length;
-    await advance(6000);
-    expect(vi.mocked(getStoryboard).mock.calls.length).toBe(settledCalls); // 已释放：不再轮询
+      expect(h.toastSuccess).not.toHaveBeenCalled();
+      expect(h.toastError).not.toHaveBeenCalled();
+      const settledCalls = vi.mocked(getStoryboard).mock.calls.length;
+      await advance(6000);
+      expect(vi.mocked(getStoryboard).mock.calls.length).toBe(settledCalls); // 已释放：不再轮询
 
-    await resolvePost(post, { status: "started", started_at: T_RUN }); // 迟到的 202：帧已不在跟踪
-    expect(h.toastSuccess).not.toHaveBeenCalled();
-    expect(h.toastError).not.toHaveBeenCalled();
-  });
+      // 迟到的响应：帧已不在跟踪——父组件回调返回 false，hook 不弹「生成失败」/「正在确认」
+      await act(async () => {
+        if (outcome === "resolve") {
+          post.resolve({ status: "started", started_at: T_RUN });
+        } else if (outcome === "reject-4xx") {
+          post.reject(new VideoApiError(CONFLICT_DETAIL, 409));
+        } else {
+          post.reject(new TypeError("Failed to fetch"));
+        }
+      });
+      await flush();
+      expect(h.toastSuccess).not.toHaveBeenCalled();
+      expect(h.toastError).not.toHaveBeenCalled(); // 修前：对已不跟踪的帧仍弹「预览图生成失败」/「正在确认」
+    },
+  );
 
   it("B④c 删前面的帧（帧数变化、该 index 已是另一帧）→ 静默收口、无 toast", async () => {
     h.board = board([doneFrame(0), doneFrame(1), doneFrame(2), doneFrame(3)]);
@@ -738,5 +860,97 @@ describe("分镜页单帧预览：按轮次结案 + 受理确认窗 + 预览时�
     await advance(3000);
     expect(isTracked(0)).toBe(false);
     expect(h.toastSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it("B⑥a 期限到期那刻恰有回读在途 → 不判未送达、顺延（拖过 30 秒硬上限仍顺延）；该次回读成功落地后才判定", async () => {
+    await mount();
+    vi.mocked(previewFrame).mockRejectedValueOnce(
+      new TypeError("Failed to fetch"),
+    );
+    // 失败之后发起的回读都挂在同一个 promise 上，直到用例放行
+    let releaseRead!: (value: unknown) => void;
+    const hanging = new Promise<unknown>((res) => {
+      releaseRead = res;
+    });
+    const stale = structuredClone(h.board);
+    vi.mocked(getStoryboard).mockImplementation(
+      () => hanging as Promise<StoryboardData>,
+    );
+
+    await clickPreview(0);
+    await advance(10_000); // 到期：起算后没有任何成功回读，且有一次回读在途
+
+    expect(isTracked(0)).toBe(true); // 修前：只看到期就判「未送达」
+    expect(h.toastError).not.toHaveBeenCalledWith(UNDELIVERED_TEXT);
+
+    await advance(25_000); // 距起算 35 秒、回读仍在途：30 秒硬上限只对「无在途回读」生效，继续顺延
+    expect(isTracked(0)).toBe(true);
+    expect(h.toastError).not.toHaveBeenCalledWith(UNDELIVERED_TEXT);
+
+    await act(async () => {
+      releaseRead(stale); // 在途的那次回读成功落地：仍是上一轮 done
+    });
+    await flush();
+    expect(isTracked(0)).toBe(false);
+    expect(h.toastError).toHaveBeenCalledWith(UNDELIVERED_TEXT);
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it("B⑥b 起算后回读一直失败（网络不可用）：到期不立刻判，距起算超 30 秒才判未送达", async () => {
+    await mount();
+    vi.mocked(previewFrame).mockRejectedValueOnce(
+      new TypeError("Failed to fetch"),
+    );
+    vi.mocked(getStoryboard).mockRejectedValue(
+      new TypeError("Failed to fetch"),
+    );
+
+    await clickPreview(0);
+    await advance(10_000); // 到期：无成功回读、无在途回读 → 触发一次回读并等待（不判）
+    expect(isTracked(0)).toBe(true);
+    expect(h.toastError).not.toHaveBeenCalledWith(UNDELIVERED_TEXT);
+
+    // 兜底：回读一直失败时不得连成「触发 → 失败 → 重跑 → 再触发」的风暴。这 4 秒里只有普通轮询
+    // （3 秒一次）。限频逻辑本身（每 5 秒至多一次）由 regenTrack 的 node 用例钉住——本桩同步失败，
+    // React 会把「在途 → 失败」合并成一次渲染，风暴在 dom 桩里形不成，这条断言区分不出有无限频。
+    const readsAtDeadline = vi.mocked(getStoryboard).mock.calls.length;
+    await advance(4_000);
+    expect(
+      vi.mocked(getStoryboard).mock.calls.length - readsAtDeadline,
+    ).toBeLessThanOrEqual(2);
+
+    await advance(11_000); // 距起算 25 秒：仍在等
+    expect(isTracked(0)).toBe(true);
+    expect(h.toastError).not.toHaveBeenCalledWith(UNDELIVERED_TEXT);
+
+    await advance(10_000); // 距起算 35 秒：网络不可用兜底
+    expect(isTracked(0)).toBe(false);
+    expect(h.toastError).toHaveBeenCalledWith(UNDELIVERED_TEXT);
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it("B⑥c 起算时那次回读失败、随后网络恢复：普通轮询成功不计入，到期后由闸门再触发一次回读，拿到成功回读即判（不等满 30 秒）", async () => {
+    await mount();
+    vi.mocked(previewFrame).mockRejectedValueOnce(
+      new TypeError("Failed to fetch"),
+    );
+    let networkDown = true;
+    vi.mocked(getStoryboard).mockImplementation(async () => {
+      if (networkDown) throw new TypeError("Failed to fetch");
+      return structuredClone(h.board) as StoryboardData;
+    });
+
+    await clickPreview(0);
+    expect(h.toastError).toHaveBeenCalledWith(CONFIRMING_TEXT);
+    networkDown = false; // 起算时那次显式回读已失败；之后的普通轮询成功，仍返回上一轮 done
+
+    await advance(9_000); // 到期前：期间几次成功的普通轮询都不是闸门发起的，不计入「成功回读」
+    expect(isTracked(0)).toBe(true);
+    expect(h.toastError).not.toHaveBeenCalledWith(UNDELIVERED_TEXT);
+
+    await advance(1_000); // 到期：闸门自己再触发一次回读 → 成功 → 判定
+    expect(isTracked(0)).toBe(false); // 修前（到期不再触发回读）：只能等满 30 秒硬上限
+    expect(h.toastError).toHaveBeenCalledWith(UNDELIVERED_TEXT);
+    expect(h.toastSuccess).not.toHaveBeenCalled();
   });
 });

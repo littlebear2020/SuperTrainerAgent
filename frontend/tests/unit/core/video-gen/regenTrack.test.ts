@@ -1,8 +1,12 @@
 import { describe, expect, test } from "vitest";
 
 import {
+  ACCEPT_CONFIRM_MAX_WAIT_MS,
+  ACCEPT_CONFIRM_READ_NUDGE_MS,
+  ACCEPT_CONFIRM_WINDOW_MS,
   canDismissRegen,
   clearFrameRegenState,
+  confirmDeadlineVerdict,
   hasRunningRegen,
   isAcceptedAfterBaseline,
   isRegenResolved,
@@ -13,6 +17,8 @@ import {
   isRegenRoundFresh,
   regenBlockReasonFor,
   regenFailureHint,
+  shouldNudgeConfirmRead,
+  type AcceptGate,
 } from "@/core/video-gen/regenTrack";
 import { recomposeActionFor } from "@/core/video-gen/resume-actions";
 import type { StoryboardData } from "@/core/video-gen/types";
@@ -366,5 +372,138 @@ describe("isAcceptedAfterBaseline（受理确认窗，2026-12-04 D3）", () => {
   test("无状态 / undefined 帧 → 未受理", () => {
     expect(isAcceptedAfterBaseline({}, base)).toBe(false);
     expect(isAcceptedAfterBaseline(undefined, base)).toBe(false);
+  });
+});
+
+describe("confirmDeadlineVerdict（受理闸门确认期限到期判定，2026-12-07 加固批 D7）", () => {
+  const from = 1_000_000;
+  const gate: AcceptGate = {
+    baselineAt: null,
+    deadlineFrom: from,
+    deadline: from + ACCEPT_CONFIRM_WINDOW_MS,
+  };
+  const due = gate.deadline ?? 0;
+  const read = (readDoneAt?: number, readInFlight = false) => ({
+    readDoneAt,
+    readInFlight,
+  });
+
+  test("未到期 → waiting（有无回读都一样：期限只在 POST 非 4xx 失败后起算 10 秒）", () => {
+    expect(confirmDeadlineVerdict(gate, from, read(from + 1))).toBe("waiting");
+    expect(confirmDeadlineVerdict(gate, due - 1, read())).toBe("waiting");
+  });
+
+  test("ⓐ 到期且有起算后的成功回读 → undelivered", () => {
+    expect(confirmDeadlineVerdict(gate, due, read(due))).toBe("undelivered");
+    expect(confirmDeadlineVerdict(gate, due, read(from))).toBe("undelivered");
+  });
+
+  test("起算之前的回读不算数（readDoneAt < deadlineFrom）→ 落到 ⓑ/ⓒ/ⓓ", () => {
+    expect(confirmDeadlineVerdict(gate, due, read(from - 1))).toBe("waiting");
+  });
+
+  test("ⓑ 到期、无成功回读、有回读在途 → waiting（顺延：回读慢不等于数据没变）", () => {
+    expect(confirmDeadlineVerdict(gate, due, read(undefined, true))).toBe(
+      "waiting",
+    );
+    // 距起算已超硬上限，但有回读在途 → 仍顺延
+    expect(
+      confirmDeadlineVerdict(
+        gate,
+        from + ACCEPT_CONFIRM_MAX_WAIT_MS + 1,
+        read(undefined, true),
+      ),
+    ).toBe("waiting");
+  });
+
+  test("ⓒ 到期、无成功回读、无在途回读、距起算超 30 秒 → undelivered（网络不可用兜底）", () => {
+    expect(
+      confirmDeadlineVerdict(gate, from + ACCEPT_CONFIRM_MAX_WAIT_MS, read()),
+    ).toBe("waiting"); // 恰好 30 秒：严格大于才判
+    expect(
+      confirmDeadlineVerdict(
+        gate,
+        from + ACCEPT_CONFIRM_MAX_WAIT_MS + 1,
+        read(),
+      ),
+    ).toBe("undelivered");
+  });
+
+  test("ⓓ 到期、无回读、无在途、未到硬上限 → waiting（由调用方触发一次回读）", () => {
+    expect(confirmDeadlineVerdict(gate, due, read())).toBe("waiting");
+  });
+
+  test("无期限的闸门条目（点击即武装、POST 在途 / already_running + null）→ 恒 waiting，不受时钟推进影响", () => {
+    const armed: AcceptGate = {
+      baselineAt: "2026-12-07T00:00:00.000000+00:00",
+    };
+    expect(confirmDeadlineVerdict(armed, from, read())).toBe("waiting");
+    expect(
+      confirmDeadlineVerdict(
+        armed,
+        from + ACCEPT_CONFIRM_MAX_WAIT_MS + 1,
+        read(),
+      ),
+    ).toBe("waiting");
+    // 只缺 deadlineFrom 同样不判（条目残缺时不得误报「未送达」）
+    expect(
+      confirmDeadlineVerdict({ baselineAt: null, deadline: due }, from, read()),
+    ).toBe("waiting");
+  });
+});
+
+describe("shouldNudgeConfirmRead（D7 ⓓ：到期后由闸门主动触发回读，按时钟节拍限频）", () => {
+  const from = 1_000_000;
+  const gate: AcceptGate = {
+    baselineAt: null,
+    deadlineFrom: from,
+    deadline: from + ACCEPT_CONFIRM_WINDOW_MS,
+  };
+  const due = gate.deadline ?? 0;
+  const read = (readDoneAt?: number, readInFlight = false) => ({
+    readDoneAt,
+    readInFlight,
+  });
+
+  test("未到期 → false", () => {
+    expect(shouldNudgeConfirmRead(gate, due - 1, read())).toBe(false);
+  });
+
+  test("已有起算后的成功回读 → false（不需要再读，交给 verdict 判定）", () => {
+    expect(shouldNudgeConfirmRead(gate, due, read(due))).toBe(false);
+  });
+
+  test("有回读在途 → false", () => {
+    expect(shouldNudgeConfirmRead(gate, due, read(undefined, true))).toBe(
+      false,
+    );
+  });
+
+  test("到期、从未触发过 → true（以起算时刻为限频基准：期限本身已 10 秒）", () => {
+    expect(shouldNudgeConfirmRead(gate, due, read())).toBe(true);
+  });
+
+  test("限频：距上次触发不足 5 秒 → false；满 5 秒 → true（回读失败时不连成风暴）", () => {
+    const nudged = { ...gate, nudgedAt: due };
+    expect(
+      shouldNudgeConfirmRead(
+        nudged,
+        due + ACCEPT_CONFIRM_READ_NUDGE_MS - 1,
+        read(),
+      ),
+    ).toBe(false);
+    expect(
+      shouldNudgeConfirmRead(
+        nudged,
+        due + ACCEPT_CONFIRM_READ_NUDGE_MS,
+        read(),
+      ),
+    ).toBe(true);
+  });
+
+  test("无期限的闸门条目 → false", () => {
+    expect(
+      shouldNudgeConfirmRead({ baselineAt: null }, from + 999_999, read()),
+    ).toBe(false);
   });
 });

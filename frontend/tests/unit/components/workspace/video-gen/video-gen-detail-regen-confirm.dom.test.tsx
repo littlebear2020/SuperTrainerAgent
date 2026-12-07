@@ -29,6 +29,7 @@ import {
 } from "@/core/video-gen/api";
 import type * as VideoGenApi from "@/core/video-gen/api";
 import type * as VideoGenHooks from "@/core/video-gen/hooks";
+import type { StoryboardData } from "@/core/video-gen/types";
 
 type RegenArgs = {
   frameIndex: number;
@@ -53,8 +54,12 @@ const START = Date.parse("2026-12-04T06:00:00Z");
 const T_OLD = "2026-12-04T05:00:00.000000+00:00";
 const T_RUN = "2026-12-04T05:10:00.000000+00:00";
 const T_END = "2026-12-04T05:10:30.123456+00:00";
+const T_RUN2 = "2026-12-04T05:20:00.000000+00:00";
+const T_END2 = "2026-12-04T05:20:30.123456+00:00";
 const CONFIRMING_TEXT = "网络异常，正在确认是否已受理…";
 const UNDELIVERED_TEXT = "帧 1 重新生成请求未送达，请重试";
+const TIMEOUT_HINT_TEXT = "帧 1 等待超时，可重试";
+const CONFLICT_409 = "该镜正在生成预览图，请等待完成后再重新生成画面";
 
 vi.mock("next/navigation", () => ({
   useParams: () => ({ taskId: "vg_1" }),
@@ -388,6 +393,317 @@ describe("详情页重生：POST 响应丢失的受理确认窗（2026-12-04 Tas
     expect(toast.success).not.toHaveBeenCalledWith("帧 1 重新生成完成");
   });
 
+  // ── 2026-12-07 加固批 Task B：受理闸门自点击生效（重生侧，与预览同一套规则） ───────────
+
+  type Accepted = Awaited<ReturnType<typeof regenerateFrame>>;
+
+  /** 手动可控的 POST：模拟「点击 → 202」在途窗口。 */
+  function deferredPost() {
+    let resolve!: (v: Accepted) => void;
+    let reject!: (e: unknown) => void;
+    const promise = new Promise<Accepted>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function thumbVersionKeys(): string[] {
+    return Object.keys(
+      (h.stripProps?.thumbVersions ?? {}) as Record<string, unknown>,
+    );
+  }
+
+  it("B②a' 重生 POST 很慢（远超 10 秒）但最终 202：全程不结案、不弹未送达 / 成功，最终按本轮正常结案一次", async () => {
+    await renderDetailAndSelectFrame0();
+    const post = deferredPost();
+    vi.mocked(regenerateFrame).mockReturnValueOnce(post.promise);
+
+    await clickRegen();
+    await advance(18_000); // POST 仍在途，期间多次回读到上一轮 done（T_OLD）
+
+    expect(regenPending()).toBe(true);
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalledWith(UNDELIVERED_TEXT); // 确认期限不得自点击起算
+    expect(toast.info).not.toHaveBeenCalled(); // 202 未到，不弹「已受理」
+
+    await act(async () => {
+      post.resolve({ status: "started", mode: "all", started_at: T_RUN });
+    });
+    await flush();
+    setServerFrame({
+      regen_state: "running",
+      regen_state_at: T_RUN,
+      visual_committed: false,
+    });
+    await advance(3000);
+    expect(regenPending()).toBe(true);
+    expect(toast.success).not.toHaveBeenCalled();
+
+    setServerFrame({
+      regen_state: "done",
+      regen_state_at: T_END,
+      visual_committed: true,
+    });
+    await advance(3000);
+    expect(regenPending()).toBe(false);
+    expect(toast.success).toHaveBeenCalledTimes(1);
+    expect(toast.success).toHaveBeenCalledWith("帧 1 画面已更新");
+    expect(toast.error).not.toHaveBeenCalledWith(UNDELIVERED_TEXT);
+  });
+
+  it("B③' 批量配音在途（该帧已登记、尚未开始，帧上仍是上一轮 done）：点重生 → 202 already_running + started_at=null → 不得按旧终态结案", async () => {
+    // 批量配音入口一次性登记全部目标帧，running 由后台逐帧写：没轮到的帧仍带上一轮终态。
+    // 此时该帧的 already_running 读不到 running 时间戳（started_at=null）。
+    h.taskQuery.data = { ...readyTask, payload: { audio_regen_running: true } };
+    await renderDetailAndSelectFrame0();
+    vi.mocked(regenerateFrame).mockResolvedValueOnce({
+      status: "already_running",
+      started_at: null,
+    });
+
+    await clickRegen(); // onSuccess 后立即回读：仍是上一轮 done（T_OLD）
+
+    expect(getStoryboard).toHaveBeenCalled();
+    expect(regenPending()).toBe(true); // 修前：写 undefined 锚点 → 旧终态即结案
+    expect(toast.success).not.toHaveBeenCalled();
+
+    setServerFrame({
+      regen_state: "running",
+      regen_state_at: T_RUN,
+      visual_committed: false,
+    }); // 批量轮到这一帧
+    await advance(3000);
+    expect(regenPending()).toBe(true); // 转正常跟踪
+
+    setServerFrame({
+      regen_state: "done",
+      regen_state_at: T_END,
+      visual_committed: true,
+    });
+    await advance(3000);
+    expect(regenPending()).toBe(false);
+    expect(toast.success).toHaveBeenCalledTimes(1);
+    expect(toast.success).toHaveBeenCalledWith("帧 1 画面已更新");
+    expect(thumbVersionKeys()).toEqual(["0"]); // 画面提交 → 破缩略图缓存
+  });
+
+  it("B⑦a 残留锚点不得让下一次点击结在上一轮终态上：超时释放 → 再点撞同步 409 释放 → 上一轮终态落地 → 第三次点击（POST 在途）不结案", async () => {
+    // 批量配音在途：关闭「首见 running」自动跟踪——否则它会在释放后把帧重新登记，顺带清掉残留锚点，
+    // 构造不出「帧已不在跟踪但锚点还在」的状态。
+    h.taskQuery.data = { ...readyTask, payload: { audio_regen_running: true } };
+    await renderDetailAndSelectFrame0();
+
+    // 第一轮：202 → 本地 5 分钟超时释放（修前超时路径不清锚点）
+    vi.mocked(regenerateFrame).mockResolvedValueOnce({
+      status: "started",
+      mode: "all",
+      started_at: T_RUN,
+    });
+    setServerFrame({
+      regen_state: "running",
+      regen_state_at: T_RUN,
+      visual_committed: false,
+    });
+    await clickRegen();
+    await advance(310_000); // 越过本地 5 分钟上限（判定为严格大于）
+    expect(toast.warning).toHaveBeenCalledWith(TIMEOUT_HINT_TEXT);
+    expect(regenPending()).toBe(false);
+
+    // 第二次点击撞上同步 409（如同镜预览在途）：立即释放。修前 4xx 释放路径不清锚点，
+    // 且这次点击清掉了 timedOut 跟踪——此后上一轮终态无人消费。
+    vi.mocked(regenerateFrame).mockRejectedValueOnce(
+      new VideoApiError(CONFLICT_409, 409),
+    );
+    await clickRegen();
+    expect(regenPending()).toBe(false);
+
+    // 上一轮随后在服务端完成：帧已不在跟踪，终态落地无人结案（修前锚点仍指向第一轮的 running）
+    setServerFrame({
+      regen_state: "done",
+      regen_state_at: T_END,
+      visual_committed: true,
+    });
+    await advance(3000);
+    expect(toast.success).not.toHaveBeenCalled();
+
+    // 第三次点击：POST 在途，轮询先返回上一轮 done
+    const post = deferredPost();
+    vi.mocked(regenerateFrame).mockReturnValueOnce(post.promise);
+    await clickRegen();
+    await advance(3000);
+    expect(regenPending()).toBe(true); // 修前：残留锚点（T_RUN）≤ 上一轮 done（T_END）→ 直接结案
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(thumbVersionKeys()).toEqual([]);
+
+    // 202 到达 → 读到本轮终态才结案，并刷新缩略图
+    await act(async () => {
+      post.resolve({ status: "started", mode: "all", started_at: T_RUN2 });
+    });
+    await flush();
+    setServerFrame({
+      regen_state: "running",
+      regen_state_at: T_RUN2,
+      visual_committed: false,
+    });
+    await advance(3000);
+    expect(regenPending()).toBe(true);
+
+    setServerFrame({
+      regen_state: "done",
+      regen_state_at: T_END2,
+      visual_committed: true,
+    });
+    await advance(3000);
+    expect(regenPending()).toBe(false);
+    expect(toast.success).toHaveBeenCalledTimes(1);
+    expect(toast.success).toHaveBeenCalledWith("帧 1 画面已更新");
+    expect(thumbVersionKeys()).toEqual(["0"]);
+  });
+
+  it("B⑦b 上一轮（配音）本地超时释放后残留的 committed 起点，不得让下一轮画面重生漏判「画面已更新」", async () => {
+    // 帧上的 visual_committed=true 是更早的画面重生留下的；上一轮是 audio_only（running 期间该值原样保留）
+    await renderDetailAndSelectFrame0();
+    vi.mocked(regenerateFrame).mockResolvedValueOnce({
+      status: "started",
+      mode: "audio_only",
+      started_at: T_RUN,
+    });
+    setServerFrame({
+      regen_state: "running",
+      regen_state_at: T_RUN,
+      visual_committed: true,
+    });
+    await clickRegen();
+    await advance(3000); // 首见 running：committed 起点 = true
+    await advance(310_000); // 本地 5 分钟超时释放（修前 committed 起点残留）
+    expect(toast.warning).toHaveBeenCalledWith(TIMEOUT_HINT_TEXT);
+
+    // 他处对该帧发起画面重生（running、committed=false）：本地仍在 timedOut 跟踪，不重记起点
+    setServerFrame({
+      regen_state: "running",
+      regen_state_at: T_RUN2,
+      visual_committed: false,
+    });
+    await advance(3000);
+
+    // 本页点重生加入这一轮：already_running（模式未知）+ started_at
+    vi.mocked(regenerateFrame).mockResolvedValueOnce({
+      status: "already_running",
+      started_at: T_RUN2,
+    });
+    await clickRegen();
+    expect(regenPending()).toBe(true);
+
+    setServerFrame({
+      regen_state: "done",
+      regen_state_at: T_END2,
+      visual_committed: true,
+    });
+    await advance(3000);
+    expect(regenPending()).toBe(false);
+    expect(toast.success).toHaveBeenCalledWith("帧 1 画面已更新"); // 修前：残留起点 true → 判「未更新画面」
+    expect(toast.success).not.toHaveBeenCalledWith("帧 1 重新生成完成");
+    expect(thumbVersionKeys()).toEqual(["0"]);
+  });
+
+  it.each([
+    ["202 已受理", "resolve"],
+    ["同步 4xx", "reject-4xx"],
+    ["网络失败", "reject-network"],
+  ] as const)(
+    "B·契约 父组件已不再跟踪该帧时 hook 跳过该次 toast：帧在 POST 在途期间被删 → 迟到的「%s」不弹任何提示",
+    async (_label, outcome) => {
+      await renderDetailAndSelectFrame0();
+      const post = deferredPost();
+      vi.mocked(regenerateFrame).mockReturnValueOnce(post.promise);
+
+      await clickRegen();
+      expect(regenPending()).toBe(true);
+
+      h.board = { ...storyboardWith(), frames: [] }; // 目标帧被删：index 消失 → 整体遗忘（静默）
+      await advance(3000);
+      // 帧列表为空后面板不再渲染（h.panelProps 停在旧值），改用「轮询已停」判断已遗忘
+      const settledCalls = vi.mocked(getStoryboard).mock.calls.length;
+      await advance(6000);
+      expect(vi.mocked(getStoryboard).mock.calls.length).toBe(settledCalls);
+
+      await act(async () => {
+        if (outcome === "resolve") {
+          post.resolve({ status: "started", mode: "all", started_at: T_RUN });
+        } else if (outcome === "reject-4xx") {
+          post.reject(new VideoApiError(CONFLICT_409, 409));
+        } else {
+          post.reject(new TypeError("Failed to fetch"));
+        }
+      });
+      await flush();
+      expect(toast.info).not.toHaveBeenCalled(); // 父组件返回 false → hook 不弹「已受理」
+      expect(toast.error).not.toHaveBeenCalled(); // …也不弹「重新生成失败」/「正在确认」
+      expect(toast.success).not.toHaveBeenCalled();
+    },
+  );
+
+  it("B⑥a' 期限到期那刻恰有回读在途 → 不判未送达、顺延（拖过 30 秒硬上限仍顺延）；该次回读成功落地后才判定", async () => {
+    await renderDetailAndSelectFrame0();
+    vi.mocked(regenerateFrame).mockRejectedValueOnce(
+      new TypeError("Failed to fetch"),
+    );
+    // 失败之后发起的回读都挂在同一个 promise 上，直到用例放行
+    let releaseRead!: (value: unknown) => void;
+    const hanging = new Promise<unknown>((res) => {
+      releaseRead = res;
+    });
+    const stale = structuredClone(h.board);
+    vi.mocked(getStoryboard).mockImplementation(
+      () => hanging as Promise<StoryboardData>,
+    );
+
+    await clickRegen();
+    expect(toast.error).toHaveBeenCalledWith(CONFIRMING_TEXT);
+    await advance(10_000); // 到期：起算后没有任何成功回读，且有一次回读在途
+
+    expect(regenPending()).toBe(true); // 修前：只看到期就判「未送达」
+    expect(toast.error).not.toHaveBeenCalledWith(UNDELIVERED_TEXT);
+
+    await advance(25_000); // 距起算 35 秒、回读仍在途：30 秒硬上限只对「无在途回读」生效，继续顺延
+    expect(regenPending()).toBe(true);
+    expect(toast.error).not.toHaveBeenCalledWith(UNDELIVERED_TEXT);
+
+    await act(async () => {
+      releaseRead(stale); // 在途的那次回读成功落地：仍是上一轮 done
+    });
+    await flush();
+    expect(regenPending()).toBe(false);
+    expect(toast.error).toHaveBeenCalledWith(UNDELIVERED_TEXT);
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("B⑥c' 起算时那次回读失败、随后网络恢复：普通轮询成功不计入，到期后由闸门再触发一次回读，拿到成功回读即判", async () => {
+    await renderDetailAndSelectFrame0();
+    vi.mocked(regenerateFrame).mockRejectedValueOnce(
+      new TypeError("Failed to fetch"),
+    );
+    let networkDown = true;
+    vi.mocked(getStoryboard).mockImplementation(async () => {
+      if (networkDown) throw new TypeError("Failed to fetch");
+      return structuredClone(h.board) as StoryboardData;
+    });
+
+    await clickRegen();
+    expect(toast.error).toHaveBeenCalledWith(CONFIRMING_TEXT);
+    networkDown = false; // 起算时那次显式回读已失败；之后的普通轮询成功，仍返回上一轮 done
+
+    await advance(9_000); // 到期前：期间几次成功的普通轮询都不是闸门发起的，不计入「成功回读」
+    expect(regenPending()).toBe(true);
+    expect(toast.error).not.toHaveBeenCalledWith(UNDELIVERED_TEXT);
+
+    await advance(1_000); // 到期：闸门自己再触发一次回读 → 成功 → 判定
+    expect(regenPending()).toBe(false);
+    expect(toast.error).toHaveBeenCalledWith(UNDELIVERED_TEXT);
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
   it("接线：真实面板把 onRegenUnconfirmed 透传给 useRegenerateFrame，详情页把确认窗回调传给面板", () => {
     const panelSrc = readFileSync(
       resolve(
@@ -398,6 +714,13 @@ describe("详情页重生：POST 响应丢失的受理确认窗（2026-12-04 Tas
     );
     // 只有父组件传了 onRegenUnconfirmed 才把 onUnconfirmed 交给 hook（hook 以它是否存在区分「交确认窗」与「维持旧行为」）
     expect(panelSrc).toMatch(/onUnconfirmed:\s*onRegenUnconfirmed &&/);
+    // 加固批：三路回调都要把父组件的返回值原样带回 hook（false = 父组件已不再跟踪 → hook 跳过该次 toast）
+    expect(panelSrc).toMatch(
+      /onSyncError:\s*\(i\) => onRegenSyncError\?\.\(i\)/,
+    );
+    expect(panelSrc).toMatch(
+      /onAccepted:\s*\(i, accepted\) => onRegenAccepted\?\.\(i, accepted\)/,
+    );
     const detailSrc = readFileSync(
       resolve(
         process.cwd(),
