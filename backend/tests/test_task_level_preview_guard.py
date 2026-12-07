@@ -32,8 +32,10 @@ def _clean_tables(monkeypatch):
     from app.gateway.routers import video_gen as router
     from app.gateway.video_gen import service as svc_mod
 
+    # 不做 getattr 兜底（2026-12-07 加固批 T-2）：路由若删掉 / 改名了任务级标记，兜底会让清理静默跳过、
+    # 下面所有 `tid not in _starting()` 断言对空集恒真——属性不在就让它在本夹具里直接 AttributeError。
     names = ("_preview_inflight", "_regen_inflight", "_preview_all_running", "_regen_visual_inflight", "_task_level_starting")
-    tables = [getattr(router, n) for n in names if hasattr(router, n)]
+    tables = [getattr(router, n) for n in names]
     for t in tables:
         t.clear()
     monkeypatch.setattr(svc_mod, "_inject_project_character_context", lambda *a, **k: None)
@@ -47,10 +49,10 @@ def _clean_tables(monkeypatch):
 
 
 def _starting() -> set:
-    """路由的任务级「启动中」标记（修前不存在 → 空集，让用例在各自行为点红而不是在夹具里 AttributeError）。"""
+    """路由的任务级「启动中」标记。直接访问：属性不存在就让用例在各自断言点 AttributeError，不退回空集。"""
     from app.gateway.routers import video_gen as router
 
-    return getattr(router, "_task_level_starting", set())
+    return router._task_level_starting
 
 
 def _stub_task_level(svc, *, side_effect=None) -> AsyncMock:
@@ -269,6 +271,44 @@ async def test_duplicate_task_level_request_rejected_before_service(tmp_path, en
     svc.recompose_task = svc.re_render_task = svc.resume_draft = AsyncMock(return_value={"ok": True})
     assert await _call_entry(entry, req, tid) == {"ok": True}
     assert tid not in _starting()
+
+
+# ── 任务级标记自身的生命周期（直接断言 _starting()，不经由 409 间接体现）──────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry,verb", _ENTRIES)
+@pytest.mark.parametrize("outcome", ["returns", "raises"])
+async def test_starting_marker_held_only_while_service_call_in_flight(tmp_path, entry, verb, outcome):
+    """任务级「启动中」标记：service 调用期间在位，service 返回或抛错后立即摘除。
+    直接对 `_starting()` 断言——删掉登记（`.add`）或摘除（`finally` 里的 `.discard`）本用例直接红。"""
+    tid = _slug(entry) + "_marker_" + outcome
+    svc, _task_dir = _svc(tmp_path, tid, [_fr(i) for i in range(3)], preview_provider=_GateProvider(), regen_provider=_GateProvider())
+    req = _make_route_request(svc)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def _hang(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        if outcome == "raises":
+            raise ValueError("任务正在处理中，请等待当前渲染完成后再试")
+        return {"ok": True}
+
+    _stub_task_level(svc, side_effect=_hang)
+    assert tid not in _starting(), "前提：调用前无标记"
+    call = asyncio.create_task(_call_entry(entry, req, tid))
+    try:
+        await asyncio.wait_for(entered.wait(), _WAIT)
+        assert tid in _starting(), "service 调用期间（管线尚未登记 _active_tasks）标记须在位"
+    finally:
+        release.set()
+        result = await asyncio.gather(call, return_exceptions=True)
+
+    assert tid not in _starting(), "service 返回 / 抛错后须摘除标记"
+    if outcome == "returns":
+        assert result == [{"ok": True}]
+    else:
+        assert isinstance(result[0], HTTPException) and result[0].status_code == 409
 
 
 # ── (d) 对照：配音在途不进新 guard；无预览在途时三入口行为不变 ─────────────────
