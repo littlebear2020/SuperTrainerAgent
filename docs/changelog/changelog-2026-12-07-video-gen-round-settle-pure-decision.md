@@ -65,6 +65,8 @@
 
 还原后核对：`git diff --stat` 与变异前一致，两个目录 `769 / 769` 全绿。
 
+评审第 1 轮后追加 **M19（穷举检查）**，见「评审处置」。
+
 ## 剩余重复与共享 hook 的评估
 
 本批只收「判定」。两页仍各有一份的是**有状态的管道**（行号为本批提交后的文件，两页归一化名字后比较）：
@@ -138,12 +140,20 @@
 
 ## 评审处置
 
-PR 创建后回填（规则：只修第 1 轮；第 2 轮起仅 `high` 必修，`medium` 顺手修或登记 backlog，`low` 批量登记；处置全部留痕）。
+规则：只修第 1 轮；第 2 轮起仅 `high` 必修，`medium` 顺手修或登记 backlog，`low` 批量登记；处置全部留痕。
+
+**第 1 轮**（head `93716b65`，CI 六项全部 SUCCESS：AI Code Review / Lint Check / Frontend Unit Tests / Quick Checks / E2E Tests / perf-budgets）：`OpenCodeReview found 1 issue(s)`，无 `high` / `medium`，1 条 `low`（maintainability）——**已修**。
+
+- **发现**：重生页的 `switch (decision.action)` 以 `default: break` 收尾；`RoundAction` 是封闭联合类型，将来 `decideRoundStep` 新增动作而页面没接时会被静默吞掉（等下一拍、难排查）。建议改成由编译器保证的穷举，两页统一。
+- **处置**：两页统一加 `never` 穷举检查（`default: { const _exhaustive: never = decision.action; return _exhaustive; }`）。重生页把到得了 `switch` 且这一拍不做事的动作显式列出（`legacy-update` / `wait`），`default` 只承接穷举检查；分镜页原本已列全七个 case（各自 `continue`），只追加带穷举检查的 `default`。运行时行为不变。
+- **守卫钉进 node 用例**：`roundSettle.test.ts` 的「验收」块新增两条源码级断言（两页各一条），先红（`Tests 2 failed | 32 passed (34)`）后绿。
+- **变异验证（M19）**：给 `RoundAction` 临时加一个新动作 → `pnpm exec tsc --noEmit` 两页各报一条 `TS2322: Type '"zzz-new-action"' is not assignable to type 'never'`（detail 754 / storyboard 1177）；按字节还原后 tsc exit 0。
+- 没有婉拒项、没有登记 backlog 的评审项。
 
 ## 验收记录
 
 - 基线（开工前，`919f240e`）`pnpm exec vitest run tests/unit/core/video-gen tests/unit/components/workspace/video-gen` → `90 文件 / 738 条`；直接驱动两页结案 effect 的五份安全网文件 27 / 21 / 6 / 2 / 2 条
-- node 终态 `pnpm exec vitest run tests/unit/core/video-gen/roundSettle.test.ts tests/unit/core/video-gen/regenTrack.test.ts tests/unit/core/video-gen/previewAll.test.ts` → `105 passed`（32 / 33 / 40）
+- node 终态 `pnpm exec vitest run tests/unit/core/video-gen/roundSettle.test.ts tests/unit/core/video-gen/regenTrack.test.ts tests/unit/core/video-gen/previewAll.test.ts` → `105 passed`（32 / 33 / 40）；评审第 1 轮后 → `107 passed`（34 / 33 / 40）
 - 两目录终态 `pnpm exec vitest run tests/unit/core/video-gen tests/unit/components/workspace/video-gen` → `Test Files 91 passed (91)` / `Tests 769 passed (769)`
 - 既有 dom 测试文件一行未改 `git diff --stat 919f240e HEAD -- 'frontend/src/**/*.dom.test.tsx' 'frontend/tests/**/*.dom.test.tsx'` → 空输出；全部测试文件的改动 `git diff --stat 919f240e HEAD -- frontend/tests frontend/src | grep -E 'test\.(ts|tsx)'` → 只有 `regenTrack.test.ts \| 7 -` 与新增的 `roundSettle.test.ts`
 - 变异 18 点 → 全部 KILLED（见「变异记录」）；还原后 `769 / 769`
@@ -157,7 +167,10 @@ PR 创建后回填（规则：只修第 1 轮；第 2 轮起仅 `high` 必修，
 - 双 lane 过载对照（基线 `919f240e` 与本分支同时各跑一套）→ 本分支 `229 passed` / `21 failed`；基线 `232 passed` / `18 failed`（全部是超时类）
 - `python3 scripts/check_docs_convention.py` → `OK 仓库治理约定全过（…）`，exit 0
 - 根 `make check`（后台）→ exit 0（ruff `All checks passed!` / `1380 files already formatted`；eslint `✖ 120 problems (0 errors, 120 warnings)`，均为存量；`All matched files use Prettier code style!`；knip 只有既有的 `Configuration hints (1)`；`i18n key 存活检测通过：829 个叶子全活。`）
-- PR CI（含 `e2e-tests`）→ PR 创建后回填
+- PR #98 CI，首次推送（head `93716b65`）→ 6 项全部 `COMPLETED/SUCCESS`（`review` / `e2e-tests` / `frontend-unit-tests` / `lint-frontend` / `quick-checks` / `perf-budgets`）
+- 评审第 1 轮修复后（本地）`pnpm exec vitest run tests/unit/core/video-gen tests/unit/components/workspace/video-gen` → `Test Files 91 passed (91)` / `Tests 771 passed (771)`（769 + 两条穷举守卫断言）；`pnpm exec tsc --noEmit` → exit 0；变异 M19 → 两页各 1 条 `TS2322`，KILLED
+- 评审第 1 轮修复后的前端门禁（后台）`pnpm check` → exit 0（eslint `✖ 120 problems (0 errors, 120 warnings)`，均为存量）；`pnpm test` → `Test Files 332 passed (332)` / `Tests 2736 passed (2736)`（2734 + 两条穷举守卫断言）；`make check` → exit 0（knip 只有既有的 `Configuration hints (1)`；`i18n key 存活检测通过：829 个叶子全活。`）
+- PR #98 CI，评审处置后的一次推送 → 结果见 PR #98 的 Checks（合入前核对：无失败项才合入）
 
 ## 未验证边界
 
