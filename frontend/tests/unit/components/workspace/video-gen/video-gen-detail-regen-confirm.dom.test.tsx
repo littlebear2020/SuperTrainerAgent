@@ -817,6 +817,36 @@ describe("详情页重生：POST 响应丢失的受理确认窗（2026-12-04 Tas
     expect(toast.success).not.toHaveBeenCalled();
   });
 
+  it("B⑥d' 到期前最后一次轮询之后服务端才写 running：开窗那次回读不算数，到期那刻由闸门再读一次 → 不误判未送达", async () => {
+    await renderDetailAndSelectFrame0();
+    vi.mocked(regenerateFrame).mockRejectedValueOnce(
+      new TypeError("Failed to fetch"),
+    );
+
+    await clickRegen(); // 开窗：立刻回读一次，拿到的仍是上一轮 done
+    await advance(9_000); // 3s / 6s / 9s 的轮询都还是上一轮 done
+    expect(regenPending()).toBe(true);
+
+    setServerFrame({
+      regen_state: "running",
+      regen_state_at: T_RUN,
+      visual_committed: false,
+    }); // 服务端此刻才写 running
+    await advance(1_000); // 到期：修前凭「开窗那次回读成功」直接判未送达
+    expect(regenPending()).toBe(true); // 修前：已受理的轮次被误判「未送达」并释放
+    expect(toast.error).not.toHaveBeenCalledWith(UNDELIVERED_TEXT);
+
+    setServerFrame({
+      regen_state: "done",
+      regen_state_at: T_END,
+      visual_committed: true,
+    });
+    await advance(3000);
+    expect(regenPending()).toBe(false);
+    expect(toast.success).toHaveBeenCalledTimes(1);
+    expect(toast.error).not.toHaveBeenCalledWith(UNDELIVERED_TEXT);
+  });
+
   it("接线：真实面板把 onRegenUnconfirmed 透传给 useRegenerateFrame，详情页把确认窗回调传给面板", () => {
     const panelSrc = readFileSync(
       resolve(

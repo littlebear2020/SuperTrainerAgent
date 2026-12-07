@@ -303,13 +303,11 @@ export function VideoGenDetailPage() {
       regenCommittedStartRef.current.delete(i);
       dropRegenGate(i);
       {
-        const cachedFrames = qc
-          .getQueryData<StoryboardData>([STORYBOARD_KEY, params.taskId])
-          ?.frames?.find((fr) => fr.index === i);
         const allFrames = qc.getQueryData<StoryboardData>([
           STORYBOARD_KEY,
           params.taskId,
         ])?.frames;
+        const cachedFrames = allFrames?.find((fr) => fr.index === i);
         // 2026-12-04 D3：点击时的时间戳基线——下面的乐观清空会抹掉它，须先记。只用于受理闸门的严格大于，
         // 不传给 isRegenResolved（其 ≥ 会把上一轮终态当本轮）。
         regenClickBaselineRef.current.set(i, cachedFrames?.regen_state_at);
@@ -406,14 +404,15 @@ export function VideoGenDetailPage() {
         qc.getQueryData<StoryboardData>([STORYBOARD_KEY, params.taskId]),
       ),
   );
-  // D3 / D7：由闸门显式发起一次回读，并只在其**成功完成**时记到条目上——结案 effect 的到期判定只认「起算之后
-  // 真打到服务端并拿到响应」的回读（同分镜页 nudgeConfirmRead）。
+  // D3 / D7：由闸门显式发起一次回读，并只在其**成功完成**时记到条目上——结案 effect 的到期判定只认「到期后由闸门
+  // 发起、真打到服务端并拿到响应」的回读（同分镜页 nudgeConfirmRead）。开窗那次回读不计入 readDoneAt：
+  // 计入则到期复核时 ⓐ 恒成立，不再读一次新数据就判「未送达」，服务端在最后一次轮询之后才写 running 时会误判。
   const nudgeRegenConfirmRead = useCallback(
-    (idx: number, gate: AcceptGate) => {
+    (idx: number, gate: AcceptGate, forVerdict: boolean) => {
       void refetchStoryboard().then((result) => {
         // 期限已被重置 / 帧已收口：这次回读不属于当前条目；回读失败不算「成功回读」
         if (regenGateRef.current.get(idx) !== gate || result.isError) return;
-        gate.readDoneAt = Date.now();
+        if (forVerdict) gate.readDoneAt = Date.now();
         // 数据未变时也要让结案 effect 立即复核。时钟单调递增（同分镜页 nudgeConfirmRead）：原样写 Date.now()
         // 可能与时钟刚 tick 完的 state 相同 → React bail out、effect 不复核，判定被拖到下一拍。
         setRegenClock((prev) => Math.max(Date.now(), prev + 1));
@@ -443,7 +442,7 @@ export function VideoGenDetailPage() {
         i,
         setTimeout(() => setRegenClock(Date.now()), ACCEPT_CONFIRM_WINDOW_MS),
       );
-      nudgeRegenConfirmRead(i, gate);
+      nudgeRegenConfirmRead(i, gate, false);
       return true;
     },
     [dropRegenGate, nudgeRegenConfirmRead, isRegenTracked, regenPending],
@@ -718,7 +717,7 @@ export function VideoGenDetailPage() {
         toast.warning(`帧 ${idx + 1} 等待超时，可重试`);
         continue;
       }
-      // 带确认期限的闸门到期按 D7 判定：ⓐ 已有起算后的成功回读 → 判；ⓑ 有回读在途 → 顺延；
+      // 带确认期限的闸门到期按 D7 判定：ⓐ 到期后闸门发起的回读已成功完成 → 判；ⓑ 有回读在途 → 顺延；
       // ⓒ 距起算超 30 秒 → 判（网络不可用兜底）；ⓓ 其余 → 触发一次回读并等待。
       if (gated && gate?.deadline !== undefined) {
         const read = {
@@ -732,7 +731,7 @@ export function VideoGenDetailPage() {
         }
         if (shouldNudgeConfirmRead(gate, regenClock, read)) {
           gate.nudgedAt = regenClock;
-          nudgeRegenConfirmRead(idx, gate);
+          nudgeRegenConfirmRead(idx, gate, true);
         }
       }
     }

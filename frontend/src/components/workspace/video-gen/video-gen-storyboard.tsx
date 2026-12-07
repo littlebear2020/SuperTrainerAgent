@@ -919,15 +919,18 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
     },
     [dropPreviewGate],
   );
-  // D3 / D7：由闸门显式发起一次回读，并只在其**成功完成**时记到条目上——结案 effect 的到期判定只认「起算之后真打到
-  // 服务端并拿到响应」的回读（dataUpdatedAt 会被本地 setQueryData 刷新，拿它当「已回读」恒真）。hook 紧接着的
-  // invalidateQueries 可能取消这次 refetch：被静默取消的那次 promise 会链到取代它的新请求上，仍在「新请求完成」时落定。
+  // D3 / D7：由闸门显式发起一次回读，并只在其**成功完成**时记到条目上——结案 effect 的到期判定只认「到期后由闸门
+  // 发起、真打到服务端并拿到响应」的回读（dataUpdatedAt 会被本地 setQueryData 刷新，拿它当「已回读」恒真）。
+  // 开窗那次回读只为尽快刷新数据，**不计入** readDoneAt：它的完成时刻紧挨起算点，若计入，到期复核时 ⓐ 恒成立，
+  // 不会再读一次新数据就判「未送达」——服务端若在到期前最后一次轮询之后才写 running，已受理的轮次会被误判。
+  // hook 紧接着的 invalidateQueries 可能取消这次 refetch：被静默取消的那次 promise 会链到取代它的新请求上，
+  // 仍在「新请求完成」时落定。
   const nudgeConfirmRead = useCallback(
-    (i: number, gate: AcceptGate) => {
+    (i: number, gate: AcceptGate, forVerdict: boolean) => {
       void refetchStoryboard().then((result) => {
         // 期限已被重置 / 帧已收口：这次回读不属于当前条目；回读失败不算「成功回读」
         if (previewGateRef.current.get(i) !== gate || result.isError) return;
-        gate.readDoneAt = Date.now();
+        if (forVerdict) gate.readDoneAt = Date.now();
         // 数据未变（深度相等、引用不变）时也要让结案 effect 立即复核。时钟单调递增：这次回读多半是在时钟
         // 刚 tick 完的同一毫秒内发起的，原样写 Date.now() 会与当前 state 相同 → React 直接 bail out、
         // effect 不复核，判定被拖到下一拍（最多 5 秒）。
@@ -956,7 +959,7 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
         i,
         setTimeout(() => setPreviewClock(Date.now()), ACCEPT_CONFIRM_WINDOW_MS),
       );
-      nudgeConfirmRead(i, gate);
+      nudgeConfirmRead(i, gate, false);
       return true;
     },
     [dropPreviewGate, nudgeConfirmRead],
@@ -1123,7 +1126,7 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
             dropPreviewGate(idx);
           } else {
             // 等待中：无期限的闸门只受 5 分钟兜底约束；带期限的条目到期按 D7 判定——
-            // ⓐ 已有起算后的成功回读 → 判；ⓑ 有回读在途 → 顺延；ⓒ 距起算超 30 秒 → 判；ⓓ 其余 → 触发一次回读并等待。
+            // ⓐ 到期后闸门发起的回读已成功完成 → 判；ⓑ 有回读在途 → 顺延；ⓒ 距起算超 30 秒 → 判；ⓓ 其余 → 触发一次回读并等待。
             if (
               isPreviewTimedOut(
                 previewStartedAtRef.current.get(idx) ?? now,
@@ -1147,7 +1150,7 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
               }
               if (shouldNudgeConfirmRead(gate, now, read)) {
                 gate.nudgedAt = now;
-                nudgeConfirmRead(idx, gate);
+                nudgeConfirmRead(idx, gate, true);
               }
             }
             continue; // 等下一次数据更新 / 时钟 tick 复核

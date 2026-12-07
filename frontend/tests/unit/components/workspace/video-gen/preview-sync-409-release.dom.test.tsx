@@ -953,4 +953,31 @@ describe("分镜页单帧预览：按轮次结案 + 受理确认窗 + 预览时�
     expect(h.toastError).toHaveBeenCalledWith(UNDELIVERED_TEXT);
     expect(h.toastSuccess).not.toHaveBeenCalled();
   });
+
+  it("B⑥d 到期前最后一次轮询之后服务端才写 running：开窗那次回读不算数，到期那刻由闸门再读一次 → 不误判未送达", async () => {
+    await mount();
+    vi.mocked(previewFrame).mockRejectedValueOnce(
+      new TypeError("Failed to fetch"),
+    );
+
+    await clickPreview(0); // 开窗：立刻回读一次，拿到的仍是上一轮 done
+    await advance(9_000); // 3s / 6s / 9s 的轮询都还是上一轮 done
+    expect(isTracked(0)).toBe(true);
+
+    setServerFrame(0, { preview_state: "running", preview_state_at: T_RUN }); // 服务端此刻才写 running
+    await advance(1_000); // 到期：修前凭「开窗那次回读成功」直接判未送达
+    expect(isTracked(0)).toBe(true); // 修前：已受理的轮次被误判「未送达」并释放
+    expect(h.toastError).not.toHaveBeenCalledWith(UNDELIVERED_TEXT);
+
+    setServerFrame(0, {
+      preview_state: "done",
+      preview_state_at: T_END,
+      visual_url: "http://x/new0.png",
+    });
+    await advance(3000);
+    expect(isTracked(0)).toBe(false);
+    expect(h.toastSuccess).toHaveBeenCalledTimes(1);
+    expect(h.toastSuccess).toHaveBeenCalledWith("分镜 1 画面已更新");
+    expect(h.toastError).not.toHaveBeenCalledWith(UNDELIVERED_TEXT);
+  });
 });
