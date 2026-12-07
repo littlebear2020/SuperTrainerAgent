@@ -2,7 +2,9 @@ name: AI Code Review
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    # ready_for_review 必须有（2026-12-07 研发流程提效批）：下方 job 加了 draft 守卫，
+    # 若不在 types 里列 ready_for_review，draft PR 转正式时本轮评审永远不会触发。
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore: ['docs/**', '**.md', '.agents/**']  # docs 批次不烧 token（与 Batch A5 路径过滤同哲学）
 
 permissions:
@@ -16,7 +18,9 @@ concurrency:
 jobs:
   review:
     # Batch B8 上线后 Dependabot 的 PR 拿不到仓库 Secrets（独立密仓）必红，且版本 bump 本无评审价值
-    if: github.actor != 'dependabot[bot]'
+    # draft 守卫（2026-12-07）：WIP 推送只烧 token 不出有效结论，且会制造「还没做完就被要求改」的
+    # 额外评审轮次。draft 期间零运行，gh pr ready 时一次性评审——与其余测试 workflow 同口径。
+    if: github.actor != 'dependabot[bot]' && github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
