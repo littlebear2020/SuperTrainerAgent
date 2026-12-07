@@ -30,7 +30,14 @@ export function StoryboardRouteSplit({
   // 每 2s 永久轮询（video-gen-storyboard 传 {enabled: !storyboardLoaded} 的同一
   // 个坑；分流层曾给所有类型的分镜页重新引入）。task_type 路由后永不变，拿到即关；
   // resolvedType 落定后 enabled=false，缓存数据仍可读（useQuery 行为）。
-  const [resolvedType, setResolvedType] = useState<string | null>(null);
+  // 2026-12-07 加固批 P0-3：落定结果与 taskId 一起记——taskId 变了即视为未落定（enabled 复位、
+  // 重新拉新任务的类型）。修前 resolvedType 落定后永不复位：换任务后不再请求，按**上一个任务**的
+  // 类型分流（remotion_course → AI 任务会渲染错编辑器）。
+  const [resolved, setResolved] = useState<{
+    taskId: string;
+    type: string;
+  } | null>(null);
+  const resolvedType = resolved?.taskId === taskId ? resolved.type : null;
   const {
     data: task,
     isLoading,
@@ -42,9 +49,9 @@ export function StoryboardRouteSplit({
   const videoType: string | undefined = resolvedType ?? task?.task_type;
   useEffect(() => {
     if (!resolvedType && task?.task_type) {
-      setResolvedType(task.task_type);
+      setResolved({ taskId, type: task.task_type });
     }
-  }, [task, resolvedType]);
+  }, [task, resolvedType, taskId]);
 
   // m11（2026-09-11 二轮审查）：task 拉取 404/失败 → isLoading=false 且
   // videoType=undefined，修前骨架屏永久。错误态渲染可重试提示；低频轮询保持
