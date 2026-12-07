@@ -458,15 +458,18 @@ export function useRegenerateFrame(
   taskId: string,
   opts?: {
     onMutate?: (i: number) => void;
-    /** 同步校验错误（400/404/409/422）：立即释放 pending（不会有 storyboard 变化到来）。 */
-    onSyncError?: (i: number) => void;
+    /** 同步校验错误（400/404/409/422）：立即释放 pending（不会有 storyboard 变化到来）。
+     *  三个回调（onSyncError / onAccepted / onUnconfirmed）都可返回 `false` 表示「父组件已不再跟踪该帧」
+     *  （如帧在 POST 在途期间被删）→ hook 跳过该次 toast，invalidate 照常（2026-12-07 加固批）。 */
+    onSyncError?: (i: number) => void | boolean;
     /** 202 受理回调：拿到本轮服务端 started_at（started / already_running 都带），父组件据此判代。 */
-    onAccepted?: (i: number, accepted: RegenAccepted) => void;
+    onAccepted?: (i: number, accepted: RegenAccepted) => void | boolean;
     /**
      * 非 4xx 失败（网络层 / 5xx，2026-12-04 D3）：服务端可能已受理——不释放，交父组件的受理确认窗
      * （10 秒内回读到 running 或更晚终态即已受理，否则判未送达）。未提供时退回旧行为（立即释放）。
+     * 确认期限自本回调起算（2026-12-07 加固批）：「点击 → 202」的在途窗口由父组件的受理闸门覆盖，不计入期限。
      */
-    onUnconfirmed?: (i: number) => void;
+    onUnconfirmed?: (i: number) => void | boolean;
   },
 ) {
   const qc = useQueryClient();
@@ -480,11 +483,13 @@ export function useRegenerateFrame(
       // 202 已受理——终态经 storyboard 轮询（帧上 regen_state）到达；
       // 这里只做轻量失效触发第一次轮询，不标 dirty（后台成功才标）。
       // 2026-11-29 PR3：202 只是受理，不提示成功；成功/失败只由本轮 done/error 触发。
-      opts?.onAccepted?.(args.frameIndex, accepted);
-      if (accepted.status === "already_running") {
-        toast.info(`第 ${args.frameIndex + 1} 帧正在重新生成，等待完成`);
-      } else {
-        toast.info(REGEN_ACCEPTED_TEXT[args.mode]);
+      // 父组件已不再跟踪该帧（返回 false）→ 跳过本次 toast，失效照常。
+      if (opts?.onAccepted?.(args.frameIndex, accepted) !== false) {
+        if (accepted.status === "already_running") {
+          toast.info(`第 ${args.frameIndex + 1} 帧正在重新生成，等待完成`);
+        } else {
+          toast.info(REGEN_ACCEPTED_TEXT[args.mode]);
+        }
       }
       void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
     },
@@ -494,19 +499,22 @@ export function useRegenerateFrame(
       const isSyncReject =
         status !== undefined && status >= 400 && status < 500;
       if (isSyncReject) {
-        opts?.onSyncError?.(args.frameIndex);
-        toast.error(
-          `重新生成失败：${err instanceof Error ? err.message : "未知错误"}`,
-        );
+        const tracked = opts?.onSyncError?.(args.frameIndex) !== false;
+        if (tracked) {
+          toast.error(
+            `重新生成失败：${err instanceof Error ? err.message : "未知错误"}`,
+          );
+        }
       } else if (opts?.onUnconfirmed) {
         // 2026-12-04 D3：网络层失败 / 5xx——POST 可能已到服务端并已受理（立即释放会让结果要刷新才看到）；
-        // 不释放，交受理确认窗。
-        opts.onUnconfirmed(args.frameIndex);
-        toast.error(
-          status === undefined
-            ? "网络异常，正在确认是否已受理…"
-            : `服务异常（${status}），正在确认是否已受理…`,
-        );
+        // 不释放，交受理确认窗。父组件已不再跟踪该帧 → 不弹「正在确认」。
+        if (opts.onUnconfirmed(args.frameIndex) !== false) {
+          toast.error(
+            status === undefined
+              ? "网络异常，正在确认是否已受理…"
+              : `服务异常（${status}），正在确认是否已受理…`,
+          );
+        }
       } else {
         // 未接确认窗的调用方：维持旧行为（立即释放）
         opts?.onSyncError?.(args.frameIndex);
@@ -638,13 +646,17 @@ export function usePreviewFrame(
   opts?: {
     onMutate?: (i: number) => void;
     /** 同步校验错误（400/404/409）：立即释放 pending——不会有 storyboard 变化到来
-     * （2026-12-03 分镜画面隔离；与 useRegenerateFrame.onSyncError 同构）。 */
-    onSyncError?: (i: number) => void;
+     *  （2026-12-03 分镜画面隔离；与 useRegenerateFrame.onSyncError 同构）。
+     *  onSyncError / onUnconfirmed 可返回 `false` 表示「父组件已不再跟踪该帧」→ hook 跳过该次 toast，
+     *  invalidate 照常（2026-12-07 加固批）。 */
+    onSyncError?: (i: number) => void | boolean;
     /** 202 受理回调（2026-12-04 D2）：started / already_running 都带本轮服务端 started_at
-     *  （= 帧上 running 的 preview_state_at；旧后端/批量占位读不到时为空），父组件据此按轮次判终态。 */
-    onAccepted?: (i: number, accepted: PreviewAccepted) => void;
-    /** 非 4xx 失败（网络层 / 5xx，2026-12-04 D3）：服务端可能已受理——不释放，交父组件的受理确认窗。 */
-    onUnconfirmed?: (i: number) => void;
+     *  （= 帧上 running 的 preview_state_at；旧后端/批量占位读不到时为空），父组件据此按轮次判终态。
+     *  返回值仅为与 useRegenerateFrame 对称而允许 boolean——预览的 202 本就不弹提示，hook 不读它。 */
+    onAccepted?: (i: number, accepted: PreviewAccepted) => void | boolean;
+    /** 非 4xx 失败（网络层 / 5xx，2026-12-04 D3）：服务端可能已受理——不释放，交父组件的受理确认窗。
+     *  确认期限自本回调起算（2026-12-07 加固批）：「点击 → 202」的在途窗口由父组件的受理闸门覆盖，不计入期限。 */
+    onUnconfirmed?: (i: number) => void | boolean;
   },
 ) {
   const qc = useQueryClient();
@@ -664,19 +676,23 @@ export function usePreviewFrame(
       const isSyncReject =
         status !== undefined && status >= 400 && status < 500;
       if (isSyncReject) {
-        opts?.onSyncError?.(i);
-        toast.error(
-          `预览图生成失败：${err instanceof Error ? err.message : "未知错误"}`,
-        );
+        const tracked = opts?.onSyncError?.(i) !== false;
+        if (tracked) {
+          toast.error(
+            `预览图生成失败：${err instanceof Error ? err.message : "未知错误"}`,
+          );
+        }
       } else if (opts?.onUnconfirmed) {
         // 2026-12-04 D3：网络层失败 / 5xx——POST 可能已到服务端并已受理（路由同步写 running）；不凭一次回读
         // 下结论，交受理确认窗：10 秒内回读到 running 或更晚终态即已受理，否则判未送达并释放。
-        opts.onUnconfirmed(i);
-        toast.error(
-          status === undefined
-            ? "网络异常，正在确认预览是否已受理…"
-            : `服务异常（${status}），正在确认预览是否已受理…`,
-        );
+        // 父组件已不再跟踪该帧 → 不弹「正在确认」。
+        if (opts.onUnconfirmed(i) !== false) {
+          toast.error(
+            status === undefined
+              ? "网络异常，正在确认预览是否已受理…"
+              : `服务异常（${status}），正在确认预览是否已受理…`,
+          );
+        }
       } else {
         // 未接确认窗的调用方：维持修前行为——非 4xx 不释放（服务端可能已启动），交后续轮询结案 / 5 分钟超时兜底
         toast.error(
