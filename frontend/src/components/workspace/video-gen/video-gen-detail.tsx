@@ -355,7 +355,9 @@ export function VideoGenDetailPage() {
       if (!isRegenTracked(i)) return false;
       // committed 起始值不在这里取：onMutate 已把缓存里该帧清空，读到的一定是 undefined——
       // 改由首见 effect 在首次从服务端看到 running 时记录
-      regenTimedOutRef.current.delete(i);
+      // 不在这里摘 timedOut（评审第 1 轮 low）：新点击已在 trackRegen 里摘过；而本地超时释放后才到的 202 必须
+      // 保留它——摘了就再没有集合跟踪这一帧，本轮终态不再提示、锚点成为孤儿（只有「首见 running」接得住它，
+      // 而那一轮若在两次轮询间走完就永远接不住）。
       regenModeRef.current.set(
         i,
         accepted.status === "started" ? accepted.mode : undefined,
@@ -424,7 +426,8 @@ export function VideoGenDetailPage() {
   // running 或严格晚于点击基线的终态 → 已受理；到期（按 D7）仍无变化 → 释放并提示失败。
   const handleRegenUnconfirmed = useCallback(
     (i: number): boolean => {
-      if (!isRegenTracked(i)) return false;
+      // 已超时释放的帧仍在 timedOut 跟踪里，但不再等待：期限判定只对 pending 帧跑，给它开窗不会被复核
+      if (!isRegenTracked(i) || !regenPending.has(i)) return false;
       // 同帧重复开窗（mutation 重试 / 父组件重复触发）：先清掉旧期限的定时器，
       // 否则旧句柄被覆盖后无人清理，到期会在已结案后白推进一次时钟。
       dropRegenGate(i);
@@ -443,7 +446,7 @@ export function VideoGenDetailPage() {
       nudgeRegenConfirmRead(i, gate);
       return true;
     },
-    [dropRegenGate, nudgeRegenConfirmRead, isRegenTracked],
+    [dropRegenGate, nudgeRegenConfirmRead, isRegenTracked, regenPending],
   );
   // 2026-10-20 Task 4：帧数走服务端摘要（盘面 storyboard），镜头数来自渲染 manifest。
   const storyboardCounts = resolveStoryboardCounts(task, storyboard);
@@ -603,7 +606,12 @@ export function VideoGenDetailPage() {
   // 本地 300s 超时只提示一次并停止计时，终态仍按同一规则结案。
   useEffect(() => {
     if (regenPending.size === 0 && regenTimedOutRef.current.size === 0) return;
-    const frames = storyboard?.frames ?? [];
+    // D5（2026-12-07 加固批；评审第 1 轮 high）：数据未加载 ≠ 帧已删除。任务状态离开 ready/draft/composing/failed 时
+    // 分镜查询停用、或 GET 返回 status=generating 占位被 select 归一为 undefined——此时 storyboard?.frames 为空，
+    // 若折成空数组继续往下走，每个在途帧都会命中「帧消失」被静默遗忘（释放等待、清锚点，本轮终态不再提示）。
+    // 保持跟踪，等数据回来再判；期间也不计 5 分钟超时（数据回来后按原 seenAt 判）。
+    const frames = storyboard?.frames;
+    if (!frames) return;
     const tracked = new Set<number>([
       ...Array.from(regenPending),
       ...Array.from(regenTimedOutRef.current),
@@ -614,11 +622,7 @@ export function VideoGenDetailPage() {
       // 快照的帧；删前面的帧导致重排）：整体遗忘——释放 pending、清各 ref，不让轮询/时钟空转、不跟错帧。
       if (
         !f ||
-        hasFrameDrifted(
-          regenFrameSnapRef.current.get(idx),
-          storyboard?.frames,
-          idx,
-        )
+        hasFrameDrifted(regenFrameSnapRef.current.get(idx), frames, idx)
       ) {
         forgetRegen(idx);
         continue;
@@ -700,9 +704,15 @@ export function VideoGenDetailPage() {
       if (isRegenTimedOut(seenAt, regenClock)) {
         regenSeenAtRef.current.delete(idx);
         regenTimedOutRef.current.add(idx);
-        dropRegenGate(idx);
+        // 只作废确认期限，**保留闸门的点击基线**：超时后帧仍在 timedOut 集合里跟到服务端终态，而 202 未到时
+        // 没有锚点——此时若把闸门整个摘掉，下一次 effect 就以缓存里点击时就在的上一轮终态结案并弹成功
+        // （isRegenResolved 无锚点 = 任一终态）。保留基线后只认 running 或更晚的终态。
+        clearTimeout(regenConfirmTimersRef.current.get(idx));
+        regenConfirmTimersRef.current.delete(idx);
+        const gate = regenGateRef.current.get(idx);
+        if (gate)
+          regenGateRef.current.set(idx, { baselineAt: gate.baselineAt });
         regenClickBaselineRef.current.delete(idx);
-        regenClickCommittedRef.current.delete(idx);
         releaseRegen(idx);
         // 本地等待超时：明确提示可重试；轮询继续跟到服务端终态（后端 stale 折算为 10 分钟）
         toast.warning(`帧 ${idx + 1} 等待超时，可重试`);

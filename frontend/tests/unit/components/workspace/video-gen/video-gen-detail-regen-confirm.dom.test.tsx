@@ -28,6 +28,7 @@ import {
   VideoApiError,
 } from "@/core/video-gen/api";
 import type * as VideoGenApi from "@/core/video-gen/api";
+import { STORYBOARD_KEY } from "@/core/video-gen/hooks";
 import type * as VideoGenHooks from "@/core/video-gen/hooks";
 import type { StoryboardData } from "@/core/video-gen/types";
 
@@ -213,6 +214,13 @@ describe("详情页重生：POST 响应丢失的受理确认窗（2026-12-04 Tas
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // clearAllMocks 不复位实现：上一条用例用 mockImplementation 挂起的回读、或没消费完的 Once 值会漏到下一条
+    // （用例因变异提前失败时尤其明显——挂起的回读让后面所有用例连锁假红）
+    vi.mocked(getStoryboard).mockReset();
+    vi.mocked(getStoryboard).mockImplementation(
+      async () => structuredClone(h.board) as StoryboardData,
+    );
+    vi.mocked(regenerateFrame).mockReset();
     vi.useFakeTimers({
       toFake: ["setInterval", "clearInterval", "Date"],
       now: START,
@@ -701,6 +709,111 @@ describe("详情页重生：POST 响应丢失的受理确认窗（2026-12-04 Tas
     await advance(1_000); // 到期：闸门自己再触发一次回读 → 成功 → 判定
     expect(regenPending()).toBe(false);
     expect(toast.error).toHaveBeenCalledWith(UNDELIVERED_TEXT);
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("B⑤' 分镜数据未加载（status=generating 占位被归一为 undefined）时在途重生不得被释放；数据回来后照常结案", async () => {
+    await renderDetailAndSelectFrame0();
+    vi.mocked(regenerateFrame).mockResolvedValueOnce({
+      status: "started",
+      mode: "all",
+      started_at: T_RUN,
+    });
+    setServerFrame({
+      regen_state: "running",
+      regen_state_at: T_RUN,
+      visual_committed: false,
+    });
+
+    await clickRegen();
+    await advance(3000); // 回读到 running，正常跟踪
+
+    h.board = { status: "generating" }; // 占位响应：数据「未加载」，不是「帧已删除」
+    await advance(3000);
+
+    h.board = storyboardWith({
+      regen_state: "done",
+      regen_state_at: T_END,
+      visual_committed: true,
+    });
+    await advance(3000); // 数据回来：本轮终态照常结案
+    expect(toast.success).toHaveBeenCalledTimes(1); // 修前：占位期间被当成「帧消失」静默遗忘，终态落地无人结案
+    expect(toast.success).toHaveBeenCalledWith("帧 1 画面已更新");
+    expect(thumbVersionKeys()).toEqual(["0"]);
+  });
+
+  it("B·迟到202 本地超时释放后 POST 才返回 202（客户端从未看到 running）：帧仍跟到本轮终态并提示", async () => {
+    await renderDetailAndSelectFrame0();
+    const post = deferredPost();
+    vi.mocked(regenerateFrame).mockReturnValueOnce(post.promise);
+
+    await clickRegen();
+    await advance(310_000); // POST 挂起超过本地 5 分钟：超时释放（帧仍在 timedOut 集合里跟到服务端终态）
+    expect(toast.warning).toHaveBeenCalledWith(TIMEOUT_HINT_TEXT);
+    expect(regenPending()).toBe(false);
+    expect(toast.success).not.toHaveBeenCalled(); // 修前：超时一释放，下一次 effect 就以缓存里的上一轮 done 结案并弹成功
+
+    // 迟到的 202 回来时这一轮在服务端已跑完：终态与 202 几乎同时可见，客户端从未以 running 看到这一帧
+    // （「首见 running」自动跟踪接不住——它只认 running）。
+    setServerFrame({
+      regen_state: "done",
+      regen_state_at: T_END,
+      visual_committed: true,
+    });
+    await act(async () => {
+      post.resolve({ status: "started", mode: "all", started_at: T_RUN });
+    });
+    await flush();
+    await advance(3000);
+    expect(toast.success).toHaveBeenCalledWith("帧 1 画面已更新"); // 修前：迟到的 202 摘掉 timedOut → 无人跟踪，终态不提示
+    expect(thumbVersionKeys()).toEqual(["0"]);
+  });
+
+  it("B·超时后旧终态 POST 一直不返回、本地超时释放：缓存里的上一轮终态不得结案；读到服务端本轮终态后照常提示一次", async () => {
+    await renderDetailAndSelectFrame0();
+    const post = deferredPost();
+    vi.mocked(regenerateFrame).mockReturnValueOnce(post.promise);
+
+    await clickRegen();
+    await advance(310_000); // 越过本地 5 分钟：超时释放，帧仍在 timedOut 集合里
+    expect(toast.warning).toHaveBeenCalledWith(TIMEOUT_HINT_TEXT);
+    expect(regenPending()).toBe(false);
+    expect(toast.success).not.toHaveBeenCalled(); // 修前：超时一释放，下一次 effect 就以缓存里的上一轮 done 结案并弹成功
+
+    // 超时后不再轮询（pending 已释放、缓存里无 running）；任一触发回读（聚焦 / 其它失效）读到服务端本轮终态
+    setServerFrame({
+      regen_state: "done",
+      regen_state_at: T_END,
+      visual_committed: true,
+    });
+    expect(h.qc).toBeTruthy();
+    await act(async () => {
+      await h.qc?.invalidateQueries({ queryKey: [STORYBOARD_KEY, "vg_1"] });
+    });
+    await flush();
+    await advance(3000);
+
+    expect(toast.success).toHaveBeenCalledTimes(1);
+    expect(toast.success).toHaveBeenCalledWith("帧 1 重新生成完成"); // 无 202、模式未知：不冒「画面已更新」
+    expect(thumbVersionKeys()).toEqual([]);
+  });
+
+  it("B·超时后网络失败 本地超时释放后 POST 才以网络失败返回：不开确认窗、不弹「正在确认」（帧已不在等待）", async () => {
+    await renderDetailAndSelectFrame0();
+    const post = deferredPost();
+    vi.mocked(regenerateFrame).mockReturnValueOnce(post.promise);
+
+    await clickRegen();
+    await advance(310_000); // 本地超时释放
+    expect(toast.warning).toHaveBeenCalledWith(TIMEOUT_HINT_TEXT);
+
+    await act(async () => {
+      post.reject(new TypeError("Failed to fetch"));
+    });
+    await flush();
+    await advance(10_000);
+    expect(toast.error).not.toHaveBeenCalledWith(CONFIRMING_TEXT); // 修前：对已不在等待的帧仍弹「正在确认」
+    expect(toast.error).not.toHaveBeenCalledWith(UNDELIVERED_TEXT);
     expect(toast.success).not.toHaveBeenCalled();
   });
 
