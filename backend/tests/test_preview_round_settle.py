@@ -133,8 +133,12 @@ async def test_running_write_failure_does_not_dispatch_or_register(tmp_path, mon
     async def _boom(*a, **k):
         raise OSError("disk full")
 
-    async def _bg(*a):
-        pytest.fail("写 running 失败不得派发后台任务")
+    # 调用计数桩，不用 pytest.fail（2026-12-07 加固批 T-1）：路由把 bg 交给 asyncio.create_task（fire-and-forget），
+    # 函数体里的 pytest.fail 只会让那个没人 await 的 task 出错，测试照样绿——这一半断言修前恒真。
+    dispatched: list[tuple[str, int]] = []
+
+    async def _bg(_svc, task_id, frame_index, _user_id):
+        dispatched.append((task_id, frame_index))
 
     monkeypatch.setattr(svc, "_set_preview_state", _boom)
     monkeypatch.setattr(vg, "_preview_frame_bg", _bg)
@@ -143,8 +147,58 @@ async def test_running_write_failure_does_not_dispatch_or_register(tmp_path, mon
         await vg.preview_frame_visual(req, "rs_fail", 1)
 
     assert ("rs_fail", 1) not in vg._preview_inflight, "失败路径须摘占位"
-    await asyncio.sleep(0)  # 若仍派发了 bg，此处会触发 pytest.fail
+    for _ in range(2):  # 若仍派发了 bg，后台任务在这两拍内必然跑过函数体
+        await asyncio.sleep(0)
+    assert dispatched == [], "写 running 失败不得派发后台任务"
     assert ("rs_fail", 1) not in vg._preview_inflight
+
+
+@pytest.mark.asyncio
+async def test_waiter_does_not_hang_when_first_running_write_fails(tmp_path, monkeypatch):
+    """先到请求写 running 失败、撤掉占位之后，等在占位上的并发请求不得悬挂：失败路径须给占位置结果（None），
+    第二请求据此改走正常路径受理（拿到自己的真实 started_at）。删掉 except 里的 ``placeholder.set_result`` 即悬挂。"""
+    from app.gateway.routers import video_gen as vg
+
+    svc, task_dir, preview_p = _svc_with(tmp_path, "rs_waiter")
+    req = _make_route_request(svc)
+    entered, release = asyncio.Event(), asyncio.Event()
+    orig = svc._set_preview_state
+    writes: list[str] = []
+
+    async def _fail_first(task_id, frame_index, user_id, state, error=None):
+        writes.append(state)
+        if len(writes) == 1:
+            entered.set()
+            await release.wait()
+            raise OSError("disk full")
+        return await orig(task_id, frame_index, user_id, state, error)
+
+    monkeypatch.setattr(svc, "_set_preview_state", _fail_first)
+    first = asyncio.create_task(vg.preview_frame_visual(req, "rs_waiter", 1))
+    second: asyncio.Task | None = None
+    try:
+        await asyncio.wait_for(entered.wait(), _WAIT)
+        second = asyncio.create_task(vg.preview_frame_visual(req, "rs_waiter", 1))
+        for _ in range(3):
+            await asyncio.sleep(0)  # 让第二请求跑到占位上挂起，不靠时间猜
+        assert not second.done(), "前提：第二请求等在占位上"
+        release.set()
+        with pytest.raises(OSError):
+            await asyncio.wait_for(first, _WAIT)
+        r2 = await asyncio.wait_for(second, _WAIT)
+        running_at = _frame(task_dir, 1)["preview_state_at"]  # 先记：finally 放行 Provider 后盘面会翻成 done
+    finally:
+        release.set()
+        preview_p.release.set()
+        for t in (first, second):
+            if t is not None and not t.done():
+                t.cancel()
+        await asyncio.gather(first, *([second] if second is not None else []), return_exceptions=True)
+        await _drain(vg._preview_inflight, ("rs_waiter", 1))
+
+    assert r2["status"] == "started", "占位被置结果后第二请求改走正常路径"
+    assert r2["started_at"] == running_at, "started_at = 第二请求自己写的那次 running 的时间戳"
+    assert writes == ["running", "running"], "先到的一次失败、第二请求自己写一次"
 
 
 # ── ④ 成功与失败两条终态写入都刷新 preview_state_at ───────────────────────────

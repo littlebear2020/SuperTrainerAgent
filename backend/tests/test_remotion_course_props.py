@@ -855,3 +855,42 @@ class TestStillCacheKeyVisualFingerprint:
         _, k4 = build_still_props(sb3, 0, task_dir=tmp_path)
         _, k5 = build_still_props(sb3, 0, task_dir=tmp_path)
         assert k4 == k5, "kind 形态：key 稳定"
+
+    def test_remote_url_and_absolute_path_do_not_touch_filesystem(self, tmp_path, monkeypatch):
+        """路径门控（2026-12-07 加固批 T-5）：远程 URL / 绝对路径不 stat——给 Path.stat 计数，两种形态下调用数不增。
+        撤掉 `_visual_key` 的「非远程且非绝对」门控即红（会去 stat "http://x/a.png" 这种根本不是路径的字符串）。"""
+        from pathlib import Path
+
+        stat_calls: list[str] = []
+        real_stat = Path.stat
+
+        def _counting_stat(self, *args, **kwargs):  # noqa: ANN001
+            stat_calls.append(str(self))
+            return real_stat(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", _counting_stat)
+        remote = _sb([_frame(0, visual_url="http://x/a.png", visual_type="image")])
+        absolute = _sb([_frame(0, local_visual_path="/outside/task/a.png", visual_type="image")])
+
+        _, k1 = build_still_props(remote, 0, task_dir=tmp_path)
+        _, k1b = build_still_props(remote, 0, task_dir=tmp_path)
+        _, k2 = build_still_props(absolute, 0, task_dir=tmp_path)
+        _, k2b = build_still_props(absolute, 0, task_dir=tmp_path)
+
+        assert stat_calls == [], f"远程 URL / 绝对路径不得 stat，实际调用了：{stat_calls}"
+        assert k1 == k1b and k2 == k2b, "不读文件系统，key 仍稳定"
+
+    def test_missing_local_file_keeps_path_only_key(self, tmp_path):
+        """相对路径但文件不存在：stat 抛的 OSError 被吞——不崩、key 稳定，且保持「只含路径字符串」的原形状；
+        文件出现后换成带 size/mtime 的形状，key 随之变化（静帧不会继续命中缺文件时的旧缓存）。"""
+        rel = "visuals/frame_000.png"
+        sb = _sb([_frame(0, local_visual_path=rel, visual_type="image")])
+
+        _, k_missing = build_still_props(sb, 0, task_dir=tmp_path)
+        _, k_missing2 = build_still_props(sb, 0, task_dir=tmp_path)
+        assert k_missing == k_missing2, "文件不存在时 key 稳定（不因 stat 失败而抖动）"
+
+        (tmp_path / rel).parent.mkdir(parents=True)
+        (tmp_path / rel).write_bytes(b"a" * 10)
+        _, k_present = build_still_props(sb, 0, task_dir=tmp_path)
+        assert k_present != k_missing, "文件出现后 key 并入 size/mtime，须换 key"

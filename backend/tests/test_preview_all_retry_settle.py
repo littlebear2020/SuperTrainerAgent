@@ -108,6 +108,39 @@ async def test_retry_clears_old_errors_once_without_running(tmp_path):
     assert "preview_error" not in after
 
 
+@pytest.mark.asyncio
+async def test_retry_clears_old_errors_for_all_frames_in_a_single_write(tmp_path):
+    """3 帧的旧错误只允许**一次**清错写：一次 ``_update_storyboard`` 的 updater 遍历全部待派发帧（2026-12-07 加固批 T-6）。
+    清错若散成逐帧各写一次盘，会记录到多次「各清 1 帧」——本用例红。"""
+    from app.gateway.routers import video_gen as vg
+
+    svc, task_dir, preview_p = _svc_with(tmp_path, "rs3_once")
+    _seed_old_errors(task_dir, [0, 1, 2])
+    orig_update = svc._update_storyboard
+    clear_writes: list[int] = []
+
+    async def _spy(target_dir, updater):
+        if getattr(updater, "__name__", "") == "_clear_old_errors":
+
+            def _count_then_clear(d: dict) -> None:
+                clear_writes.append(sum(1 for f in d.get("frames", []) if isinstance(f, dict) and f.get("preview_error") is not None))
+                updater(d)
+
+            return await orig_update(target_dir, _count_then_clear)
+        return await orig_update(target_dir, updater)
+
+    svc._update_storyboard = _spy  # type: ignore[method-assign]
+
+    r = await vg.preview_all_frames(_make_route_request(svc), "rs3_once")
+    assert r["count"] == 3
+
+    await asyncio.wait_for(preview_p.entered_all.wait(), _WAIT)
+    assert clear_writes == [3], f"3 帧旧错误须由一次清错写覆盖，实际：{clear_writes}"
+
+    preview_p.release.set()
+    await _drain(vg._preview_all_running, "rs3_once")
+
+
 # ── ② 对照：_one 不逐帧写状态；空提示词帧写跳过态；画面重生在途帧不写错误 ─────
 
 
