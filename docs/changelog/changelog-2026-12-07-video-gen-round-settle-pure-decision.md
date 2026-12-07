@@ -1,6 +1,6 @@
 # Video-gen 两页结案判定抽成纯函数 decideRoundStep（行为零变化）
 
-> **状态**：已执行（2026-12-07；执行计划 `docs/plans/2026-12-07-video-gen-round-settle-pure-decision-plan.md`（r2，用户授权后由 zcode 单执行者执行）；分支 `round-settle-pure-decision` → main，PR 号创建后回填；未部署，未调用付费 API，未跑 live）。评审轮次与处置见「评审处置」。
+> **状态**：已执行（2026-12-07；执行计划 `docs/plans/2026-12-07-video-gen-round-settle-pure-decision-plan.md`（r2，用户授权后由 zcode 单执行者执行）；分支 `round-settle-pure-decision` → main，PR #98；未部署，未调用付费 API，未跑 live）。评审轮次与处置见「评审处置」。
 > **TL;DR**：分镜页（预览）与重生页（重生）的结案 effect 里各有一份近乎逐行的单帧判定阶梯（漂移 → 受理闸门 → 按锚点结案 → 旧后端指纹 → 超时），只能靠 dom 用例守、每加一个分支要改两处——加固批评审的 `high`「重生页 D5 失效」就是同一个修法只落到一页。本批把「这一帧此刻该做什么」抽成纯函数 `decideRoundStep(input) → decision`（新文件 `frontend/src/core/video-gen/roundSettle.ts`），两页 effect 只剩输入投影与副作用。
 > **关键决策**：① **行为零变化**：既有 dom 用例与 E2E 一行不改——dom 用例原样全绿；本地全套 E2E 独跑四遍里第 4 遍全绿，其余三遍的失败项都已归因为既有偶发并与基线对照（见「本地 E2E 的偶发失败与对照」）。node 用例 30 条的期望值照抄现状代码，每条带现状指针。② 页面差异（旧后端指纹腿、超时后继续跟到终态、`awaiting=false`、帧数据缺席）全部走**输入**，纯函数里没有「这是哪一页」的分支。③ 两个结案 helper（`isPreviewResolved` / `isRegenResolved`）委托到同一个内部判据 `isTerminalOfRound`；删掉与 `PREVIEW_TIMEOUT_MS` 重复的 `REGEN_TIMEOUT_MS` / `isRegenTimedOut`。④ **共享 hook 不做**：第一步合入后剩下的重复是有状态管道，评估见「剩余重复与共享 hook 的评估」。
 > **影响面**：新增 `roundSettle.ts` + `roundSettle.test.ts`；改 `video-gen-storyboard.tsx`、`video-gen-detail.tsx` 各一个结案 effect 的单帧段；`regenTrack.ts` / `previewAll.ts` 仅委托与删除；`regenTrack.test.ts` 仅删被删 helper 的 1 条用例。不动 hook 契约、后端、config，不改任何既有 dom 测试文件。
