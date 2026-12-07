@@ -1,6 +1,6 @@
 # Video-gen 分镜 / 重生两页的结案判定抽成纯函数（round-settle）
 
-> **状态**：已执行（2026-12-07；用户授权后由 zcode 单执行者执行，worktree `SuperTrainerAgent-round-settle`、分支 `round-settle-pure-decision` → main，PR 号创建后回填；未部署、未调用付费 API、未跑 live）。**changelog**：`docs/changelog/changelog-2026-12-07-video-gen-round-settle-pure-decision.md`。本文件执行前未入库（主 clone 里是未跟踪的 pending 草稿），随本批入库。
+> **状态**：已执行（2026-12-07；用户授权后由 zcode 单执行者执行，worktree `SuperTrainerAgent-round-settle`、分支 `round-settle-pure-decision` → main，PR #98；未部署、未调用付费 API、未跑 live）。**changelog**：`docs/changelog/changelog-2026-12-07-video-gen-round-settle-pure-decision.md`。本文件执行前未入库（主 clone 里是未跟踪的 pending 草稿），随本批入库。
 > **定稿记录**（r2 定稿时状态头的原文，留作来历）：来源：加固批（`docs/plans/2026-12-07-video-gen-preview-round-hardening-plan.md`）收尾后的评审复核第 3 条——两页闸门逻辑重复已经开始付代价（评审第 1 轮的 high「重生页 D5 失效」就是同一个修法只落到了一页）；该计划 §10.6 当时以「最小改动优先」推迟，批次已收尾，现在提上来。r2 = r1 起草后对照代码逐行自审，加上用户转述的外部评审意见逐条核实后修订（node 用例带现状指针、`awaiting=false` 单列、验收按职责划线、共享 hook 不立项、与 PR #97 串行）。起草基线：main `919f240e`（PR #97 合入后；本计划引用的行号与基线条数都在这个 commit 上核实、实测）。
 > **TL;DR**：分镜页（预览）与重生页（重生）的结案 effect 里各有一份近乎逐行的单帧判定阶梯（漂移 → 受理闸门 → 按锚点结案 → 旧后端指纹 → 超时 / 确认期限），只能靠 dom 用例守，每加一个分支都要写一条 dom、改两处。本计划把「这一帧此刻该做什么」抽成一个纯函数 `decideRoundStep(input) → decision`，两页的 effect 只保留副作用（写 ref、弹 toast、触发回读）。
 > **关键决策**：① **行为零变化**——既有 dom 用例与 E2E 一行不改、必须原样全绿（直接驱动两页结案 effect 的五份共 58 条，见验收表）；node 用例的期望值**照抄现状代码**，每条带「现状指针」，不照计划散文写。② 页面差异（分镜页的旧后端指纹腿、重生页「超时后继续跟到终态」）用**输入**表达，不做成两套分支。③ **共享 hook 不立项**：第一步合入后两页剩下的重复只有有状态的管道与页面簿记，用实际 diff 评估，默认不做。④ **与 PR #97 串行**：#97 已于 2026-12-07 合入（`919f240e`），串行前提已满足；开工时若 main 又有前进，按 Step 0 重跑漂移复核与基线实测。
