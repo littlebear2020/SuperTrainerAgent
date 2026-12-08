@@ -136,12 +136,20 @@ def wrap_with_fallback(
     if not target or target == name:
         return model
 
+    # 先按类路径判工具线上形态：判得出「不同」就不必把回退模型建出来——它建不起来的时候，会先记一条
+    # 误导性的「回退模型构建失败」。判不了（类路径一时解析不出来）留给建完之后按实例的那一道判定
+    primary_entry, target_entry = app_config.get_model_config(name), app_config.get_model_config(target)
+    if primary_entry is not None and target_entry is not None and not fallback_uses_are_compatible(primary_entry.use, target_entry.use):
+        logger.warning("model-config: 模型 %s 的回退模型 %s 工具调用形态不同，不启用回退（%s 将照常运行）", name, target, name)
+        return model
+
     token = _building_fallback.set(True)
     try:
         # 延迟导入：factory 在模块导入期 import 本模块
         from deerflow.models.factory import create_chat_model
 
-        fallback = create_chat_model(target, thinking_enabled=thinking_enabled, app_config=app_config, attach_tracing=attach_tracing, **kwargs)
+        # 回退模型不挂 tracing：包裹层只调它的私有钩子，挂在它实例上的回调永远不触发
+        fallback = create_chat_model(target, thinking_enabled=thinking_enabled, app_config=app_config, attach_tracing=False, **kwargs)
     except Exception:
         logger.exception("model-config: 模型 %s 的回退模型 %s 构建失败，%s 将不带回退运行", name, target, name)
         return model
@@ -231,6 +239,10 @@ class FallbackChatModel(BaseChatModel):
         OpenAI 兼容接口的首帧往往只有 role、没有正文——用户什么都没看到，主模型在这之后出错照样可以换
         回退模型。用量也算输出：Anthropic 系的首帧就带输入 token，切过去会把两边的用量并进同一条消息、
         多算一遍。
+
+        这依赖一个假设：用量只出现在首帧（Anthropic 系）或尾帧（OpenAI 兼容接口的 ``include_usage``）。
+        哪家网关要是每一帧都带用量，首帧之后就不会再切换——命中下降，但不会误切。实测到这种帧形态时
+        在这里补一笔。
         """
         try:
             if chunk.content or chunk.usage_metadata or getattr(chunk, "tool_call_chunks", None):
