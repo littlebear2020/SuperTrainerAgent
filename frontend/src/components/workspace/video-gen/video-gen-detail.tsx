@@ -321,9 +321,12 @@ export function VideoGenDetailPage() {
     task?.status === "failed",
     // 轮询条件：本地有 pending regen，或分镜里任一帧仍在 running（他标签页已 running / 运行中刷新页面——
     // 也是 D11 可接回的帧）；缓存在 refetchInterval 回调里惰性读（不在 render 期快照）。
-    // 本地 5 分钟超时只停转圈不停轮询——服务端 10min 折算保证它一定会离开 running，终态到达仍提示一次
+    // 本地 5 分钟超时只停转圈不停轮询——服务端 10min 折算保证它一定会离开 running，终态到达仍提示一次。
+    // 超时后保留的跟踪项在批量配音进行中也继续轮询：那一帧多半还排在队列里、帧上没有 running，而逐帧
+    // running 之间的空档会让 hasRunningRegen 短暂为 false，那时停了轮询就再也读不到它的终态
     () =>
       regenPending.size > 0 ||
+      (batchAudioRunning && regenOpsRef.current.size > 0) ||
       hasRunningRegen(
         qc.getQueryData<StoryboardData>([STORYBOARD_KEY, params.taskId]),
       ),

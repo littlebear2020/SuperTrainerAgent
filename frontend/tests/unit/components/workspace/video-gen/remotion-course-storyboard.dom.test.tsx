@@ -1066,6 +1066,46 @@ describe("RemotionCourseStoryboard", () => {
     expect(regenButton().disabled).toBe(false);
   });
 
+  it("批量配音排队的那一帧本地超时后仍继续轮询：轮到并结束的那一轮照常结案（PR #104 评审第 1 轮）", async () => {
+    setStatus("ready");
+    h.task.data = { ...h.task.data, payload: { audio_regen_running: true } };
+    setFrames([idFrame(0, AI_IMG)], { status: "ready" });
+    await renderStoryboard();
+    const pollNow = () => h.pollArgs[3] as () => boolean;
+    h.onRegen = () =>
+      Promise.resolve(
+        reply(202, {
+          status: "already_running",
+          op_id: "op-batch",
+          round: null,
+          mode: "all",
+        }),
+      );
+    await withFakeClock(async () => {
+      await click(regenButton());
+      await advance(1); // 202 already_running：排进批量配音的队列
+      await advance(310_000); // 排队超过 5 分钟：释放转圈，条目保留
+    });
+    expect(regenButton().disabled).toBe(false);
+    // 缓存里此刻没有 running 帧（上一帧已结束、这一帧还没轮到）：只看 hasRunningRegen 会在这里停轮询，
+    // 之后服务端写入的终态就观察不到。批量配音仍在进行、跟踪项还保留 → 继续轮询
+    expect(pollNow()()).toBe(true);
+
+    // 轮到这一帧：running → done（画面轮次）
+    setFrames([idFrame(0, { ...AI_IMG, ...runningOf("op-batch", "all", 7) })], {
+      status: "ready",
+    });
+    await renderStoryboard();
+    setFrames([idFrame(0, { ...AI_IMG, ...doneOf("op-batch", "all", 7) })], {
+      status: "ready",
+    });
+    await renderStoryboard();
+    expect(toast.success).toHaveBeenCalledTimes(1);
+    expect(toast.success).toHaveBeenCalledWith("帧 1 画面已更新");
+    // 结案后跟踪项已删：批量标志仍在，但本页没有要跟的了
+    expect(pollNow()()).toBe(false);
+  });
+
   it("「插入帧」→ useAddFrame.mutate({})", async () => {
     setFrames([mkFrame(0)]);
     await renderStoryboard();
