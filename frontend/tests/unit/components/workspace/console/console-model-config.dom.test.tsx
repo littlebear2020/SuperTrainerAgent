@@ -27,6 +27,7 @@ import type {
   ModelConfigChannel,
   ModelConfigForms,
   ModelConfigJsonSchema,
+  ModelConfigProbeResult,
   ModelConfigRegistry,
 } from "@/core/console/model-config/types";
 import { I18nProvider } from "@/core/i18n/context";
@@ -2138,5 +2139,232 @@ describe("model-config panels", () => {
       container.querySelector('[data-testid="mc-binding-new"]'),
     ).toBeNull();
     expect(shows("mcCapabilityUnavailable")).toBe(true);
+  });
+
+  // ── 批次 2：工具类能力的探活 ────────────────────────────────────────────
+
+  /** 搜索能力 + 360 智搜协议族。搜索 / 抓取 / 识别 / 合成都没有「不出钱的只读端点」。 */
+  const SEARCH_FORMS: ModelConfigForms = {
+    ...FORMS,
+    capabilities: [
+      ...FORMS.capabilities,
+      {
+        name: "search",
+        label: "搜索",
+        hot: true,
+        media_type: "search",
+        allows_system_default: false,
+        notes: [],
+      },
+    ],
+    protocol_families: [
+      ...FORMS.protocol_families,
+      {
+        name: "json_search",
+        label: "360 智搜",
+        notes: [],
+        capabilities: ["search"],
+        available: true,
+        presets: ["qihu"],
+        any_preset: false,
+      },
+    ],
+    presets: [
+      { ...FORMS.presets[0]!, families: ["openai_chat", "json_search"] },
+      ...FORMS.presets.slice(1),
+    ],
+    combos: [
+      ...FORMS.combos,
+      {
+        capability: "search",
+        protocol_family: "json_search",
+        preset: "qihu",
+        label: "360 智搜",
+        notes: [],
+        restart_required: false,
+        params_schema: {
+          type: "object",
+          additionalProperties: true,
+          properties: {},
+        },
+        declared_fields: [],
+      },
+    ],
+  };
+  const SEARCH_CHANNEL = makeChannel({
+    id: "c2",
+    name: "360 搜索",
+    protocol_family: "json_search",
+  });
+  const SEARCH_BINDING = (
+    id: string,
+    overrides: Partial<ModelConfigBinding> = {},
+  ) =>
+    makeBinding(id, {
+      channel_id: "c2",
+      channel_name: "360 搜索",
+      protocol_family: "json_search",
+      capability: "search",
+      name: `search-${id}`,
+      upstream_model: "aiso-pro",
+      params: {},
+      priority: 1,
+      ...overrides,
+    });
+  const probeResult = (
+    overrides: Partial<ModelConfigProbeResult> = {},
+  ): ModelConfigProbeResult => ({
+    binding_id: "b3",
+    channel_id: "c2",
+    capability: "search",
+    tier: "generate",
+    ok: true,
+    probe_status: "pass",
+    http_status: 200,
+    duration_ms: 180,
+    estimated_cost: 0.02,
+    error: null,
+    audit: {
+      id: "a-probe",
+      created_at: "2026-12-09T00:00:00Z",
+      actor: "admin-1",
+      action: "probe",
+      object_type: "binding",
+      object_id: "b3",
+      channel_id: "c2",
+      capability: "search",
+      endpoint: "https://api.360.example/v2/mwebsearch",
+      http_status: 200,
+      duration_ms: 180,
+      estimated_cost: 0.02,
+      changes: null,
+      detail: null,
+    },
+    ...overrides,
+  });
+  const mockSearchCapability = () => {
+    mocks.api.fetchModelConfigForms.mockResolvedValue(SEARCH_FORMS);
+    mocks.api.fetchModelChannels.mockResolvedValue({
+      channels: [CHANNEL, SEARCH_CHANNEL],
+      registry_version: 4,
+    });
+  };
+  const fillBindingForm = async (name: string, model: string) => {
+    await act(async () => {
+      setValue(
+        one<HTMLInputElement>(
+          container,
+          '[data-testid="mc-binding-name-input"]',
+        ),
+        name,
+      );
+      setValue(
+        one<HTMLInputElement>(
+          container,
+          '[data-testid="mc-binding-model-input"]',
+        ),
+        model,
+      );
+    });
+  };
+
+  it("工具类能力的「保存后探活」走真实调用档：这些协议没有不出钱的只读端点", async () => {
+    mockSearchCapability();
+    const created = SEARCH_BINDING("b3", { enabled: false, version: 1 });
+    mocks.api.createCapabilityBinding.mockResolvedValue(created);
+    mocks.api.probeCapabilityBinding.mockResolvedValue(probeResult());
+    mocks.api.patchCapabilityBinding.mockResolvedValue({
+      ...created,
+      enabled: true,
+      version: 2,
+    });
+    await render(<ConsoleCapabilitiesPanel enabled />);
+    await click('[data-testid="mc-capability-tab-search"]');
+    await click('[data-testid="mc-binding-new"]');
+    await fillBindingForm("search-new", "aiso-pro");
+    await click('[data-testid="mc-binding-save"]');
+    await tick(6);
+
+    expect(mocks.api.createCapabilityBinding.mock.calls[0]?.[0]).toMatchObject({
+      enabled: false,
+    });
+    expect(mocks.api.probeCapabilityBinding).toHaveBeenCalledWith(
+      "b3",
+      "generate",
+    );
+    expect(mocks.api.patchCapabilityBinding).toHaveBeenCalledWith("b3", {
+      version: 1,
+      enabled: true,
+    });
+    // 这一次是真花钱的：把估算花费带回来，不只是一句「探活通过」
+    expect(String(mocks.toast.success.mock.calls[0]?.[0])).toContain("0.02");
+  });
+
+  it("对话模型的「保存后探活」仍然先走不出钱的连通档", async () => {
+    const created = makeBinding("b3", {
+      enabled: false,
+      version: 1,
+      params: {},
+    });
+    mocks.api.createCapabilityBinding.mockResolvedValue(created);
+    mocks.api.probeCapabilityBinding.mockResolvedValue(
+      probeResult({ capability: "llm", tier: "connect", estimated_cost: null }),
+    );
+    await render(<ConsoleCapabilitiesPanel enabled />);
+    await click('[data-testid="mc-binding-new"]');
+    await fillBindingForm("m-new", "up-new");
+    await click('[data-testid="mc-binding-save"]');
+    await tick(6);
+
+    expect(mocks.api.probeCapabilityBinding).toHaveBeenCalledWith(
+      "b3",
+      "connect",
+    );
+  });
+
+  it("工具类能力的探活是一次真实调用：勾选框旁边说明会产生费用", async () => {
+    mockSearchCapability();
+    await render(<ConsoleCapabilitiesPanel enabled />);
+    await click('[data-testid="mc-capability-tab-search"]');
+    await click('[data-testid="mc-binding-new"]');
+    expect(shows("mcProbeFirstPaid")).toBe(true);
+
+    await click('[data-testid="mc-capability-tab-llm"]');
+    await click('[data-testid="mc-binding-new"]');
+    expect(
+      labels("mcProbeFirstPaid").some((label) =>
+        container.textContent?.includes(label),
+      ),
+      "对话模型的连通档不出钱：不带这句话",
+    ).toBe(false);
+  });
+
+  it("工具类能力只提供「真实调用一次」：没有免费的只读端点，就不摆一个必然被拒的按钮", async () => {
+    mockSearchCapability();
+    mocks.api.fetchCapabilityBindings.mockImplementation(
+      async (capability: string) =>
+        capability === "search"
+          ? { bindings: [SEARCH_BINDING("b9")], registry_version: 4 }
+          : { bindings: BINDINGS, registry_version: 4 },
+    );
+    mocks.api.probeCapabilityBinding.mockResolvedValue(
+      probeResult({ binding_id: "b9" }),
+    );
+    await render(<ConsoleCapabilitiesPanel enabled />);
+    // 对照：对话模型两个档都在
+    expect(
+      container.querySelector('[data-testid="mc-binding-probe-b1"]'),
+    ).not.toBeNull();
+
+    await click('[data-testid="mc-capability-tab-search"]');
+    expect(
+      container.querySelector('[data-testid="mc-binding-probe-b9"]'),
+      "连通 / 鉴权档对这些协议恒被网关拒绝",
+    ).toBeNull();
+    await click('[data-testid="mc-binding-generate-b9"]');
+    expect(mocks.api.probeCapabilityBinding).toHaveBeenCalledWith(
+      "b9",
+      "generate",
+    );
   });
 });
