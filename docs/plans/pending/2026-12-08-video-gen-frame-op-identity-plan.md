@@ -141,9 +141,9 @@
 
 ## Task 0：准备
 
-- [ ] **Step 1：计划入库。** 本文件在主 clone 中未跟踪：以 `docs(plans): 帧稳定身份与单帧操作轮次协议计划入库（未执行）` 直推 main（纯 docs，允许直推），让所有批次分支都包含它。
-- [ ] **Step 2：漂移复核。** 跑状态头里的 `git diff 5522128e --stat …`；有改动就逐个比对 §1 证据的行号，订正后再开工（订正写进 PR1a changelog「与计划的偏差」）。
-- [ ] **Step 3：工作区。** `git worktree add ../SuperTrainerAgent-frame-identity -b video-gen-frame-identity-pr1 origin/main`；在 worktree 里 `make install`；`ls .git/hooks | grep -v sample`（worktree 共享主仓 hooks 目录）应能看到 `pre-commit` 和 `pre-push`。backend 用 `uv sync --frozen`，不要复用主 clone 的 venv。
+- [x] **Step 1：计划入库。** 本文件在主 clone 中未跟踪：以 `docs(plans): 帧稳定身份与单帧操作轮次协议计划入库（未执行）` 直推 main（纯 docs，允许直推），让所有批次分支都包含它。
+- [x] **Step 2：漂移复核。** 跑状态头里的 `git diff 5522128e --stat …`；有改动就逐个比对 §1 证据的行号，订正后再开工（订正写进 PR1a changelog「与计划的偏差」）。
+- [x] **Step 3：工作区。** `git worktree add ../SuperTrainerAgent-frame-identity -b video-gen-frame-identity-pr1 origin/main`；在 worktree 里 `make install`；`ls .git/hooks | grep -v sample`（worktree 共享主仓 hooks 目录）应能看到 `pre-commit` 和 `pre-push`。backend 用 `uv sync --frozen`，不要复用主 clone 的 venv。
 
 ## Task 1a（PR1a，后端）：帧稳定 id 基础设施（零行为变更）
 
@@ -154,7 +154,7 @@
 - `service.py`：`_update_storyboard` 在 updater **前后各调一次** `ensure_frame_ids`；`async _frame_ids_ready(self, task_dir: Path) -> dict | None`（文件不存在返回 None；缺 id 时经 `_update_storyboard` 补齐后重读，已齐时**不写盘**）。
 
 **Slice 1a：id 基础**
-- [ ] **Step 1（RED）** `test_frame_identity.py`：
+- [x] **Step 1（RED）** `test_frame_identity.py`：
   - `test_ensure_frame_ids_assigns_unique_and_is_idempotent`：3 个无 id 的帧 → 返回 True，得到 3 个互不相同、匹配 `^[0-9a-f]{32}$` 的 id；再调一次返回 False，id 不变。
   - `test_ensure_frame_ids_reassigns_duplicates_and_null`：`[{"id":"a"},{"id":"a"},{"id":None}]` → 第 1 个仍为 `"a"`，后两个是新的且互不相同。
   - `test_storyboard_roundtrip_preserves_id`：`Storyboard.from_dict(raw).to_dict()["frames"][0]["id"] == raw` 里的 id。
@@ -163,15 +163,15 @@
   - `test_update_storyboard_assigns_ids_after_wholesale_replacement`：updater 把 `data["frames"]` 整表换成 `[asdict(StoryboardFrame(index=0, narration=""))]` → 写出的 JSON 里 `id` 是 32 位十六进制，**不是 null**。
   - `test_split_frames_persist_non_null_ids`：构造带超长旁白的 1 帧分镜，走 `_split_long_narration_frames` 落盘 → 每帧 `id` 非空、互不相同，且与拆分前的帧 id 不重复（子帧拿新 id）。
   - `test_reparse_course_storyboard_persists_non_null_ids`：走课程重解析的 `_updater` 落盘 → 每帧 `id` 非空、互不相同。
-- [ ] **Step 2** 实现 D1；6 处整文件写盘改调 `write_storyboard_file`。
-- [ ] **Step 3（GREEN）** `cd backend && PYTHONPATH=. uv run pytest tests/test_frame_identity.py -q` 全过；提交 `feat(video-gen): 分镜帧加稳定 id，锁内写入与整文件写盘统一补齐`。
+- [x] **Step 2** 实现 D1；6 处整文件写盘改调 `write_storyboard_file`。
+- [x] **Step 3（GREEN）** `cd backend && PYTHONPATH=. uv run pytest tests/test_frame_identity.py -q` 全过；提交 `feat(video-gen): 分镜帧加稳定 id，锁内写入与整文件写盘统一补齐`。
 
 **Slice 1b：GET 懒迁移**
-- [ ] **Step 4（RED）** 同文件：
+- [x] **Step 4（RED）** 同文件：
   - `test_get_storyboard_migrates_ids_once_in_draft`：盘上是无 id 的旧分镜，连续 GET 两次 → 两次返回的 id 相同，且盘上已有 id。
   - `test_get_storyboard_does_not_write_when_ids_complete`：帧已有 id → GET 不触发 `_update_storyboard`（monkeypatch 计数 == 0），文件 mtime 不变。
   - `test_get_storyboard_does_not_write_while_composing`：任务 composing → 文件字节不变，返回的帧没有 `id` 键。
-- [ ] **Step 5** 按 D2 实现；GREEN；提交 `feat(video-gen): GET 分镜在可编辑态懒迁移帧 id，渲染期只读且已齐不写盘`。
+- [x] **Step 5** 按 D2 实现；GREEN；提交 `feat(video-gen): GET 分镜在可编辑态懒迁移帧 id，渲染期只读且已齐不写盘`。
 - [ ] **Step 6 门禁 + PR**：后台 `make test`；`make check`；PR1a changelog；draft → ready → 评审 → 合入。
 
 ## Task 1b（PR1b，后端）：按 id 受理与写回

@@ -39,7 +39,7 @@ from app.gateway.video_gen.service import (
     frame_has_user_visual,
     validate_frame_previewable,
 )
-from app.gateway.video_gen.storyboard import REMOTION_LAYOUTS, Storyboard
+from app.gateway.video_gen.storyboard import REMOTION_LAYOUTS, Storyboard, frame_ids_missing
 from app.gateway.video_gen.visual_availability import frame_unresolved_regen_stage
 from app.gateway.works.service import media_kind_for_path
 from deerflow.config.paths import get_paths
@@ -1463,6 +1463,13 @@ async def get_storyboard(request: Request, task_id: str):
     # 消除每帧预览 onSuccess→invalidateQueries→refetch→409 风暴。
     if storage.exists():
         storyboard = json.loads(storage.read_text(encoding="utf-8"))
+        # 帧稳定 id 懒迁移（2026-12-08 帧身份计划 D2）：仅可编辑态（draft / ready / failed 且无任务级
+        # 管线在途）补齐并写盘。composing 期 worker 持租约直接改写本文件，网关此时写盘会丢更新——
+        # 原样返回（可缺 id），该状态下单帧操作本就被状态闸 409。已齐不写盘：这是高频轮询路径。
+        if isinstance(storyboard, dict) and task.status in (DRAFT, "ready", "failed") and frame_ids_missing(storyboard) and not _task_level_pipeline_active(svc, task_id):
+            migrated = await svc._frame_ids_ready(storage.parent)
+            if migrated is not None:
+                storyboard = migrated
     else:
         # 磁盘不存在 → 原 guard（draft→200 generating；composing/running→409；ready/failed→404）
         if task.status not in (DRAFT, "ready", "failed"):

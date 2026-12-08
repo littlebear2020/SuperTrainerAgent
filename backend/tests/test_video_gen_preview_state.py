@@ -285,7 +285,7 @@ def test_get_storyboard_folds_stale_running_without_disk_write(tmp_path):
 
     from app.gateway.routers.video_gen import router
 
-    task_dir = _write_storyboard_running(tmp_path, "vg_fold", 20)
+    task_dir = _write_storyboard_running(tmp_path, "vg_fold", 20, extra_frame={"id": "b" * 32})
     app = FastAPI()
     app.include_router(router)
     svc = MagicMock()

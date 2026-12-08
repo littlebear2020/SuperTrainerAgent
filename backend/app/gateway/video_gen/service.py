@@ -49,7 +49,7 @@ from .frame_ops import frames_to_regenerate, remap_shot_table_after_delete, rema
 from .orchestration.visual_routing import _OFF_VALUES  # C5: off 值口径单一来源（勿统一旧开关 == "1" 形态）
 from .pipeline_result import PipelineCompleted, PipelineDraft, PipelineGatewayDone
 from .providers.registry import I2I_CAPABLE_IMAGE_PROVIDERS, ProviderRegistry
-from .storyboard import Storyboard, ensure_frame_ids, remap_scene_groups_after_delete, remap_scene_groups_after_insert, write_storyboard_file
+from .storyboard import Storyboard, ensure_frame_ids, frame_ids_missing, remap_scene_groups_after_delete, remap_scene_groups_after_insert, write_storyboard_file
 from .style_presets import STYLE_PREFIXES, resolve_style_key, style_prefix_for  # noqa: F401  (re-export: 风格查表单一来源)
 from .subtitle_filter import should_burn_subtitles  # noqa: F401  (re-export: ViMax 烧录决策入口)
 from .visual_availability import frame_unresolved_regen_stage
@@ -2009,6 +2009,21 @@ class VideoGenService(BaseTaskService):
             tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp_path.replace(sb_path)
         return True
+
+    async def _frame_ids_ready(self, task_dir: Path) -> dict | None:
+        """读出帧 id 已齐的 storyboard.json 原始 dict；缺 id 时经 ``_update_storyboard`` 补齐后重读。
+
+        文件不存在 / 补齐前被删 → ``None``；已齐时**不写盘**（GET 等只读路径零写入）。
+        """
+        sb_path = task_dir / "storyboard.json"
+        if not sb_path.exists():
+            return None
+        data = json.loads(sb_path.read_text(encoding="utf-8"))
+        if frame_ids_missing(data):
+            if not await self._update_storyboard(task_dir, lambda _data: None):
+                return None
+            data = json.loads(sb_path.read_text(encoding="utf-8"))
+        return data
 
     async def _add_frame(self, task_id: str, user_id: str, frame: dict, index: int | None = None) -> None:
         """M-UX: insert a frame (append if index None/out-of-range) + reindex 0..N continuous.

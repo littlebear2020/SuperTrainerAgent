@@ -30,7 +30,7 @@ async def test_get_storyboard_prefers_disk_visual_url(tmp_path):
     disk_sb = {
         "title": "t",
         "config": {},
-        "frames": [{"index": 0, "narration": "hi", "visual_url": "https://cdn/x.png", "visual_type": "image"}],
+        "frames": [{"index": 0, "id": "a" * 32, "narration": "hi", "visual_url": "https://cdn/x.png", "visual_type": "image"}],
     }
     (task_dir / "storyboard.json").write_text(json.dumps(disk_sb), encoding="utf-8")
 
