@@ -98,6 +98,7 @@ export function StoryboardConfirmCard({ taskId }: { taskId: string }) {
                 onSave={(narration) =>
                   updateFrame.mutate({
                     frameIndex: frame.index,
+                    frameId: frame.id,
                     updates: { narration },
                   })
                 }

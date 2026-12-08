@@ -400,11 +400,14 @@ function ContentEditor({
 function PromptField({
   taskId,
   frameIndex,
+  frameId,
   initial,
   isVideoSlot,
 }: {
   taskId: string;
   frameIndex: number;
+  /** 帧稳定身份（帧身份计划 D3）：请求经 X-Frame-Id 定位。 */
+  frameId?: string | null;
   initial: string;
   isVideoSlot: boolean;
 }) {
@@ -431,6 +434,7 @@ function PromptField({
           if (draft !== initial) {
             updateFrame.mutate({
               frameIndex,
+              frameId,
               updates: { image_prompt: draft },
             });
           }
@@ -470,6 +474,7 @@ function AssetArea({
       <PromptField
         taskId={taskId}
         frameIndex={frame.index}
+        frameId={frame.id}
         initial={frame.image_prompt ?? ""}
         isVideoSlot={isVideoSlot}
       />
@@ -542,7 +547,11 @@ function CourseFrameCardInner({
         <LayoutSwitcher
           value={frame.layout}
           onChange={(layout) =>
-            updateLayout.mutate({ frameIndex: frame.index, layout })
+            updateLayout.mutate({
+              frameIndex: frame.index,
+              frameId: frame.id,
+              layout,
+            })
           }
         />
       </div>
@@ -563,6 +572,7 @@ function CourseFrameCardInner({
           updateFrame.mutate(
             {
               frameIndex: frame.index,
+              frameId: frame.id,
               updates: { layout_content: layoutContent },
             },
             { onSuccess: () => toast.success("画面内容已保存") },
@@ -601,6 +611,7 @@ function CourseFrameCardInner({
             updateFrame.mutate(
               {
                 frameIndex: frame.index,
+                frameId: frame.id,
                 updates: { narration: narration.trim() },
               },
               {
@@ -662,7 +673,9 @@ function CourseFrameCardInner({
           variant="ghost"
           size="sm"
           className="text-destructive hover:text-destructive h-7 text-xs"
-          onClick={() => deleteFrame.mutate(frame.index)}
+          onClick={() =>
+            deleteFrame.mutate({ frameIndex: frame.index, frameId: frame.id })
+          }
         >
           <Trash2 className="mr-1 h-3 w-3" /> 删除帧
         </Button>
@@ -967,6 +980,7 @@ export function RemotionCourseStoryboard({ taskId }: { taskId: string }) {
                   reorderMut.mutate({
                     fromIndex: frame.index,
                     toIndex: frame.index + (dir === -1 ? -1 : 2),
+                    frameId: frame.id,
                   })
               : undefined
           }
@@ -991,7 +1005,11 @@ export function RemotionCourseStoryboard({ taskId }: { taskId: string }) {
     const from = frames.findIndex((f) => f.index === active.id);
     const to = frames.findIndex((f) => f.index === over.id);
     if (from === -1 || to === -1) return;
-    reorderMut.mutate({ fromIndex: from, toIndex: to });
+    reorderMut.mutate({
+      fromIndex: from,
+      toIndex: to,
+      frameId: frames[from]?.id ?? null,
+    });
   };
 
   return (

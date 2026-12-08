@@ -1147,7 +1147,10 @@ describe("RemotionCourseStoryboard", () => {
     expect(container.textContent).not.toContain("草稿态可拖拽");
 
     await click(findButton(cardOf(container, 2), "删除帧"));
-    expect(h.deleteFrameMutate).toHaveBeenCalledWith(1);
+    expect(h.deleteFrameMutate).toHaveBeenCalledWith({
+      frameIndex: 1,
+      frameId: undefined,
+    });
   });
 
   it("单帧 draft：不可重排（无手柄/↑↓）", async () => {

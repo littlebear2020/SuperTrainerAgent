@@ -124,6 +124,12 @@ export interface CreateVideoRequest {
 /** Storyboard frame for draft editing. */
 export interface StoryboardFrameData {
   index: number;
+  /**
+   * 帧稳定身份（2026-12-08 帧身份计划 D1 / §3.1）：服务端分配的 32 位十六进制 id；单帧请求经 X-Frame-Id
+   * 带上，过期页面（另一个标签页删过帧）上的编辑 / 删除 / 上传 / 重排不再落到别的帧。composing 期打开的
+   * 旧分镜与旧夹具没有（null / 缺省）——此时请求不带帧身份，按 index。
+   */
+  id?: string | null;
   narration: string;
   image_prompt?: string | null;
   search_term?: string | null;
@@ -168,6 +174,16 @@ export interface StoryboardFrameData {
   regen_failed_stage?: "visual" | "tts" | "srt" | null;
   /** 新视觉是否已提交到 storyboard（null/缺省 = 未知；仅 false 时「放弃重生、沿用旧画面」可用）。 */
   visual_committed?: boolean | null;
+  /**
+   * 轮次协议（2026-12-08 帧身份计划 D5–D8 / §3.1）：帧上最近一轮预览 / 重生的身份——`<通道>_op_id` 是那一轮的
+   * id、`<通道>_round` 是序号（从 1 起）；前端只把「帧上 op_id 等于本轮」的终态当结案。旧数据没有；
+   * GET 折算、过期重置、放弃重生、上传、批量清错都不改它们。`regen_mode` 是那一轮重生的模式。
+   */
+  preview_op_id?: string | null;
+  preview_round?: number | null;
+  regen_op_id?: string | null;
+  regen_round?: number | null;
+  regen_mode?: "all" | "audio_only" | "visual_only" | null;
 }
 
 /** graphic spec 最小展示形状（只读摘要用；完整 schema 在后端 graphic_spec.py）。 */

@@ -92,6 +92,7 @@ export function RemotionCourseFrameOps({
     updateMut.mutate(
       {
         frameIndex: frame.index,
+        frameId: frame.id,
         updates: {
           ...(narration !== (frame.narration ?? "") ? { narration } : {}),
           ...(showAsset && prompt !== (frame.image_prompt ?? "")
@@ -131,7 +132,11 @@ export function RemotionCourseFrameOps({
           <LayoutSwitcher
             value={frame.layout}
             onChange={(layout) =>
-              updateLayout.mutate({ frameIndex: frame.index, layout })
+              updateLayout.mutate({
+                frameIndex: frame.index,
+                frameId: frame.id,
+                layout,
+              })
             }
             disabled={!editable}
           />

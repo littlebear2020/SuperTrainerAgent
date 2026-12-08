@@ -56,6 +56,8 @@ export interface MockCourseProject {
 
 export interface MockStoryboardFrame {
   index: number;
+  /** 帧稳定身份（2026-12-08 帧身份计划 D1）：32 位十六进制；spec 夹具不带时由 upsertStoryboard 按位置补齐。 */
+  id?: string | null;
   narration: string;
   image_prompt?: string | null;
   search_term?: string | null;
@@ -118,6 +120,12 @@ type FailureSlot = "recompose" | "frameUpdate" | "bulkDisable";
 export interface MockVideoAPI {
   readonly createRequests: RecordedRequest[];
   readonly frameUpdateRequests: RecordedRequest[];
+  /** DELETE /tasks/{id}/storyboard/frames/{i}（帧身份计划 D3 起有处理器）：所带的 X-Frame-Id，未带为 null。 */
+  readonly frameDeleteRequests: {
+    method: string;
+    url: string;
+    frameId: string | null;
+  }[];
   readonly uploadVisualRequests: RecordedRequest[];
   readonly renderRequests: RecordedRequest[];
   readonly downloadRequests: RecordedRequest[];
@@ -263,6 +271,31 @@ function json(route: Route, status: number, body: unknown) {
   });
 }
 
+/** 后端 D3 的固定 409 文案（routers/video_gen.py `_FRAME_GONE_DETAIL`），逐字。 */
+const FRAME_GONE_DETAIL = "该镜已被删除或位置已变化，请刷新后重试";
+
+/** mock 帧 id：32 位十六进制（与线上 uuid4().hex 同形）。 */
+function mockFrameId(seq: number): string {
+  return seq.toString(16).padStart(32, "0");
+}
+
+/**
+ * 帧稳定身份（2026-12-08 帧身份计划 D3）：带 `X-Frame-Id` → 按帧 id 定位，盘上没有 → "gone"（调用方回 409
+ * 固定文案：过期页面上另一个标签页删过帧）；不带头 → 按路径 index（旧客户端）。
+ */
+function locateFrame(
+  route: Route,
+  storyboard: MockStoryboard | undefined,
+  frameIndex: number,
+): MockStoryboardFrame | "gone" | null {
+  const frameId = route.request().headers()["x-frame-id"];
+  const frames = storyboard?.frames ?? [];
+  if (frameId) {
+    return frames.find((frame) => frame.id === frameId) ?? "gone";
+  }
+  return frames.find((frame) => frame.index === frameIndex) ?? null;
+}
+
 function parseBody(route: Route): unknown {
   const text = route.request().postData();
   if (!text) return undefined;
@@ -350,6 +383,11 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
   const storyboards = new Map<string, MockStoryboard | undefined>();
   const createRequests: RecordedRequest[] = [];
   const frameUpdateRequests: RecordedRequest[] = [];
+  const frameDeleteRequests: {
+    method: string;
+    url: string;
+    frameId: string | null;
+  }[] = [];
   const uploadVisualRequests: RecordedRequest[] = [];
   const renderRequests: RecordedRequest[] = [];
   const downloadRequests: RecordedRequest[] = [];
@@ -461,7 +499,15 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
     }
   }
 
+  /** 新增帧（POST storyboard/frames）的 id 序号：从 4096 起，不与按位置补的夹具 id 撞。 */
+  let addedFrameSeq = 4096;
+
   function upsertStoryboard(taskId: string, storyboard: MockStoryboard) {
+    // 帧身份计划 D1：mock 的帧一律有 id——线上可编辑态 GET 时即已迁移。spec 夹具不带 id 时按位置补（就地改：
+    // spec 与 mock 共用同一引用的现状不变），自带的保留。
+    storyboard.frames?.forEach((frame, i) => {
+      frame.id ??= mockFrameId(i);
+    });
     storyboards.set(taskId, storyboard);
   }
 
@@ -729,17 +775,47 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         if (frameFailure) return frameFailure;
         const frameIndex = Number(suffix.split("/").pop());
         const storyboard = storyboards.get(taskId);
-        if (storyboard?.frames) {
+        const located = locateFrame(route, storyboard, frameIndex);
+        if (located === "gone") {
+          return json(route, 409, { detail: FRAME_GONE_DETAIL });
+        }
+        if (storyboard?.frames && located) {
+          const target = located;
           storyboard.frames = storyboard.frames.map((frame) =>
-            frame.index === frameIndex ? { ...frame, ...updates } : frame,
+            frame === target ? { ...frame, ...updates } : frame,
           );
         }
         return json(route, 200, {
           storyboard,
           updated: Object.fromEntries(
-            Object.keys(updates).map((key) => [String(frameIndex), key]),
+            Object.keys(updates).map((key) => [
+              String(located?.index ?? frameIndex),
+              key,
+            ]),
           ),
         });
+      }
+
+      if (suffix.startsWith("storyboard/frames/") && method === "DELETE") {
+        // 帧身份计划 D3：带 X-Frame-Id 删的是用户点的那一帧；盘上没有 → 409 固定文案、不删任何帧。
+        const frameIndex = Number(suffix.split("/").pop());
+        const storyboard = storyboards.get(taskId);
+        const located = locateFrame(route, storyboard, frameIndex);
+        frameDeleteRequests.push({
+          method,
+          url: path,
+          frameId: route.request().headers()["x-frame-id"] ?? null,
+        });
+        if (located === "gone") {
+          return json(route, 409, { detail: FRAME_GONE_DETAIL });
+        }
+        if (storyboard?.frames && located) {
+          const target = located;
+          storyboard.frames = storyboard.frames
+            .filter((frame) => frame !== target)
+            .map((frame, index) => ({ ...frame, index }));
+        }
+        return json(route, 200, { status: "deleted" });
       }
 
       if (suffix === "storyboard/visual-source/bulk" && method === "POST") {
@@ -971,6 +1047,7 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
           const index = body.index ?? storyboard.frames.length;
           storyboard.frames.splice(index, 0, {
             index,
+            id: mockFrameId(addedFrameSeq++),
             narration: "（新分镜，请编辑旁白）",
           });
           storyboard.frames = storyboard.frames.map((frame, i) => ({
@@ -1047,6 +1124,7 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
   return {
     createRequests,
     frameUpdateRequests,
+    frameDeleteRequests,
     uploadVisualRequests,
     renderRequests,
     downloadRequests,

@@ -37,6 +37,26 @@ export class VideoApiError extends Error {
   }
 }
 
+/**
+ * 帧稳定身份（2026-12-08 帧身份计划 D3）：单帧接口的帧身份请求头。非空才带——帧缺 id（composing 期打开的
+ * 旧分镜 / 旧夹具）时不发，后端按路径 index 处理（旧客户端行为不变）。
+ */
+function frameHeaders(frameId?: string | null): Record<string, string> {
+  return frameId ? { "X-Frame-Id": frameId } : {};
+}
+
+/** 带 X-Frame-Id 而盘上找不到该帧时后端的固定 409 文案（routers/video_gen.py `_FRAME_GONE_DETAIL`）：过期页面上
+ *  的操作（另一个标签页删过帧）被拒，不会改到别的帧。 */
+export const FRAME_GONE_MESSAGE = "该镜已被删除或位置已变化，请刷新后重试";
+
+/** 这次失败是否为「帧已被删除或位置已变化」的前置条件拒绝——调用方据此重新拉取分镜。 */
+export function isFrameGoneError(err: unknown): boolean {
+  if (!(err instanceof Error) || err.message !== FRAME_GONE_MESSAGE) {
+    return false;
+  }
+  return !(err instanceof VideoApiError) || err.status === 409;
+}
+
 const BASE = `${getBackendBaseURL()}/api/video`;
 
 // ── Task listing ─────────────────────────────────────────────────────────
@@ -159,6 +179,7 @@ export async function updateStoryboardFrame(
     /** T7：remotion_course 用户显式视觉来源（ai_image/ai_video；ai_video 仅 VideoClipPage）。 */
     visual_source?: string | null;
   },
+  frameId?: string | null,
 ): Promise<{
   storyboard: StoryboardData;
   updated: Record<string, string>;
@@ -168,7 +189,7 @@ export async function updateStoryboardFrame(
     `${BASE}/tasks/${encodeURIComponent(taskId)}/storyboard/frames/${frameIndex}`,
     {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...frameHeaders(frameId) },
       body: JSON.stringify(updates),
     },
   );
@@ -271,10 +292,14 @@ export async function regenerateFrame(
 export async function dismissFrameRegen(
   taskId: string,
   frameIndex: number,
+  frameId?: string | null,
 ): Promise<{ status: "dismissed"; frame_index: number }> {
   const res = await fetch(
     `${BASE}/tasks/${encodeURIComponent(taskId)}/frames/${frameIndex}/regenerate/dismiss`,
-    { method: "POST", headers: { "Content-Type": "application/json" } },
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...frameHeaders(frameId) },
+    },
   );
   if (!res.ok) {
     const detail = await readFastApiErrorDetail(
@@ -444,10 +469,11 @@ export async function addFrame(
 export async function deleteFrame(
   taskId: string,
   index: number,
+  frameId?: string | null,
 ): Promise<{ status: string }> {
   const res = await fetch(
     `${BASE}/tasks/${encodeURIComponent(taskId)}/storyboard/frames/${index}`,
-    { method: "DELETE" },
+    { method: "DELETE", headers: frameHeaders(frameId) },
   );
   if (!res.ok) {
     const detail = await readFastApiErrorDetail(res, "Failed to delete frame");
@@ -462,10 +488,11 @@ export async function deleteFrame(
 export async function regenerateFramePrompt(
   taskId: string,
   frameIndex: number,
+  frameId?: string | null,
 ): Promise<void> {
   const res = await fetch(
     `${BASE}/tasks/${encodeURIComponent(taskId)}/storyboard/frames/${frameIndex}/regenerate_prompt`,
-    { method: "POST" },
+    { method: "POST", headers: frameHeaders(frameId) },
   );
   if (!res.ok) {
     const detail = await readFastApiErrorDetail(
@@ -580,12 +607,14 @@ export async function reorderFrames(
   taskId: string,
   fromIndex: number,
   toIndex: number,
+  /** 被移动的那一帧的帧 id（X-Frame-Id）；过期页面上 fromIndex 可能已指向别的帧。 */
+  frameId?: string | null,
 ): Promise<{ storyboard: StoryboardData }> {
   const res = await fetch(
     `${BASE}/tasks/${encodeURIComponent(taskId)}/storyboard/reorder`,
     {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...frameHeaders(frameId) },
       body: JSON.stringify({ from_index: fromIndex, to_index: toIndex }),
     },
   );
@@ -949,12 +978,14 @@ export async function uploadFrameVisual(
   taskId: string,
   frameIndex: number,
   file: File,
+  frameId?: string | null,
 ): Promise<{ ok: boolean; path: string }> {
   const form = new FormData();
   form.append("file", file);
   const res = await fetch(
     `${BASE}/tasks/${encodeURIComponent(taskId)}/frames/${frameIndex}/upload-visual`,
-    { method: "POST", body: form },
+    // 不设 Content-Type：multipart 边界由浏览器生成（空 headers 对象等价于不传）
+    { method: "POST", headers: frameHeaders(frameId), body: form },
   );
   if (!res.ok) {
     const detail = await readFastApiErrorDetail(
@@ -971,12 +1002,13 @@ export async function updateFrameLayout(
   taskId: string,
   frameIndex: number,
   layout: string | null,
+  frameId?: string | null,
 ): Promise<{ ok: boolean }> {
   const res = await fetch(
     `${BASE}/tasks/${encodeURIComponent(taskId)}/storyboard/frames/${frameIndex}`,
     {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...frameHeaders(frameId) },
       body: JSON.stringify({ layout }),
     },
   );
@@ -1038,12 +1070,13 @@ export async function updateFrameVisualSource(
   taskId: string,
   frameIndex: number,
   visualSource: string,
+  frameId?: string | null,
 ): Promise<{ ok: boolean }> {
   const res = await fetch(
     `${BASE}/tasks/${encodeURIComponent(taskId)}/storyboard/frames/${frameIndex}`,
     {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...frameHeaders(frameId) },
       body: JSON.stringify({ visual_source: visualSource }),
     },
   );

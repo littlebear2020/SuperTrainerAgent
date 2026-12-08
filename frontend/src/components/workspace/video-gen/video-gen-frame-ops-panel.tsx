@@ -374,9 +374,10 @@ export function FrameOpsPanel({
                       disabled={dismissMut.isPending}
                       data-testid="frame-regen-dismiss-confirm"
                       onClick={() =>
-                        dismissMut.mutate(frame.index, {
-                          onSuccess: () => setDismissConfirmFor(null),
-                        })
+                        dismissMut.mutate(
+                          { frameIndex: frame.index, frameId: frame.id },
+                          { onSuccess: () => setDismissConfirmFor(null) },
+                        )
                       }
                     >
                       {dismissMut.isPending ? "处理中…" : "确认放弃"}
@@ -420,7 +421,7 @@ export function FrameOpsPanel({
               const file = e.target.files?.[0];
               if (!file) return;
               uploadMut.mutate(
-                { frameIndex: frame.index, file },
+                { frameIndex: frame.index, file, frameId: frame.id },
                 {
                   onSuccess: () => {
                     updateMut.reset();
@@ -470,6 +471,7 @@ export function FrameOpsPanel({
                 updateMut.mutate(
                   {
                     frameIndex: frame.index,
+                    frameId: frame.id,
                     updates: {
                       ...(narration !== (frame.narration ?? "")
                         ? { narration }
