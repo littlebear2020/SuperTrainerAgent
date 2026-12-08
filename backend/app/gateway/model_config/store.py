@@ -39,7 +39,9 @@ from app.gateway.model_config.refs import ModelReference, describe_references, f
 from app.gateway.model_config.schemas import (
     AUTH_STYLES,
     CAPABILITIES,
+    CAPABILITY_FETCH,
     CAPABILITY_LLM,
+    CAPABILITY_SEARCH,
     CAPABILITY_SPECS,
     CREDENTIAL_SOURCES,
     DDG_SEARCH,
@@ -81,6 +83,10 @@ SEED_ACTOR = "seed"
 #: 上次探活的单调时钟读数，按渠道 id 记。**挂在模块上而不是 store 实例上**：router 每个请求都新建一个
 #: store，挂在实例上的话冷却每次请求都归零，永远拦不住。进程重启才清。
 _PROBE_LAST: dict[str, float] = {}
+
+
+#: 这些能力的 ``upstream_model`` 是显示标签而不是要发给上游的模型 / 音色 id
+_LABEL_UPSTREAM_MODEL_CAPABILITIES = frozenset({CAPABILITY_SEARCH, CAPABILITY_FETCH})
 
 
 def reset_probe_cooldowns() -> None:
@@ -375,9 +381,10 @@ class ModelConfigStore:
     # ── 渠道 ────────────────────────────────────────────────────────────────
 
     def _validate_channel(self, *, name: str, protocol_family: str, base_url: str | None, auth_style: str, preset: str | None, extra_json: dict | None) -> dict[str, Any]:
+        # 渠道名是显示名：中间可以带空白（「OpenAI 兼容网关」「Jina Reader」），首尾的去掉
         clean_name = (name or "").strip()
-        if not clean_name or len(clean_name) > 64 or any(ch.isspace() for ch in clean_name) or clean_name.startswith("."):
-            raise InvalidInput("invalid_name", "渠道名不能为空、不能含空白，最长 64 个字符。")
+        if not clean_name or len(clean_name) > 64 or clean_name.startswith("."):
+            raise InvalidInput("invalid_name", "渠道名不能为空、最长 64 个字符。")
         if auth_style not in AUTH_STYLES:
             raise InvalidInput("invalid_auth_style", "未知的鉴权方式。", details={"auth_styles": list(AUTH_STYLES)})
         clean_extra = _clean_extra_json(extra_json)
@@ -620,8 +627,10 @@ class ModelConfigStore:
             # LLM 的绑定名是名册注册名（会被 mode_defaults 等引用），不允许空白与斜杠；其余能力只是显示名
             raise InvalidInput("invalid_name", "绑定名不能为空、最长 64 个字符；对话模型的注册名还不能含空白或斜杠。")
         clean_model = (upstream_model or "").strip()
-        if not clean_model or len(clean_model) > 128 or any(ch.isspace() for ch in clean_model):
-            raise InvalidInput("invalid_upstream_model", "上游模型 / 音色 id 不能为空、不能含空白，最长 128 个字符。")
+        # search / fetch 工具没有「模型」要发给上游，upstream_model 只是显示标签（seed 写的就是渠道名），可以带空白
+        is_label = capability in _LABEL_UPSTREAM_MODEL_CAPABILITIES
+        if not clean_model or len(clean_model) > 128 or (not is_label and any(ch.isspace() for ch in clean_model)):
+            raise InvalidInput("invalid_upstream_model", "上游模型 / 音色 id 不能为空、最长 128 个字符；模型与音色 id 不能含空白。")
         siblings = (await session.execute(sa.select(CapabilityBindingRow))).scalars().all()
         if capability == CAPABILITY_LLM:
             # 注册名与 provider model id 全库唯一（含停用的绑定）：别名碰撞会让整组退出计费映射。
