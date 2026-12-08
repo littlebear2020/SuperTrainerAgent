@@ -280,8 +280,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             logger.debug("media pricing warmup skipped", exc_info=True)
 
         # model-config（批次 1a）：首启把 yaml 名册 seed 进库（幂等；失败不阻断启动，下次启动重试）。
-        # 批次 1b 在这之后 await 首版库快照、再起周期轮询——必须赶在 yield 之前。
         await seed_on_startup(startup_config)
+
+        # model-config（批次 1b）：yield 之前 await 首版库快照，再起周期轮询（≤3s）。必须赶在 yield 与 video_gen
+        # 初始化之前——首个请求拿到的就是库名册，provider registry 叠的也是物化后的生图 / 生视频字段。
+        # 构建失败不阻断启动：进入 degraded、服务 yaml 基线（见 registry_clock）
+        try:
+            from app.gateway.model_config.registry_clock import start_registry_clock
+
+            await start_registry_clock(app, startup_config)
+        except Exception:
+            logger.exception("model-config registry clock failed to start; the runtime keeps the config.yaml baseline")
 
         # Ensure admin user exists (auto-create on first boot)
         # Must run AFTER langgraph_runtime so app.state.store is available for thread migration
@@ -432,6 +441,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                     else:
                         vg_config = VideoGenConfig(**vg_cfg_raw.model_dump())
 
+                    # 生图 / 生视频绑定折进启动快照（重启生效；之后在管理页标「待重启」）
+                    from app.gateway.model_config.materialize import apply_video_gen
+                    from app.gateway.model_config.registry_clock import video_gen_overrides
+
+                    vg_config = apply_video_gen(vg_config, video_gen_overrides())
                     providers = build_provider_registry(vg_config)
                     vg_svc = VideoGenService(
                         repo=task_repo,
@@ -505,6 +519,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             logger.exception("Failed to start checkpoint prune scheduler")
 
         yield
+
+        # 停名册时钟并摘掉 overlay（对称停止；从没启动过时是空操作）
+        try:
+            from app.gateway.model_config.registry_clock import stop_registry_clock
+
+            await stop_registry_clock(app)
+        except Exception:
+            logger.exception("Failed to stop model-config registry clock")
 
         # Stop the daily checkpoint prune scheduler (no-op when never started)
         try:

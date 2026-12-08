@@ -24,8 +24,8 @@ from app.gateway import deps
 from app.gateway._shared.redacted_validation import RedactedValidationRoute
 from app.gateway.admin_auth import require_admin
 from app.gateway.model_config import probe
-from app.gateway.model_config.bootstrap import registry_source
 from app.gateway.model_config.errors import ModelConfigError
+from app.gateway.model_config.registry_clock import registry_status
 from app.gateway.model_config.schemas import PROBE_STATUS_FAIL, PROBE_STATUS_PASS, form_schemas
 from app.gateway.model_config.secrets import master_key_configured, redact_error
 from app.gateway.model_config.store import PROBE_COOLDOWN_SECONDS, PROBE_DAILY_LIMIT, ModelConfigStore
@@ -220,7 +220,8 @@ async def get_forms() -> dict[str, Any]:
 async def get_registry(request: Request) -> dict[str, Any]:
     store = _store(request)
     summary = await store.registry_summary()
-    return {**summary, "registry_source": registry_source(), "probe_limits": {"cooldown_seconds": PROBE_COOLDOWN_SECONDS, "daily_limit": PROBE_DAILY_LIMIT}}
+    # registry_status 带来源三态、最近一次构建失败的原因、待重启与物化提醒
+    return {**summary, **registry_status(), "probe_limits": {"cooldown_seconds": PROBE_COOLDOWN_SECONDS, "daily_limit": PROBE_DAILY_LIMIT}}
 
 
 @router.get("/model-config/audit", summary="审计流水")

@@ -11,9 +11,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import json
 import secrets as pysecrets
+import time
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -30,10 +32,11 @@ from app.gateway._shared.redacted_validation import RedactedValidationRoute
 from app.gateway.admin_auth import require_admin
 from app.gateway.auth.models import User
 from app.gateway.csrf_middleware import CSRF_COOKIE_NAME, CSRF_HEADER_NAME, CSRFMiddleware
+from app.gateway.model_config import bootstrap, registry_clock
 from app.gateway.model_config import probe as probe_mod
 from app.gateway.model_config import store as store_mod
 from app.gateway.routers import admin_model_config
-from deerflow.config.app_config import AppConfig
+from deerflow.config.app_config import AppConfig, reset_app_config, set_app_config
 from deerflow.config.model_config import ModelConfig
 from deerflow.config.sandbox_config import SandboxConfig
 from deerflow.persistence.engine import close_engine, get_session_factory, init_engine
@@ -80,7 +83,7 @@ def upstream(monkeypatch: pytest.MonkeyPatch) -> _Upstream:
     return stub
 
 
-def _client(*, user_id: str = ADMIN_ID, system_role: str = "admin", config: AppConfig | None = None, csrf: str | None = CSRF_TOKEN) -> TestClient:
+def _client(*, user_id: str = ADMIN_ID, system_role: str = "admin", config: AppConfig | None = None, csrf: str | None = CSRF_TOKEN, extra_router: Any = None) -> TestClient:
     def factory() -> User:
         return User(email=f"{user_id}@example.com", password_hash="x", system_role=system_role, id=user_id)
 
@@ -89,6 +92,8 @@ def _client(*, user_id: str = ADMIN_ID, system_role: str = "admin", config: AppC
     # 停用守卫在请求期读 AppConfig；测试环境没有 config.yaml，统一注入一份
     app.dependency_overrides[deps.get_config] = lambda: config if config is not None else _config()
     app.include_router(admin_model_config.router)
+    if extra_router is not None:
+        app.include_router(extra_router)
     client = TestClient(app)
     if csrf:
         client.cookies.set(CSRF_COOKIE_NAME, csrf)
@@ -802,3 +807,158 @@ async def test_lifespan_seeds_the_yaml_roster_on_first_boot(tmp_path, monkeypatc
         channels = await _rows(ModelChannelRow)
         assert len(channels) == 1, "第二次启动不重复 seed"
     assert calls and calls[0] is startup_config
+
+
+# ---------------------------------------------------------------------------
+# 接线：名册时钟（批次 1b）——行为级
+# ---------------------------------------------------------------------------
+
+
+def _roster_config(tmp_path, monkeypatch: pytest.MonkeyPatch) -> tuple[AppConfig, list[dict[str, Any]]]:
+    """一份两名模型的 yaml 名册：(已加载的配置, 原始条目)，二者出自同一份（生产里是同一个文件）。"""
+    key_env = "PROBE_TEST_KEY"
+    monkeypatch.setenv(key_env, "fake-" + pysecrets.token_hex(8))
+    roster = [{"name": name, "use": "u", "model": f"up-{name}", "api_key": f"${key_env}", "base_url": BASE_URL} for name in ("m-a", "m-b")]
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(yaml.safe_dump({"models": roster}), encoding="utf-8")
+    monkeypatch.setenv("DEER_FLOW_CONFIG_PATH", str(config_file))
+    startup_config = AppConfig(sandbox=SandboxConfig(use="local"), models=[ModelConfig(name="m-a", use="u", model="up-a", base_url=BASE_URL), ModelConfig(name="m-b", use="u", model="up-b", base_url=BASE_URL)])
+    return startup_config, roster
+
+
+def _patch_lifespan(gateway_app, tmp_path, monkeypatch: pytest.MonkeyPatch, startup_config: AppConfig) -> None:
+    """与首启 seed 那条用例同一套打桩：运行时只起一个临时库，配置恒返回 ``startup_config``。"""
+
+    @asynccontextmanager
+    async def runtime_with_db(_app, _startup_config):
+        await init_engine("sqlite", url=f"sqlite+aiosqlite:///{tmp_path / 'lifespan.db'}", sqlite_dir=str(tmp_path))
+        try:
+            yield
+        finally:
+            await close_engine()
+
+    monkeypatch.setattr(gateway_app, "langgraph_runtime", runtime_with_db)
+    monkeypatch.setattr(gateway_app, "get_app_config", lambda: startup_config)
+    monkeypatch.setattr(gateway_app, "get_gateway_config", lambda: __import__("unittest").mock.MagicMock(host="x", port=0))
+    monkeypatch.setattr(gateway_app, "_warm_tiktoken_encoding_cache", _noop_warm)
+    monkeypatch.setattr(registry_clock, "POLL_SECONDS", 0.05)
+
+
+async def _poll_models(client: httpx.AsyncClient, until, timeout: float = 3.0) -> dict[str, Any]:
+    """有界轮询 ``/api/models``：条件满足或超时（返回最后一次的响应，用例随即失败）。"""
+    deadline = time.monotonic() + timeout
+    body: dict[str, Any] = {}
+    while time.monotonic() < deadline:
+        body = (await client.get("/api/models")).json()
+        if until(body):
+            return body
+        await asyncio.sleep(0.02)
+    return body
+
+
+async def test_lifespan_serves_the_db_roster_on_the_first_request_and_polls_for_writes(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """lifespan 完成后**首个请求**即命中库名册（首发已 await，不依赖轮询时序）；写库后不发请求、不重启，
+    轮询周期内 ``/api/models`` 可见新模型。"""
+    gateway_app = importlib.import_module("app.gateway.app")
+    from app.gateway.app import lifespan
+    from app.gateway.routers.models import router as models_router
+
+    startup_config, roster = _roster_config(tmp_path, monkeypatch)
+    # 进 lifespan 之前先 seed、再加一条只在库里的模型：首个请求看得到它，就证明读的是库而不是 yaml
+    await init_engine("sqlite", url=f"sqlite+aiosqlite:///{tmp_path / 'lifespan.db'}", sqlite_dir=str(tmp_path))
+    store = store_mod.ModelConfigStore(get_session_factory())
+    await store.seed_if_needed(config=startup_config, raw_yaml={"models": roster})
+    channel = (await store.list_channels())[0]
+    await store.create_binding(channel_id=channel["id"], capability="llm", name="m-db", upstream_model="up-db")
+    await close_engine()
+    _patch_lifespan(gateway_app, tmp_path, monkeypatch, startup_config)
+    set_app_config(startup_config)
+
+    app = FastAPI()
+    app.include_router(models_router)
+    try:
+        async with lifespan(app):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gateway.test") as client:
+                first = (await client.get("/api/models")).json()
+                assert first["registry_source"] == "db", "首发已 await：不带 degraded 标记"
+                assert [item["name"] for item in first["models"]] == ["m-a", "m-b", "m-db"]
+
+                await store_mod.ModelConfigStore(get_session_factory()).create_binding(channel_id=channel["id"], capability="llm", name="m-late", upstream_model="up-late")
+                seen = await _poll_models(client, lambda body: "m-late" in [item["name"] for item in body["models"]])
+
+                assert [item["name"] for item in seen["models"]] == ["m-a", "m-b", "m-db", "m-late"], "≤3s 内可见"
+                assert seen["registry_source"] == "db"
+        assert bootstrap.registry_source() == "yaml", "停机后 overlay 摘掉"
+    finally:
+        reset_app_config()
+
+
+async def test_lifespan_survives_a_failed_first_snapshot_and_self_heals(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """首版快照构建失败：进程照常起、``/api/models`` 报 yaml-degraded 并服务 yaml 基线；恢复后下个周期自动清除。"""
+    gateway_app = importlib.import_module("app.gateway.app")
+    from app.gateway.app import lifespan
+    from app.gateway.routers.models import router as models_router
+
+    startup_config, _roster = _roster_config(tmp_path, monkeypatch)
+    _patch_lifespan(gateway_app, tmp_path, monkeypatch, startup_config)
+    real_build = registry_clock.build_registry_snapshot
+    attempts = {"count": 0}
+
+    async def flaky(*args, **kwargs):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise OSError("db down")
+        return await real_build(*args, **kwargs)
+
+    monkeypatch.setattr(registry_clock, "build_registry_snapshot", flaky)
+    set_app_config(startup_config)
+
+    app = FastAPI()
+    app.include_router(models_router)
+    try:
+        async with lifespan(app):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gateway.test") as client:
+                first = (await client.get("/api/models")).json()
+                assert first["registry_source"] == "yaml-degraded"
+                assert [item["name"] for item in first["models"]] == ["m-a", "m-b"], "降级期间服务 yaml 基线"
+
+                healed = await _poll_models(client, lambda body: body["registry_source"] == "db")
+
+                assert healed["registry_source"] == "db"
+                assert registry_clock.registry_status()["registry_error"] is None
+    finally:
+        reset_app_config()
+
+
+async def test_models_and_registry_endpoints_report_the_three_registry_sources(db, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``registry_source`` 三态经 HTTP 可断言；管理端的名册状态带构建失败原因、待重启与物化提醒。"""
+    from app.gateway.model_config import registry_clock
+    from app.gateway.routers.models import router as models_router
+
+    config = _config()
+    set_app_config(config)
+    app = FastAPI()
+    try:
+        with _client(extra_router=models_router) as client:
+            assert client.get("/api/models").json()["registry_source"] == "yaml", "时钟没起过：yaml，不是 degraded"
+            summary = client.get("/api/admin/model-config/registry").json()
+            assert summary["registry_source"] == "yaml" and summary["registry_error"] is None and summary["media_restart_pending"] is False and summary["materialize_warnings"] == []
+
+        async def broken(*args, **kwargs):
+            raise OSError("db down")
+
+        monkeypatch.setattr(registry_clock, "build_registry_snapshot", broken)
+        await registry_clock.start_registry_clock(app, config)
+        with _client(extra_router=models_router) as client:
+            assert client.get("/api/models").json()["registry_source"] == "yaml-degraded"
+            assert client.get("/api/admin/model-config/registry").json()["registry_error_code"] == "build_failed"
+
+        monkeypatch.setattr(registry_clock, "build_registry_snapshot", registry_clock.build_registry_snapshot)
+        await registry_clock.stop_registry_clock(app)
+        monkeypatch.setenv(registry_clock.REGISTRY_SOURCE_ENV, "yaml")
+        await registry_clock.start_registry_clock(app, config)
+        with _client(extra_router=models_router) as client:
+            assert client.get("/api/models").json()["registry_source"] == "yaml", "部署方显式回滚：yaml，不带 degraded 标记"
+    finally:
+        await registry_clock.stop_registry_clock(app)
+        reset_app_config()
