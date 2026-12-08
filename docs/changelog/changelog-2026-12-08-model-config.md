@@ -1,11 +1,11 @@
 # 管理员端「八能力多渠道模型配置」（model-config）changelog
 
-> **状态**：执行中（批次 1a 已实现、待 PR 评审；1b / 2 / 3 / 4 未开始。执行计划 `docs/plans/pending/2026-12-08-model-config-plan.md`；未部署、未调用付费 API、未跑 live）。
+> **状态**：执行中（批次 1a 已实现，PR #105 评审中——正式评审第 1 轮已处置；1b / 2 / 3 / 4 未完成。执行计划 `docs/plans/pending/2026-12-08-model-config-plan.md`；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：
 > - 做了什么：模型渠道 / 渠道凭据 / 能力绑定三张表（外加审计、baseline、版本戳表）与幂等迁移；store / secrets / 引用点枚举 / 探针 / 首启 seed；管理员 API 19 个端点；控制台「模型渠道」「能力配置」两个管理员页签。
 > - 关键决策：不提供硬删（DELETE = 停用）；首条启用的对话模型绑定自动成为系统默认；探针不写成本账本、10 秒冷却挂进程；参数表单由后端导出的 JSON Schema 驱动。
 > - 影响面：**零运行时影响**——名册仍读 `config.yaml`，库里的绑定要到批次 1b（物化层）才作用于运行时；面板顶部据 `registry_source` 明示这一点。
-> - 验证：后端 213 条 + 前端 70 条定向用例；全量门禁与 draft PR 期间的本地评审处置见「验收记录」与「本地评审处置」；本批付费调用 0 笔。
+> - 验证：后端 217 条 + 前端 78 条定向用例；全量门禁与两轮评审处置（本地评审、PR 正式评审第 1 轮）见「验收记录」与对应小节；本批付费调用 0 笔。
 
 ## 批次 1a：底座
 
@@ -84,6 +84,12 @@
 14. **渠道停用期间不能在其下新建启用的绑定，也不能把绑定重新启用**：停用渠道 = 停用其下全部绑定，留一个「启用但永远不生效」的口子只会给物化层制造矛盾数据。只拦「重新启用」这一下——渠道停用前就启用的绑定，改名之类的无关编辑照常放行。
 15. **删除凭据受乐观锁约束、前端先确认**：它是唯一带硬删的写入口，而加密凭据不回显、删掉找不回；凭据端点同时按路径上的渠道限定（凭据不属于该渠道 → 404）。
 16. **seed 的标记检查在写事务里再做一次**：多实例同时首启时，外层检查与写事务之间可能已被别的实例抢先落库；落败的一方整体放弃，不写重任何一行、不抬版本戳。
+17. **存量例外：yaml 里本来就有多个注册名共用一个 `model`**（同一模型分「思考开 / 关」两条、或多个预设）。seed 把同 model 的第二、第三…个注册名各分到一个独立渠道（`360-2`、`360-3`，沿用同一把凭据与同一个端点）——绑定表上 `(channel_id, capability, upstream_model)` 是唯一索引，挤在一个渠道里整批回滚。相应地 `_validate_binding` 的 `model_taken` 只拦「新挂上或改成」一个已被占用的 model：这几条存量绑定改名、改参数照常放行。新绑定仍然全库唯一。
+18. **seed 对重复出现的注册名只导入第一条**并留 warning（运行时按名字取模型本来也只取到第一条）。
+19. **表单里的「启用」开关是可改字段**：新建与编辑都随保存提交（编辑时不提交 = 关掉再保存「提示已保存、实际没停」）。关掉「启用」时「系统默认」开关一并禁用，默认位不随保存提交（决定 13）。
+20. **任何写请求在途时，面板锁住行内的其余写**（启停 / 强制停用 / 探活 / 凭据增删 / 重排）：两个写各带各的 `version`，后到的要么撞乐观锁、要么把先到的结果盖掉。
+21. **「保存后探活」的探活请求本身出错时**（网络 / 5xx，不是「协议族没接探针」），明确提示「绑定已创建但保持停用」并关表单——只转述探活的错，会让人以为没保存、再去建一条。
+22. **协议族已不可用的存量渠道**（未登记，或已没有任何能力组合）在编辑表单的下拉里保留原值并标注「已不可用」；少了这一项，受控下拉会显示成第一项，一保存就把存量值悄悄改掉。预设下拉此前已同样处理。
 
 ### 与计划的偏差
 
@@ -131,6 +137,24 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 
 **未修、登记 backlog**：探针估价跨模块引用控制台路由的私有符号；两个面板的停用确认逻辑重复；管理员把凭据写进 `base_url` 查询串时的暴露面（与渠道视图同一闸门）。
 
+### 正式评审第 1 轮处置（PR #105，2026-12-09）
+
+转正式 PR 后 CI 全绿，AI 评审留了 7 条行内意见（1 high / 6 medium）。逐条对着代码核实：6 条成立并修掉，1 条不成立。成立的前端 5 条 + 后端 1 条都是先写红测试再改；红的时候断言失败的原因与意见描述一致（见「RED 清单」）。
+
+| 意见 | 位置 | 核实 | 处置 |
+|---|---|---|---|
+| seed 绕过 `_validate_binding`：同一把 key + 同一网关下两个注册名共用一个 `model` 时撞唯一索引，整批回滚、标记不落、每次启动都失败 | `store.py` seed | 成立（复现：`UNIQUE constraint failed: capability_bindings.channel_id, capability_bindings.upstream_model`） | 修。没有采纳「只 seed 第一条、其余记 warning」的建议——那会让「思考开 / 关」的另一条从名册里消失。改为各分一个独立渠道，并把用例扩到三个注册名（决定 17） |
+| 新建时 `enabled=false` 且勾了「系统默认」→ 提交体必然被网关拒绝 | `console-capabilities-panel.tsx` | 成立 | 修：关掉「启用」时「系统默认」开关禁用，默认位不随保存提交（决定 19） |
+| **编辑路径丢失「启用」字段**（high）：开关是可改的，编辑保存时被静丢弃并提示「已保存」 | `console-capabilities-panel.tsx` | 成立 | 修：编辑体带上 `enabled`（决定 19） |
+| 探活请求本身失败（网络 / 5xx）时只关表单 + 报错，刚建出来的停用绑定没有任何说明 | `console-capabilities-panel.tsx` | 成立 | 修：提示「绑定已创建但保持停用」（决定 21）。「探活不通过」分支原文案已写明「绑定已保存为停用」 |
+| `busy` 与行内「启用」复选框只看 `patchMutation`，没含强制停用 / 删除凭据 / 探活 | `console-channels-panel.tsx`（能力面板同类） | 成立 | 修：两个面板的 `busy` 并入全部写请求，行内启停 / 探活 / 凭据启用与删除 / 回退下拉 / 设为默认都看 `busy`（决定 20） |
+| 编辑存量渠道时协议族已不可用：受控下拉显示成第一项 | `console-channels-panel.tsx` | 成立（复现：`expected 'openai_chat' to be 'sse_tts'`） | 修：补进 options 并标注「已不可用」（决定 22） |
+| `buildParams` 剔除空值，PATCH 无法清空已设置的声明字段 | `schema-form.ts` | **不成立** | 不改。绑定的 `params` 在 PATCH 时是**整体替换**（`store.update_binding`：`patch["params"] if "params" in patch else row.params_json`），`exclude_unset` 作用在 PATCH 体这一层（`params` 这个键在不在），不是逐个参数键——清空的键不在提交体里就等于清掉。意见里引用的「显式 `null` = 清空」是渠道字段（如 `base_url`）的约定，渠道表单本来就是 `trim() || null`。前后端各补一条用例钉住整体替换，避免以后有人把 `params` 改成逐键合并 |
+
+这一轮顺手多修的（意见没提，改 seed 时自己撞到）：三个及以上注册名共用一个 `model` 时「只看一层」的分渠道仍然会撞唯一索引，改成循环找空位。
+
+对应提交：`d1206b3b`（后端 seed）、`bd7b5036`（前端五处 + 钉住整体替换的单测）。
+
 ### RED 清单
 
 - 迁移 / schemas / secrets / refs / store / seed / 路由：先写用例、确认红了再实现。路由测试首跑是收集错误（模块尚不存在），实现后转绿（现 67 条）。
@@ -139,6 +163,7 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 - 前端面板测试：21 条里首跑 10 条红，其中两处是真缺陷（新建绑定没按 schema 初始化参数默认值；`openai_chat` 的预设下拉缺存量预设），其余是测试写错（API 是位置参数）与夹具没按能力区分。
 - 本地评审处置：后端新增 7 条、前端新增 18 条用例，首跑全部红（`7 failed` / `17 failed`，另一条「取消删除」是修完后补的）；其中探针半截密钥那条红的时候实测出现了 `fake-4b88f52`，seed 竞态那条红的时候抛的是 `UNIQUE constraint failed: model_channels.name`。
 - 未能严格先红的：前端 schema-form 逻辑与 API 层的用例和实现是同批写成、同批跑绿；没有留下红的证据。
+- 正式评审第 1 轮：后端新增 4 条、前端新增 8 条用例。seed 两条红的时候分别抛 `UNIQUE constraint failed: model_registry_baseline.name` 与 `UNIQUE constraint failed: capability_bindings.channel_id, capability_bindings.upstream_model`；把分渠道扩到三个注册名后又红了一次（同一个唯一索引，`if` 只够两个）；前端 7 条 DOM 用例首跑全红，断言失败原因逐条对得上意见（`expected false to be true` ×4、`expected 'openai_chat' to be 'sse_tts'`、PATCH 体缺 `enabled: false`）。「PATCH 清空参数」那条前端单测是钉现状的守卫，本来就把绿（对应的整体替换行为早有后端用例）。
 
 ## 验收记录
 
@@ -174,6 +199,16 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 根 `make check`（backend lint + frontend eslint / tsc / prettier / knip / i18n + docs convention）→ 各步通过；refs 修复后复跑 `make -C backend lint` → `All checks passed!` + `1406 files already formatted`；本地评审处置之后再跑一遍 → `make check` 退出码 0（eslint `0 errors, 120 pre-existing warnings`、prettier clean、knip 无未用导出）
 
 路径审计（`git diff --name-only main...HEAD`）→ 42 个文件全部落在计划的 allow 内；ban 清单与 vendored 区零触碰（本地评审处置只改既有文件，文件数不变）
+
+**正式评审第 1 轮处置之后重跑**（2026-12-09）
+
+- 后端定向 store + seed + 路由三套合跑 → `126 passed, 1 warning in 6.12s`（store 38、probe_and_seed 18、router 70）
+- 把分渠道扩到三个注册名的那一步：先红 `1 failed, 17 deselected`（`UNIQUE constraint failed: capability_bindings.channel_id, capability_bindings.upstream_model`），改完转绿
+- 前端定向 `console-model-config.dom.test.tsx` + `model-config-schema-form.test.ts` → `Test Files 2 passed (2)` / `Tests 65 passed (65)`（DOM 43、schema-form 22）
+- 既有控制台套件 `tests/unit/core/console` + `tests/unit/components/workspace/console` → `Test Files 17 passed (17)` / `Tests 198 passed (198)`
+- 前端全量 `cd frontend && pnpm exec vitest run` → `Test Files 336 passed (336)` / `Tests 2819 passed (2819)`
+- 后端全量 `cd backend && make test` → `11461 passed, 105 skipped, 636 warnings in 76.77s (0:01:16)`，退出码 0
+- 根 `make check` → 退出码 0：eslint `✖ 120 problems (0 errors, 120 warnings)`（warning 数与处置前相同，均为既有文件）、`All matched files use Prettier code style!`、knip 无未用导出、`i18n key 存活检测通过：927 个叶子全活。`（+2：`mcProbeErrorKeptDisabled`、`mcUnavailable`）、`OK 仓库治理约定全过`
 
 付费调用 → 0 笔
 
