@@ -6,8 +6,13 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 from app.gateway.model_config import refs as mod
 from app.gateway.model_config.refs import describe_references, find_model_references
@@ -75,15 +80,12 @@ class TestPerAgentEntryPoints:
         assert find_model_references("inherit", config) == []
 
     def test_builtin_subagent_pinned_model_counts(self, monkeypatch) -> None:
-        monkeypatch.setattr(mod, "BUILTIN_SUBAGENTS", {"general_purpose": SimpleNamespace(model="inherit"), "pinned": SimpleNamespace(model="pinned-m")})
-        try:
-            assert _fields(find_model_references("pinned-m", _config())) == ["subagents.builtin.pinned.model"]
-        finally:
-            monkeypatch.undo()
+        monkeypatch.setattr(mod, "_builtin_subagents", lambda: {"general_purpose": SimpleNamespace(model="inherit"), "pinned": SimpleNamespace(model="pinned-m")})
+        assert _fields(find_model_references("pinned-m", _config())) == ["subagents.builtin.pinned.model"]
 
     def test_builtin_subagents_in_repo_inherit(self) -> None:
         """仓内置子代理当前都是 inherit，不构成对任何模型的引用。"""
-        assert all(getattr(spec, "model", None) == "inherit" for spec in mod.BUILTIN_SUBAGENTS.values())
+        assert all(getattr(spec, "model", None) == "inherit" for spec in mod._builtin_subagents().values())
 
     def test_acp_agents_from_config_extra_key(self) -> None:
         config = _config(acp_agents={"reviewer": {"model": "acp-m"}})
@@ -149,3 +151,18 @@ class TestDescribe:
         many = [mod.ModelReference(f"f{i}", "m", "x") for i in range(10)]
         text = describe_references(many)
         assert "f7" in text and "f8" not in text and "等 10 处" in text
+
+
+@pytest.mark.slow
+def test_gateway_imports_in_a_bare_interpreter() -> None:
+    """生产导入路径没有测试 conftest 的 ``deerflow.subagents`` 桩。
+
+    refs 若在模块导入期直接 import ``deerflow.subagents``，裸解释器里 ``import app.gateway.app``
+    会因环状导入失败、网关起不来——而定向测试全绿（桩把它盖住了）。这条用例在子进程里走真实路径。
+    """
+    backend_root = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "PYTHONPATH": str(backend_root)}
+    probe = "import app.gateway.app;import app.gateway.model_config.refs as refs;refs.find_model_references('no-such-model', None);print('bare-import-ok')"
+    result = subprocess.run([sys.executable, "-c", probe], cwd=backend_root, env=env, capture_output=True, text=True, timeout=180)
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert "bare-import-ok" in result.stdout
