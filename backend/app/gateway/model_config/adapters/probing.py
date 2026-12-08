@@ -81,7 +81,7 @@ PROBED_FAMILIES: frozenset[str] = frozenset({JSON_SEARCH, DDG_SEARCH, CHAT_BROWS
 
 def _dispatch_target(target: probe.ProbeTarget) -> DispatchTarget:
     """字段口径与 ``materialize._build_capabilities`` 相同；凭据是探活这一刻解析出来的那一把。"""
-    from app.gateway.model_config.materialize import DispatchTarget, channel_voice_id, resolve_pricing_provider, voice_namespace
+    from app.gateway.model_config.materialize import DispatchTarget, _binding_endpoint, channel_voice_id, resolve_pricing_provider, voice_namespace
 
     channel, binding = target.channel, target.binding or {}
     family, preset = channel["protocol_family"], channel.get("preset")
@@ -95,7 +95,7 @@ def _dispatch_target(target: probe.ProbeTarget) -> DispatchTarget:
         channel_name=channel.get("name") or "",
         protocol_family=family,
         preset=preset,
-        base_url=params.get("base_url") or channel.get("base_url"),
+        base_url=_binding_endpoint(params) or channel.get("base_url"),
         api_key=target.secret.value if target.secret else None,
         upstream_model=binding.get("upstream_model") or "",
         params=params,

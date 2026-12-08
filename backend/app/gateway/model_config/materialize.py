@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import sqlalchemy as sa
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.gateway.model_config import adapters
@@ -145,8 +146,8 @@ class RegistrySnapshot:
     fallbacks: Mapping[str, str]
     #: 生图 / 生视频绑定折成的 ``VideoGenConfig`` 字段；启动时叠到 yaml 的 video_gen 段上
     video_gen: Mapping[str, Any]
-    #: 当前 video_gen 与进程启动时的不一致：生图 / 生视频沿用启动快照，要重启才生效
-    media_restart_pending: bool = False
+    #: 「待重启」不在这里算：首版快照建出来时启动值还没落，快照自己算的那份是错的。运行时在
+    #: ``registry_clock.media_restart_pending`` 里拿这份 ``video_gen`` 与启动值现比
     #: 物化时跳过了什么（给管理页看；不含密钥值）
     warnings: tuple[str, ...] = ()
     #: 能力 → 按优先级排好的分发目标（只含能用的；没有启用绑定的能力不出现）
@@ -202,6 +203,11 @@ def _legacy_entries(config: AppConfig) -> dict[str, ModelConfig]:
     return legacy
 
 
+def _binding_endpoint(params: Mapping[str, Any]) -> str | None:
+    """绑定参数里的端点覆盖：两种写法都认，``base_url`` 优先。"""
+    return params.get("base_url") or params.get("api_base")
+
+
 def _legacy_endpoint(entry: ModelConfig | None) -> str | None:
     if entry is None:
         return None
@@ -252,16 +258,20 @@ def _build_models(rows: _Rows, config: AppConfig, warnings: list[str]) -> tuple[
         if secret is None:
             skipped[binding.name] = reason or "没有可用凭据"
             continue
-        # 端点：绑定参数里的覆盖 → 渠道默认端点 → yaml 条目里的端点（存量模型没在渠道上写端点时）
-        endpoint = params.pop("base_url", None) or channel.base_url or _legacy_endpoint(yaml_entry)
+        # 端点：绑定参数里的覆盖 → 渠道默认端点 → yaml 条目里的端点（存量模型没在渠道上写端点时）。
+        # 两种写法都要从参数里取走：留一个 ``api_base`` 在参数里，它会和补进去的 ``base_url`` 一起上 provider 构造函数
+        endpoint = _binding_endpoint({key: params.pop(key, None) for key in _ENDPOINT_KEYS}) or channel.base_url or _legacy_endpoint(yaml_entry)
         data: dict[str, Any] = {**params, "name": binding.name, "model": binding.upstream_model, "api_key": secret}
         data.setdefault("use", _DEFAULT_USE)
         if endpoint:
             data["base_url"] = endpoint
         try:
             models.append(ModelConfig.model_validate(data))
-        except Exception as exc:
-            raise RegistryBuildError("invalid_entry", f"对话模型 {binding.name} 物化出的条目不合法。") from exc
+        except ValidationError as exc:
+            # 不把原始异常链上去：pydantic 的错误连着输入值（里面有 ``api_key``），谁用 ``exc_info`` 记一下就把密钥写进日志。
+            # 「哪个字段不合法」写进消息本身——只取字段名与原因，不取输入
+            detail = "；".join(f"{'.'.join(str(part) for part in error['loc'])}：{error['msg']}" for error in exc.errors())
+            raise RegistryBuildError("invalid_entry", f"对话模型 {binding.name} 物化出的条目不合法（{detail}）。") from None
 
     for name, reason in skipped.items():
         warnings.append(f"对话模型 {name} 未进运行时名册：{reason}。")
@@ -332,7 +342,7 @@ def _build_video_gen(rows: _Rows, config: AppConfig, warnings: list[str]) -> dic
             warnings.append(f"生图 / 生视频绑定 {binding.name} 未生效：{reason}。")
             continue
         writes: dict[str, Any] = {fields[0]: secret}
-        endpoint = params.get("base_url") or channel.base_url
+        endpoint = _binding_endpoint(params) or channel.base_url
         if fields[1] and endpoint:
             writes[fields[1]] = endpoint
         if fields[2]:
@@ -392,7 +402,7 @@ def _build_capabilities(rows: _Rows, warnings: list[str]) -> dict[str, tuple[Dis
                 channel_name=channel.name,
                 protocol_family=channel.protocol_family,
                 preset=channel.preset,
-                base_url=params.get("base_url") or channel.base_url,
+                base_url=_binding_endpoint(params) or channel.base_url,
                 api_key=secret,
                 upstream_model=binding.upstream_model,
                 params=params,
@@ -409,11 +419,10 @@ def apply_video_gen(video_gen: VideoGenConfig, overrides: Mapping[str, Any]) -> 
     return video_gen.model_copy(update=dict(overrides)) if overrides else video_gen
 
 
-async def build_registry_snapshot(session_factory: async_sessionmaker[AsyncSession], config: AppConfig, *, startup_video_gen: Mapping[str, Any] | None = None) -> RegistrySnapshot:
+async def build_registry_snapshot(session_factory: async_sessionmaker[AsyncSession], config: AppConfig) -> RegistrySnapshot:
     """读库并物化一份完整快照；任何一处不成立都整体拒绝（抛 :class:`RegistryBuildError`）。
 
-    ``config`` 是 yaml 基线（未叠 overlay 的 ``AppConfig``）。``startup_video_gen`` 是进程启动时物化出的
-    生图 / 生视频字段，传了就据此算「待重启」。
+    ``config`` 是 yaml 基线（未叠 overlay 的 ``AppConfig``）。
     """
     rows = await _load_rows(session_factory)
     if not rows.seeded:
@@ -427,7 +436,6 @@ async def build_registry_snapshot(session_factory: async_sessionmaker[AsyncSessi
         models=tuple(models),
         fallbacks=fallbacks,
         video_gen=video_gen,
-        media_restart_pending=startup_video_gen is not None and dict(video_gen) != dict(startup_video_gen),
         warnings=tuple(warnings),
         capabilities=capabilities,
     )
