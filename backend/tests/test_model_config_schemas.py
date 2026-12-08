@@ -176,6 +176,17 @@ class TestFormSchemas:
         for pending in ("sse_tts", "json_asr", "multipart_asr", "ws_asr", "multipart_ocr", "json_search", "json_fetch", "chat_browser"):
             assert families[pending]["available"] is False, pending
 
+    def test_family_lists_buildable_presets(self) -> None:
+        """协议族 → 可选预设：组合里登记的预设；有「任意预设」组合时再并上声明了适用该协议族的预设
+        （渠道的预设只提供默认端点 / 建议 env 名这些提示，不参与该族的能力校验）。"""
+        families = {f["name"]: f for f in form_schemas()["protocol_families"]}
+        chat = families["openai_chat"]
+        assert chat["any_preset"] is True
+        assert chat["presets"] == ["ark", "openai_compatible", "qihu"], "种子渠道带的 qihu / ark 预设必须能在表单里选到"
+        ark = families["ark_async_task"]
+        assert ark["any_preset"] is False and ark["presets"] == ["ark"]
+        assert families["reader_fetch"]["any_preset"] is True and families["reader_fetch"]["presets"] == ["infoquest", "jina"]
+
 
 class TestPricingProvider:
     def test_media_provider_keys(self) -> None:
