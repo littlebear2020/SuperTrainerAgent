@@ -291,7 +291,10 @@ _AUDIO_MIME: dict[str, str] = {
 
 
 def data_url(audio: AudioInput) -> str:
-    """本地音频 → ``data:`` URL（字节走 base64）。"""
+    """本地音频 → ``data:`` URL（字节走 base64）。既没有字节也没有 URL 是调用方的编程错误：当场说清楚，
+    不生成一个空音频的 data: URL 发给上游换一条难排查的报错。"""
+    if not audio.data:
+        raise AdapterError("音频输入为空：既没有本地字节，也没有可访问的 URL。")
     mime = _AUDIO_MIME.get(audio.suffix.lower()) or mimetypes.guess_type(f"audio{audio.suffix}")[0] or "audio/mpeg"
     return f"data:{mime};base64,{base64.b64encode(audio.data or b'').decode('ascii')}"
 

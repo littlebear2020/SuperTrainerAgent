@@ -430,6 +430,23 @@ async def test_synthesize_streams_base64_chunks_and_word_timestamps() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("speed", "sent"), [(0.0, 0.0), (0.7, 0.7), (1.0, None), (None, None)])
+async def test_only_the_default_speed_is_left_out_of_the_request(speed: float | None, sent: float | None) -> None:
+    """语速是 1.0（或没给）才不下发；0.0 这样的坏值原样交给上游报参数错误，不悄悄按默认语速出一段与请求不符的音频。"""
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["req_params"] = json.loads(request.content)["extra_body"]["req_params"]
+        return httpx.Response(200, content=_sse({"code": 0, "data": _b64(b"MP3A"), "sentence": {"text": "你", "words": []}}))
+
+    adapter = tts_360.TTS360Adapter(_target("sse_tts", capability="tts", upstream_model="speaker-1"), transport=_client(handler))
+
+    await adapter.synthesize("你好", speed=speed)
+
+    assert seen["req_params"].get("speed_ratio") == sent, "只有默认的 1.0 与没给不下发"
+
+
+@pytest.mark.asyncio
 async def test_synthesize_passes_a_non_default_speed_and_a_pinned_model() -> None:
     seen: dict = {}
 
@@ -653,3 +670,14 @@ async def test_volcengine_tts_translates_the_clients_errors_into_the_adapter_con
 
     assert (exc.value.status_code, exc.value.retryable) == (status, retryable)
     assert KEY not in str(exc.value), "上游回显里带着鉴权头也先擦掉"
+
+
+@pytest.mark.asyncio
+async def test_asr_refuses_an_input_with_neither_bytes_nor_a_url_before_the_call() -> None:
+    """两样都空时不再生成一个空音频的 data: URL 发给上游：那是调用方的编程错误，当场说清楚。"""
+    adapter = asr_360.ASR360Adapter(_target("json_asr", capability="asr", upstream_model="volcengine/asr-turbo"), transport=_client(lambda request: pytest.fail("不该发请求")))
+
+    with pytest.raises(AdapterError, match="音频输入为空") as refused:
+        await adapter.transcribe(AudioInput(data=None, url=None))
+
+    assert refused.value.retryable is False
