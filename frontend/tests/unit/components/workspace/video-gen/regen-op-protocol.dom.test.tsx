@@ -1288,6 +1288,47 @@ describe("详情页单帧重生：按帧 id + op 结案（帧身份计划 §3.5 
     expect(thumbVersions()).toEqual({});
   });
 
+  it("S14 排队超过 5 分钟：本地超时释放后仍继续轮询（批量配音进行中），该帧轮到并结束时照常提示一次", async () => {
+    h.taskQuery.data = {
+      ...readyTask,
+      payload: { audio_regen_running: true },
+    };
+    h.onRegen = () =>
+      Promise.resolve(
+        reply(202, {
+          status: "already_running",
+          op_id: "batch-op",
+          round: null,
+          started_at: null,
+        }),
+      );
+    await mount();
+    await selectFrame(0);
+    await regen("op-1", "visual_only");
+    await advance(310_000); // 一直没轮到：本地超时释放
+    expect(isTracked()).toBe(false);
+    expect(h.toastWarning).toHaveBeenCalledWith(TIMEOUT_TEXT);
+
+    // 缓存里没有 running 帧（上一帧已结束、这一帧还没轮到）：只看「分镜里有帧 running」会在这里停轮询。
+    // 批量配音仍在进行、跟踪项保留 → 继续回读
+    const reads = h.storyboardReads;
+    await advance(9000);
+    expect(h.storyboardReads).toBeGreaterThan(reads);
+
+    openRound(fid(0), "batch-op", "all", 2); // 轮到本帧
+    await advance(3000);
+    finishRegen();
+    await advance(3000);
+
+    expect(h.toastSuccess).toHaveBeenCalledTimes(1);
+    expect(h.toastSuccess).toHaveBeenCalledWith(UPDATED_TEXT);
+    expect(h.toastWarning).toHaveBeenCalledTimes(1);
+    // 结案后：批量标志仍在，但没有跟踪项、分镜里也没有 running 帧 → 停轮询
+    const settled = h.storyboardReads;
+    await advance(9000);
+    expect(h.storyboardReads).toBe(settled);
+  });
+
   it("分镜数据未加载（status=generating 占位被归一为 undefined）时在途重生不得被释放；数据回来后照常结案", async () => {
     const post = deferred<Reply>();
     h.onRegen = () => post.promise;

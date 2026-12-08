@@ -873,12 +873,15 @@ export function RemotionCourseStoryboard({ taskId }: { taskId: string }) {
   );
   // 2026-11-30 PR3：202「已受理」后要跟到本轮终态——本页在等自己发起的那一轮、或分镜里有帧 running
   // （他标签页发起 / 刷新页面）就轮询；缓存在 refetchInterval 回调里惰性读（不在 render 期快照）。
+  // 本地超时后保留的跟踪项（转圈已释放）：批量配音进行中它多半还排在队列里、帧上没有 running，而逐帧
+  // running 之间的空档会让 hasRunningRegen 短暂为 false——那时停了轮询，之后的终态就观察不到。
   const { data: storyboard } = useStoryboardWithAudioPolling(
     taskId,
     false,
     false,
     () =>
       regenPending.size > 0 ||
+      (batchAudioRunning && regenOpsRef.current.size > 0) ||
       hasRunningRegen(qc.getQueryData([STORYBOARD_KEY, taskId])),
   );
   // 在途期间每 5s 推进一次本地时钟（见 regenClock）
