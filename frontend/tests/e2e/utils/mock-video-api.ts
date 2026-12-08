@@ -110,6 +110,15 @@ export interface MockPreviewOutcome {
   afterPolls?: number;
 }
 
+/** mock 的 regenerate 202 响应体（与后端 §3.3 同形：status / op_id / round / started_at / mode）。 */
+export interface MockRegenAccepted {
+  status: string;
+  op_id: string;
+  round: number | null;
+  started_at: string | null;
+  mode?: string;
+}
+
 export interface MockStoryboard {
   title?: string;
   config?: Record<string, unknown>;
@@ -162,12 +171,7 @@ export interface MockVideoAPI {
     mode: string;
   }[];
   /** 每次 regenerate 202 响应体里服务端给的那一轮（status / op_id / round / mode）。 */
-  readonly frameRegenResponses: {
-    status: string;
-    op_id: string;
-    round: number | null;
-    mode?: string;
-  }[];
+  readonly frameRegenResponses: MockRegenAccepted[];
   /** GET /tasks/{id}/frames/{i}/visual（缩略图请求记录——非目标零新增请求断言用，2026-12-03 分镜画面隔离）。 */
   readonly visualRequests: RecordedRequest[];
   /** PR3：POST /frames/{i}/regenerate/dismiss（放弃重生）记录。 */
@@ -381,6 +385,42 @@ function frameOpKey(taskId: string, frame: MockStoryboardFrame): string {
   return opKey(taskId, frame.id);
 }
 
+/** 排队终态（预览 / 重生共用形态）：`round` = 绑定的轮次；尚未绑定 = null。 */
+interface QueuedOutcome {
+  round: number | null;
+}
+
+/**
+ * 开新一轮时认领这一帧上尚未绑定的排队终态；已绑在别的轮次上的作废——上一轮没消费完就结束的条目
+ * 不得落到新一轮上。两个单帧 handler 的开轮处各调一次。
+ */
+function claimQueuedOutcome<Q extends QueuedOutcome>(
+  queue: Map<string, Q>,
+  key: string,
+  round: number,
+): void {
+  const queued = queue.get(key);
+  if (!queued) return;
+  if (queued.round === null) queued.round = round;
+  else if (queued.round !== round) queue.delete(key);
+}
+
+/**
+ * 受理被拒（非 202）时作废这一帧上尚未绑定的排队终态：这次请求不会有新一轮来消费它，留着会在同帧
+ * 下一轮 running 时落到错误的轮次上。已绑定的不动——它属于正在消费它的那一轮。`frameId` 由调用方
+ * 解析（X-Frame-Id，或按路径下标在盘面上找）；定不到帧（null）时无从作废。
+ */
+function abandonUnboundOutcome<Q extends QueuedOutcome>(
+  queue: Map<string, Q>,
+  taskId: string,
+  frameId: string | null,
+): void {
+  if (frameId === null) return;
+  const key = opKey(taskId, frameId);
+  const queued = queue.get(key);
+  if (queued && queued.round === null) queue.delete(key);
+}
+
 /** 与后端入口规则同口径（R-11）：各 mode 覆盖哪些失败阶段（RegenerateFrameRequest.mode 的 Literal 集）。 */
 const REGEN_STAGE_COVERS: Record<string, string[]> = {
   all: ["visual", "tts", "srt"],
@@ -524,10 +564,16 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
   let subtitleAssWarning: string | null = null;
   const subtitleSaveRequests: RecordedRequest[] = [];
   // PR3 / 帧身份计划 PR5：排队中的重生终态（键 = taskId + 帧 id，只落在正在 running 的那一帧上），
-  // 每次 storyboard GET 递减 afterPolls
+  // 每次 storyboard GET 递减 afterPolls。`round` = 绑定的轮次（见 claimQueuedOutcome）：用例在 POST 之前
+  // 排队时还没有轮次号（null），由之后开始的那一轮认领——一条排队终态只属于一轮。
   const regenQueue = new Map<
     string,
-    { outcome: MockRegenOutcome; pollsLeft: number; servedStale: boolean }
+    {
+      outcome: MockRegenOutcome;
+      pollsLeft: number;
+      servedStale: boolean;
+      round: number | null;
+    }
   >();
   // 帧身份计划 PR5：单帧重生的在途登记（按 taskId + 帧 id，值 = 那一轮）、请求记录与 202 响应记录
   const regenInflight = new Map<
@@ -549,12 +595,7 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
     opId: string | null;
     mode: string;
   }[] = [];
-  const frameRegenResponses: {
-    status: string;
-    op_id: string;
-    round: number | null;
-    mode?: string;
-  }[] = [];
+  const frameRegenResponses: MockRegenAccepted[] = [];
   let dropRegenResponse = false;
   let regenOpSeq = 0;
   // PR3：重新合成脚本化——composing 后第 N 次 task GET 翻 ready 并更新交付时间、清 dirty
@@ -563,10 +604,11 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
   const bulkDisableRequests: RecordedRequest[] = [];
   const taskDetailRequests: RecordedTaskDetailRequest[] = [];
   let failCreate: { status: 422 | 503; detail: unknown } | undefined;
-  // 帧身份计划 PR4：排队中的单帧预览终态（键 = taskId + 帧 id），每次 storyboard GET 递减 afterPolls
+  // 帧身份计划 PR4：排队中的单帧预览终态（键 = taskId + 帧 id），每次 storyboard GET 递减 afterPolls；
+  // `round` = 绑定的轮次（口径同 regenQueue）
   const previewQueue = new Map<
     string,
-    { outcome: MockPreviewOutcome; pollsLeft: number }
+    { outcome: MockPreviewOutcome; pollsLeft: number; round: number | null }
   >();
   let failListStatus: number | undefined;
   /** 一次性失败注入，按槽位索引：命中即取出（下一次请求恢复正常）。 */
@@ -854,6 +896,13 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
             continue;
           }
           if (f.regen_state !== "running") continue;
+          // 绑定轮次：开轮处认领过的不动；用例在开轮之后才排队的，按第一次被消费时的帧上轮次绑定——
+          // 这一轮没消费完就结束的条目不得落到同帧下一轮上（下一轮开轮时作废）
+          entry.round ??= f.regen_round ?? null;
+          if (entry.round !== null && f.regen_round !== entry.round) {
+            regenQueue.delete(key); // 绑定的那一轮已经被别的写盘结束
+            continue;
+          }
           if (entry.outcome.staleDoneFirst && !entry.servedStale) {
             // 只出现在这一次响应里（payload 是克隆，不回写）：回放本轮开轮之前该帧的重生字段——上一轮的
             // done 带着上一轮的 op / round。夹具播种的 running 帧没有这份快照，退回「不带 op 的旧 done」。
@@ -905,6 +954,15 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
           // 只消费「本轮已受理」的排队终态：POST 到达前的刷新（别的帧在途触发的轮询等）不得把 pollsLeft 耗光——
           // 否则补丁落在帧还没写 op 的时刻，前端按「op_id 等于本轮」判结案会忽略它，而排队条目已被消费，用例只能等到超时
           if (!previewInflight.has(key)) continue;
+          // 绑定轮次（口径同 regenQueue）：按当前在途的那一轮绑定；对不上说明绑定的那一轮已经结束
+          entry.round ??= previewInflight.get(key)?.round ?? null;
+          if (
+            entry.round !== null &&
+            previewInflight.get(key)?.round !== entry.round
+          ) {
+            previewQueue.delete(key);
+            continue;
+          }
           entry.pollsLeft -= 1;
           if (entry.pollsLeft > 0) continue;
           previewQueue.delete(key);
@@ -1054,6 +1112,22 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         regenerateRequests.push({ method, url: path, body });
         const headers = route.request().headers();
         const key = headers["idempotency-key"];
+        // 受理被拒（非 202）：这一帧上尚未绑定的排队终态作废（见 abandonUnboundOutcome）。被拒的请求
+        // 寻址的是哪一帧：带 X-Frame-Id 的按 id；不带头（旧客户端口径）的按路径下标在盘面上找
+        const reject = (status: number, body: unknown) => {
+          abandonUnboundOutcome(
+            regenQueue,
+            taskId,
+            headers["x-frame-id"] ??
+              storyboards
+                .get(taskId)
+                ?.frames?.find(
+                  (fr) => fr.index === Number(suffix.split("/")[1]),
+                )?.id ??
+              null,
+          );
+          return json(route, status, body);
+        };
         const mode = body?.mode ?? "all";
         frameRegenRequests.push({
           method,
@@ -1066,30 +1140,30 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         // 帧（带 X-Frame-Id 按 id 定位）→ 在途登记（replayed / already_running）→ 入口规则 → 开轮写 running + op。
         // 终态（done / error）由用例 queueRegenOutcome 排队，mock 在轮询中落到帧上。
         if (task.status !== "ready" && task.status !== "failed") {
-          return json(route, 409, {
+          return reject(409, {
             detail: "Task must be ready or failed to regenerate a frame",
           });
         }
         // 与后端同序：key 不合法 → 400（不读盘、不登记）
         if (key !== undefined && !/^[A-Za-z0-9-]{1,64}$/.test(key)) {
-          return json(route, 400, { detail: "Invalid Idempotency-Key" });
+          return reject(400, { detail: "Invalid Idempotency-Key" });
         }
         const storyboard = storyboards.get(taskId);
         if (!storyboard?.frames) {
-          return json(route, 404, {
+          return reject(404, {
             detail: "Storyboard not found for this task",
           });
         }
         const frameIndex = Number(suffix.split("/")[1]);
         if (!Number.isInteger(frameIndex) || frameIndex < 0) {
-          return json(route, 422, { detail: "Invalid frame index" });
+          return reject(422, { detail: "Invalid frame index" });
         }
         const located = locateFrame(route, storyboard, frameIndex);
         if (located === "gone") {
-          return json(route, 409, { detail: FRAME_GONE_DETAIL });
+          return reject(409, { detail: FRAME_GONE_DETAIL });
         }
         if (!located) {
-          return json(route, 400, {
+          return reject(400, {
             detail: `frame_index ${frameIndex} out of range (0-${
               storyboard.frames.length - 1
             })`,
@@ -1099,15 +1173,9 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         // 与后端 RegenerateFrameRequest.mode（Literal）同口径：非法 mode 422
         const covers = REGEN_STAGE_COVERS[mode];
         if (!covers) {
-          return json(route, 422, { detail: `Invalid mode: ${mode}` });
+          return reject(422, { detail: `Invalid mode: ${mode}` });
         }
-        const respond = (response: {
-          status: string;
-          op_id: string;
-          round: number | null;
-          started_at: string | null;
-          mode?: string;
-        }) => {
+        const respond = (response: MockRegenAccepted) => {
           frameRegenResponses.push(response);
           return json(route, 202, response);
         };
@@ -1120,7 +1188,7 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
             : null;
         const blocked = unresolved && !covers.includes(unresolved);
         if (blocked) {
-          return json(route, 409, {
+          return reject(409, {
             detail:
               unresolved === "visual"
                 ? `第 ${frame.index + 1} 镜画面重生失败未解决，请先重试画面或放弃重生、沿用旧画面`
@@ -1150,8 +1218,9 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
             mode: entry.mode,
           });
         }
-        // 没有在途条目，但帧上记着这个 key 的那一轮（已结束）→ replayed
+        // 没有在途条目，但帧上记着这个 key 的那一轮（已结束）→ replayed。这一帧上的排队终态不会再被消费，作废
         if (key && frame.regen_op_id === key) {
+          regenQueue.delete(inflightKey);
           return respond({
             status: "replayed",
             op_id: key,
@@ -1160,10 +1229,14 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
             ...(frame.regen_mode ? { mode: frame.regen_mode } : {}),
           });
         }
+        // 没有在途登记就开新轮，即使帧上是 running（夹具播种 / 网关重启后的遗留——在途登记只在内存里）：
+        // 与后端同序（regenerate_frame 没有条目时直接占位登记开轮），不按 regen_state 判 already_running。
         // 开轮：与后端 begin_round 同一落盘——running + op_id + round（旧值 + 1）+ mode；画面模式同次写
         // visual_committed=false（audio_only 不动它）。不清 regen_error / regen_failed_stage（覆盖操作
         // 运行中旧错误原样保留，done 时才清）。
         const round = (frame.regen_round ?? 0) + 1;
+        // 本轮认领这一帧上尚未绑定的排队终态；绑在别的轮次上的（上一轮没消费完）作废
+        claimQueuedOutcome(regenQueue, inflightKey, round);
         const opId = key ?? `mock-op-${(regenOpSeq += 1)}`;
         const startedAt = now();
         regenInflight.set(inflightKey, {
@@ -1192,22 +1265,22 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
           regen_round: round,
           regen_mode: mode as "all" | "audio_only" | "visual_only",
         });
-        // 受理处不清排队终态：用例可以在 POST 之前就 queueRegenOutcome（消费只认正在 running 的帧，见 GET storyboard）；
-        // 帧被删时统一作废（见 DELETE 分支）
-        const response = {
-          status: "started" as const,
+        // 受理处不清排队终态：用例可以在 POST 之前就 queueRegenOutcome（消费只认正在 running 的帧，见 GET
+        // storyboard）；帧被删时统一作废（见 DELETE 分支）
+        const response: MockRegenAccepted = {
+          status: "started",
           op_id: opId,
           round,
           started_at: startedAt,
           mode,
         };
+        frameRegenResponses.push(response);
         if (dropRegenResponse) {
           // 用例脚本：服务端已受理，但响应在代理上丢了——客户端看到网络错误，用同一个 key 重发
           dropRegenResponse = false;
-          frameRegenResponses.push(response);
           return route.abort("connectionreset");
         }
-        return respond(response);
+        return json(route, 202, response);
       }
 
       // 帧身份计划 PR4：单帧预览——与后端 preview_frame_visual 同序的最小实现（协议 §3.3 / §3.4）：
@@ -1216,6 +1289,22 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
       if (/^frames\/\d+\/preview$/.test(suffix) && method === "POST") {
         const headers = route.request().headers();
         const key = headers["idempotency-key"];
+        // 受理被拒（非 202）：这一帧上尚未绑定的排队终态作废（见 abandonUnboundOutcome）。被拒的请求
+        // 寻址的是哪一帧：带 X-Frame-Id 的按 id；不带头（旧客户端口径）的按路径下标在盘面上找
+        const reject = (status: number, body: unknown) => {
+          abandonUnboundOutcome(
+            previewQueue,
+            taskId,
+            headers["x-frame-id"] ??
+              storyboards
+                .get(taskId)
+                ?.frames?.find(
+                  (fr) => fr.index === Number(suffix.split("/")[1]),
+                )?.id ??
+              null,
+          );
+          return json(route, status, body);
+        };
         framePreviewRequests.push({
           method,
           url: path,
@@ -1227,17 +1316,17 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
           task.status !== "ready" &&
           task.status !== "failed"
         ) {
-          return json(route, 409, {
+          return reject(409, {
             detail: "Preview only available for draft, ready, or failed tasks",
           });
         }
         const storyboard = storyboards.get(taskId);
         if (!storyboard?.frames) {
-          return json(route, 404, { detail: "Storyboard file not found" });
+          return reject(404, { detail: "Storyboard file not found" });
         }
         // 与后端同序：key 不合法 → 400（不读盘、不登记）
         if (key !== undefined && !/^[A-Za-z0-9-]{1,64}$/.test(key)) {
-          return json(route, 400, { detail: "Invalid Idempotency-Key" });
+          return reject(400, { detail: "Invalid Idempotency-Key" });
         }
         const located = locateFrame(
           route,
@@ -1245,11 +1334,11 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
           Number(suffix.split("/")[1]),
         );
         if (located === "gone") {
-          return json(route, 409, { detail: FRAME_GONE_DETAIL });
+          return reject(409, { detail: FRAME_GONE_DETAIL });
         }
         const frame = located;
         if (!frame || !(frame.image_prompt ?? "").trim()) {
-          return json(route, 400, { detail: "Frame is not previewable" });
+          return reject(400, { detail: "Frame is not previewable" });
         }
         const inflightKey = frameOpKey(taskId, frame);
         const entry = previewInflight.get(inflightKey);
@@ -1271,8 +1360,9 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
           if (key && !entry.aliases.includes(key)) entry.aliases.push(key);
           return accepted("already_running");
         }
-        // 没有在途条目，但帧上记着这个 key 的那一轮（已结束）→ replayed
+        // 没有在途条目，但帧上记着这个 key 的那一轮（已结束）→ replayed。这一帧上的排队终态不会再被消费，作废
         if (key && frame.preview_op_id === key) {
+          previewQueue.delete(inflightKey);
           const body = {
             status: "replayed" as const,
             op_id: key,
@@ -1284,6 +1374,8 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         }
         // 开轮：与后端 begin_round 同一落盘——running + op_id + round（旧值 + 1）
         const round = (frame.preview_round ?? 0) + 1;
+        // 本轮认领这一帧上尚未绑定的排队终态；绑在别的轮次上的（上一轮没消费完）作废
+        claimQueuedOutcome(previewQueue, inflightKey, round);
         const opId = key ?? `mock-op-${(previewOpSeq += 1)}`;
         const startedAt = now();
         Object.assign(frame, {
@@ -1299,7 +1391,7 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
           startedAt,
           aliases: [],
         });
-        // 受理处不清排队终态：用例可以在 POST 之前就 queuePreviewOutcome（消费只认已受理的轮次，见 GET storyboard）；
+        // 受理处不清排队终态：用例可以在 POST 之前就 queuePreviewOutcome（消费只认已受理的轮次，见 GET storyboard；
         // 帧被删时统一作废（见 DELETE 分支）
         const body = {
           status: "started" as const,
@@ -1570,6 +1662,7 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         outcome,
         pollsLeft: outcome.afterPolls ?? 2,
         servedStale: false,
+        round: null,
       });
     },
     dropNextRegenResponse() {
@@ -1581,6 +1674,7 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
       previewQueue.set(opKey(taskId, frameId), {
         outcome,
         pollsLeft: outcome.afterPolls ?? 2,
+        round: null,
       });
     },
     dropNextPreviewResponse() {
