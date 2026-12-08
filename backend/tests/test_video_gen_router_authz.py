@@ -11,6 +11,7 @@ class _DraftTask:
     user_id = "owner"
     status = "draft"
     payload = "{}"
+    task_type = "ai_video"  # 真实的任务行都带：generate-audio 据此判断要不要过 ViMax 的渠道音色门
 
 
 class _FakeSvc:
