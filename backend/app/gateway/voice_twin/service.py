@@ -495,12 +495,7 @@ class VoiceCloneService:
         from app.gateway._shared.voice_catalog import ensure_voice_id_supported
 
         ensure_voice_id_supported(voice_id)
-        from app.gateway.model_config.tts_bridge import is_channel_voice, synthesize_speech
         from app.gateway.voice_twin.preset_voices import is_doubao_voice_id, parse_doubao_voice_id
-
-        if is_channel_voice(voice_id):
-            # 渠道音色：绑定自己的凭据与限流档位，不跨渠道降级（桥里已含重试与记账）
-            return await self._write_synth_output(await synthesize_speech(voice_id, text, speed=speed_ratio, output_format=output_format), output_format)
 
         if is_doubao_voice_id(voice_id):
             if self.doubao_client is None:

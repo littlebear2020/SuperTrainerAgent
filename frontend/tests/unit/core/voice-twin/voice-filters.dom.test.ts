@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  type PresetVoice,
-  VOICE_PROVIDER_LABELS,
-} from "@/core/voice-twin/types";
+import type { PresetVoice } from "@/core/voice-twin/types";
 import {
   collectLocales,
   EMPTY_VOICE_FILTERS,
@@ -133,62 +130,6 @@ describe("groupCatalogVoices", () => {
 describe("collectLocales", () => {
   it("去重且保持出现顺序", () => {
     expect(collectLocales(CATALOG)).toEqual(["zh-CN", "en-US"]);
-  });
-});
-
-/** 名册里上架的渠道音色：/preset-voices 给的是与内置音色同形的条目，没有标签。 */
-const CHANNEL_VOICE = voice({
-  id: "qihu:zh_female_vv_uranus_bigtts",
-  provider: "qihu",
-  description: "模型渠道「360 TTS · 360 女声」上架的音色",
-});
-
-describe("渠道音色（名册里上架的 TTS 绑定）", () => {
-  it("空筛选下进得了目录；带标签筛选时它没有标签，自然被筛掉", () => {
-    const catalog = [...CATALOG, CHANNEL_VOICE];
-
-    expect(
-      filterCatalogVoices(catalog, EMPTY_VOICE_FILTERS).map((v) => v.id),
-    ).toEqual([...DOUBAO_IDS, CHANNEL_VOICE.id]);
-    expect(
-      filterCatalogVoices(catalog, {
-        ...EMPTY_VOICE_FILTERS,
-        scenarios: ["培训讲解"],
-      }).map((v) => v.id),
-    ).toEqual([DOUBAO_IDS[0], DOUBAO_IDS[2]]);
-    // 语种 / 性别筛选照常作用于它
-    expect(
-      filterCatalogVoices(catalog, {
-        ...EMPTY_VOICE_FILTERS,
-        locales: ["zh-CN"],
-        genders: ["female"],
-      }).map((v) => v.id),
-    ).toEqual([DOUBAO_IDS[0], DOUBAO_IDS[1], CHANNEL_VOICE.id]);
-  });
-
-  it("按渠道分组，豆包组排最前", () => {
-    const groups = groupCatalogVoices([CHANNEL_VOICE, ...CATALOG]);
-
-    expect(groups.map((group) => group.provider)).toEqual(["doubao", "qihu"]);
-    expect(groups[0]?.voices.map((v) => v.id)).toEqual(DOUBAO_IDS);
-    expect(groups[1]?.voices.map((v) => v.id)).toEqual([CHANNEL_VOICE.id]);
-  });
-
-  it("退役的前缀进不了任何组", () => {
-    const retired = voice({ id: "preset:146", provider: "qihu" });
-
-    expect(
-      groupCatalogVoices([retired, CHANNEL_VOICE]).map(
-        (group) => group.provider,
-      ),
-    ).toEqual(["qihu"]);
-  });
-
-  it("渠道显示名：登记过的用登记名，没登记的显示前缀本身", () => {
-    expect(VOICE_PROVIDER_LABELS.doubao).toBe("豆包 seed-tts-2.0");
-    expect(VOICE_PROVIDER_LABELS.qihu).toBe("360");
-    expect(VOICE_PROVIDER_LABELS.volcengine).toBe("火山引擎");
-    expect(VOICE_PROVIDER_LABELS["channel-1a2b3c4d"]).toBe("channel-1a2b3c4d");
   });
 });
 

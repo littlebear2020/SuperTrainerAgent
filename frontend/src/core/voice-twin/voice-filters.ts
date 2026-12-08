@@ -100,17 +100,13 @@ export interface VoiceGroup {
   voices: PresetVoice[];
 }
 
-/** 内置音色组排最前，其后是各模型渠道的组（按首次出现的顺序）；退役条目与空组不出。 */
+/** 只保留字节直连目录组。 */
 export function groupCatalogVoices(voices: PresetVoice[]): VoiceGroup[] {
-  const visible = voices.filter((v) => !isRetiredVoiceId(v.id));
-  // 稳定排序：豆包挪到最前，其余渠道保持首次出现的顺序
-  const order: VoiceProvider[] = [
-    ...new Set(visible.map((v) => v.provider)),
-  ].sort((a, b) => Number(b === "doubao") - Number(a === "doubao"));
+  const order: VoiceProvider[] = ["doubao"];
   return order
     .map((provider) => ({
       provider,
-      voices: visible.filter((v) => v.provider === provider),
+      voices: voices.filter((v) => v.provider === provider),
     }))
     .filter((g) => g.voices.length > 0);
 }
