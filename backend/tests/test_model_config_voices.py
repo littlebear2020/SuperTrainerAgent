@@ -394,6 +394,47 @@ async def test_a_non_retryable_channel_failure_is_not_retried(store: ModelConfig
 
 
 @pytest.mark.asyncio
+async def test_a_volcengine_channel_voice_gets_the_same_retries_as_the_original_doubao_path(store: ModelConfigStore, seeded: AppConfig, clock_app: FastAPI, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """火山 openspeech 也以渠道音色的身份在名册里（目录外的 speaker 也能上架）。它的客户端抛自己的异常：
+    翻译之前这些异常绕过重试环直接穿出——比原豆包路径（tenacity 3 次）还退化（评审第 2 轮）。"""
+    import app.gateway.voice_twin.doubao_tts_client as client_module
+    from app.gateway.voice_twin.doubao_tts_client import DoubaoTTSHTTPError
+
+    channel = await store.create_channel(name="火山 TTS · 目录外音色", protocol_family="openspeech_tts", preset="volcengine", base_url="https://openspeech.bytedance.com")
+    await store.add_credential(channel["id"], source="env", env_var="MC_TEST_360_KEY")
+    await store.create_binding(channel_id=channel["id"], capability="tts", name="目录外女声", upstream_model="zh_female_outside_catalog", params={"gender": "female", "locale": "zh-CN"})
+    await _start(seeded, clock_app)
+    voice_id = "volcengine:zh_female_outside_catalog"
+    calls: list[dict[str, Any]] = []
+    script: list[BaseException] = [DoubaoTTSHTTPError(429, "rate limited"), TimeoutError()]
+
+    class _FakeClient:
+        def __init__(self, *, access_key: str) -> None:
+            pass
+
+        async def synthesize_sse_with_timestamps(self, **kwargs: Any):
+            calls.append(kwargs)
+            if script:
+                raise script.pop(0)
+            return _audio("你好"), []
+
+    monkeypatch.setattr(client_module, "DoubaoTTSClient", _FakeClient)
+    out = tmp_path / "a.mp3"
+
+    result = await tts_bridge.synthesize("你好", voice_id=voice_id, output_path=str(out))
+
+    assert (len(calls), out.read_bytes(), result.actual_voice_id, result.duration) == (3, _audio("你好"), voice_id, 1.5), "429、整调用超时各重试一次，第 3 次成功——与原豆包路径同一个次数"
+    script[:] = [DoubaoTTSHTTPError(401, "denied")]
+    calls.clear()
+
+    with pytest.raises(tts_bridge.TTSChannelError, match="401"):
+        await tts_bridge.synthesize("你好", voice_id=voice_id, output_path=str(tmp_path / "b.mp3"))
+
+    assert len(calls) == 1 and not (tmp_path / "b.mp3").exists(), "鉴权失败不重试，也不留半截文件"
+    assert await _rows(ExternalApiCallRow) == [], "客户端自己记账，桥不再记一遍"
+
+
+@pytest.mark.asyncio
 async def test_doubao_and_clone_voices_still_go_through_the_original_path(store: ModelConfigStore, seeded: AppConfig, clock_app: FastAPI, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     await _tts_binding(store, "360 女声")
     await _start(seeded, clock_app)

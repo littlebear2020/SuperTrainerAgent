@@ -21,6 +21,7 @@ from app.gateway.model_config import adapters
 from app.gateway.model_config.adapters import asr_360, base, fetch_360, legacy, search_360, tts_360
 from app.gateway.model_config.adapters.base import Adapter, AdapterError, AudioInput, EmptyResult, FetchResult, SearchItem, SearchResult, Speech, Transcript, Utterance, Word, data_url
 from app.gateway.model_config.materialize import DispatchTarget
+from app.gateway.voice_twin.doubao_tts_client import DoubaoTTSHTTPError
 
 KEY = "sk-360-" + pysecrets.token_hex(8)
 BASE_URL = "https://api.360.cn/v1"
@@ -614,3 +615,41 @@ async def test_volcengine_tts_reuses_the_existing_client_with_the_bindings_own_c
     assert seen[1] == {"speaker": "zh_female_qingxin", "text": "你好", "output_format": "mp3", "speed_ratio": 1.2, "section_id": "s-1", "emotion": "happy"}
     assert speech == Speech(audio=b"audio-bytes", audio_format="mp3", words=({"word": "你", "startTime": 0.1, "endTime": 0.2, "confidence": 0.9},))
     assert legacy.VolcengineTTSAdapter.self_records_ledger is True, "客户端自己会写 external_api_calls：分发层不再记一遍"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("raised", "status", "retryable"),
+    [
+        (DoubaoTTSHTTPError(429, "rate limited"), 429, True),
+        (DoubaoTTSHTTPError(503, "busy"), 503, True),
+        (DoubaoTTSHTTPError(401, f"denied: Authorization: {KEY}; Bearer {KEY}"), 401, False),
+        (httpx.ReadTimeout("slow"), 504, True),
+        (httpx.ConnectTimeout("slow"), 504, True),
+        (TimeoutError(), 504, True),
+        (httpx.ConnectError("refused"), 502, True),
+        (httpx.RemoteProtocolError("cut"), 502, True),
+        (RuntimeError("doubao TTS session failed (code=45000001): upstream said no"), None, False),
+        (RuntimeError("doubao TTS returned no audio data"), None, False),
+        (ValueError("could not convert string to float: 'soon'"), 502, True),
+    ],
+)
+async def test_volcengine_tts_translates_the_clients_errors_into_the_adapter_contract(monkeypatch: pytest.MonkeyPatch, raised: BaseException, status: int | None, retryable: bool) -> None:
+    """火山的客户端抛自己的异常：不翻成 AdapterError，桥的重试环就兜不住它。口径与原豆包路径的 ``_is_retryable_doubao_error`` 一致——传输层与 429 / 5xx 值得再试，其余 4xx 与上游在 SSE 里报的错不试。"""
+    import app.gateway.voice_twin.doubao_tts_client as client_module
+
+    class _FakeClient:
+        def __init__(self, *, access_key: str) -> None:
+            pass
+
+        async def synthesize_sse_with_timestamps(self, **kwargs):
+            raise raised
+
+    monkeypatch.setattr(client_module, "DoubaoTTSClient", _FakeClient)
+    adapter = legacy.VolcengineTTSAdapter(_target("openspeech_tts", capability="tts", upstream_model="zh_female_qingxin", preset="volcengine", base_url="https://openspeech.bytedance.com"))
+
+    with pytest.raises(AdapterError) as exc:
+        await adapter.synthesize("你好")
+
+    assert (exc.value.status_code, exc.value.retryable) == (status, retryable)
+    assert KEY not in str(exc.value), "上游回显里带着鉴权头也先擦掉"
