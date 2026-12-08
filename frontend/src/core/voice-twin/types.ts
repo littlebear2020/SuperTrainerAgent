@@ -102,11 +102,8 @@ export interface SynthesizeParams {
 // Catalog voices（共享音色目录，对齐后端 CatalogVoice）
 // ---------------------------------------------------------------------------
 
-/**
- * 目录音色的提供方："doubao" 是内置音色；其余是模型渠道——渠道音色 id 的前缀
- * （如 qihu），对应名册里启用且上架的 TTS 绑定。
- */
-export type VoiceProvider = "doubao" | (string & {});
+/** 目录音色的提供方。 */
+export type VoiceProvider = "doubao";
 
 /** 共享音色目录中的一条字节直连音色（镜像后端 CatalogVoice）。 */
 export interface PresetVoice {
@@ -121,17 +118,9 @@ export interface PresetVoice {
   preview_url?: string | null;
 }
 
-const PROVIDER_LABELS: Record<string, string> = {
+export const VOICE_PROVIDER_LABELS: Record<VoiceProvider, string> = {
   doubao: "豆包 seed-tts-2.0",
-  qihu: "360",
-  volcengine: "火山引擎",
 };
-
-/** 渠道的显示名。没登记的渠道显示它的前缀本身：选择器按 `LABELS[provider]` 取值，不能落空。 */
-export const VOICE_PROVIDER_LABELS: Record<VoiceProvider, string> = new Proxy(
-  PROVIDER_LABELS,
-  { get: (labels, key: string) => labels[key] ?? key },
-);
 
 const BARE_EDGE_VOICE_RE = /^[a-z]{2}-[A-Z]{2}-.+Neural$/;
 

@@ -1,11 +1,13 @@
 """渠道音色的合成：音色属于渠道，选了音色即选了渠道，不跨渠道降级。
 
-视频链与音色工坊原先只认豆包目录音色与克隆音色（``orchestration.tts`` / ``voice_twin`` 的客户端）。名册里启用
-的 TTS 绑定以「渠道音色」的身份出现在选择器里（``<前缀>:<音色 id>``，见 ``materialize.voice_namespace``），合成
-走这里：按音色 id 找到那条绑定的 adapter，发一次合成，写一行成本账本（``synthesize_sse``，provider 是绑定的
+视频链原先只认豆包目录音色与克隆音色（``orchestration.tts``）。名册里启用的 TTS 绑定以「渠道音色」的身份出现在
+选择器里（``<前缀>:<音色 id>``，见 ``materialize.voice_namespace``），合成走这里：按音色 id 找到那条绑定的 adapter，发一次合成，写一行成本账本（``synthesize_sse``，provider 是绑定的
 价目键；火山 openspeech 的客户端自己记账，这里不再记一遍）。豆包与克隆照旧走原来的路径——本模块的
 ``synthesize`` 对它们只是转发，签名与结果类型都与 ``orchestration.tts.synthesize`` 相同，视频链把合成入口整个
 换到这里即可。
+
+音色工坊本期没有接渠道音色：它的生产路由（``routers/voice_twin_production.py``）只认 ``doubao:`` 前缀的云音色，
+那个文件不在本计划的 allow 内；补上之前工坊不列渠道音色。
 
 这里的一切查找都只读名册快照（同步、不触库）：音色停用或下架后，下一次名册刷新就找不到，合成按「不支持的
 音色」失败，不会悄悄换到别的渠道。
@@ -77,16 +79,6 @@ def channel_voice_as_dict(target: DispatchTarget) -> dict[str, str]:
     }
 
 
-def channel_voice_as_preset(target: DispatchTarget) -> dict[str, Any]:
-    """与内置音色 ``CatalogVoice`` 同形的一条（音色工坊的选择器按这套键渲染：性别小写，带说明 / 标签 / 试听样例）。
-
-    渠道音色没有标签与样例：``scenario`` / ``tone`` 给空的，试听走合成端点。
-    """
-    voice = channel_voice_as_dict(target)
-    gender = (target.params or {}).get("gender")
-    return {**voice, "gender": "male" if gender == "male" else "female", "description": f"模型渠道「{target.channel_name}」上架的音色", "scenario": [], "tone": [], "preview_url": None}
-
-
 def channel_voice_concurrency(voice_id: str | None) -> int | None:
     """这条渠道的并发档位（绑定参数 ``concurrency``，留空 3）；不是渠道音色返回 None。"""
     target = channel_voice_target(voice_id)
@@ -156,15 +148,6 @@ async def _synthesize_with_retry(target: DispatchTarget, text: str, *, speed: fl
     raise AssertionError("unreachable")
 
 
-async def synthesize_speech(voice_id: str, text: str, *, speed: float = 1.0, output_format: str = "mp3") -> bytes:
-    """合成一段音频字节（音色工坊用）。"""
-    target = channel_voice_target(voice_id)
-    if target is None:
-        raise TTSChannelError(f"音色 {voice_id} 不是启用中的渠道音色。")
-    speech = await _synthesize_with_retry(target, text, speed=speed, output_format=output_format)
-    return speech.audio
-
-
 async def synthesize(
     text: str,
     *,
@@ -206,7 +189,6 @@ __all__ = [
     "TTSResult",
     "VIMAX_CHANNEL_VOICE_ERROR",
     "channel_voice_as_dict",
-    "channel_voice_as_preset",
     "channel_voice_concurrency",
     "channel_voice_pricing",
     "channel_voice_target",
@@ -215,5 +197,4 @@ __all__ = [
     "is_channel_voice",
     "looks_like_channel_voice",
     "synthesize",
-    "synthesize_speech",
 ]

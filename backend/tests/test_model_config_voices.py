@@ -16,7 +16,6 @@ adapter 用桩，上游一个请求都不发；测试里的密钥值都是现场
 
 from __future__ import annotations
 
-import asyncio
 import json
 import secrets as pysecrets
 import typing
@@ -41,8 +40,6 @@ from app.gateway.routers.voice_twin import list_preset_voices
 from app.gateway.video_gen import service as vg_service
 from app.gateway.video_gen.orchestration import tts as orchestration_tts
 from app.gateway.video_gen.orchestration import voices
-from app.gateway.voice_twin.production_service import ProductionService
-from app.gateway.voice_twin.service import VoiceCloneService
 from deerflow.config.app_config import AppConfig, reset_app_config, set_app_config
 from deerflow.persistence.engine import close_engine, get_session_factory, init_engine
 from deerflow.persistence.external_api_calls.model import ExternalApiCallRow
@@ -557,45 +554,18 @@ async def test_vimax_dialogue_pools_only_doubao_voices(store: ModelConfigStore, 
 
 
 # ---------------------------------------------------------------------------
-# 消费方：音色工坊
+# 音色工坊：本期不接渠道音色
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_the_voice_twin_studio_lists_and_synthesizes_channel_voices(store: ModelConfigStore, seeded: AppConfig, clock_app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_voice_twin_studio_does_not_list_channel_voices_yet(store: ModelConfigStore, seeded: AppConfig, clock_app: FastAPI) -> None:
+    """工坊的生产路由（试听缓存路径、任务入口）只认 ``doubao:`` 前缀的云音色，那个文件不在本计划 allow 内。
+
+    在它补上之前工坊不列渠道音色——列出来也试听不了、合成不了。渠道音色在视频链是通的（见上面的消费方用例）。
+    """
     await _tts_binding(store, "360 女声")
     await _start(seeded, clock_app)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(voice_clone_service=SimpleNamespace(doubao_client=object()))))
 
-    with_doubao = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(voice_clone_service=SimpleNamespace(doubao_client=object()))))
-    listed = await list_preset_voices(with_doubao)
-    without_doubao = await list_preset_voices(SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(voice_clone_service=SimpleNamespace(doubao_client=None)))))
-    channel = next(voice for voice in listed if voice["id"] == VOICE)
-
-    assert [voice["id"] for voice in listed] == [*STATIC_IDS, VOICE]
-    assert {key: channel[key] for key in ("id", "name", "locale", "gender", "provider")} == _channel_voice("360 女声", gender="female"), "与内置音色同一个形态：性别小写，前端按 male / female 筛选"
-    assert set(channel) == set(voice_catalog.CURATED_VOICES[0].model_dump()), "键集合与内置的 CatalogVoice 一致"
-    assert (channel["description"], channel["scenario"], channel["tone"], channel["preview_url"]) == ("模型渠道「360 TTS · 360 女声」上架的音色", [], [], None), "前端的选择器要这几个键：渠道音色没有标签就给空的"
-    assert [voice["id"] for voice in without_doubao] == [VOICE], "豆包客户端没配好时不再整个返回空"
-
-    fake = SimpleNamespace(doubao_client=None, repo=None, _write_synth_output=AsyncMock(return_value="/x/out.mp3"))
-    await VoiceCloneService.synthesize(fake, VOICE, "你好", output_format="wav", speed_ratio=1.1)
-    assert (_StubTTS.calls[-1]["speed"], _StubTTS.calls[-1]["output_format"]) == (1.1, "wav")
-    fake._write_synth_output.assert_awaited_once_with(_audio("你好"), "wav")
-
-
-@pytest.mark.asyncio
-async def test_production_synthesis_and_preview_route_channel_voices_through_the_bridge(store: ModelConfigStore, seeded: AppConfig, clock_app: FastAPI) -> None:
-    await _tts_binding(store, "360 女声")
-    await _start(seeded, clock_app)
-    svc = object.__new__(ProductionService)  # 不跑 __init__：只接上这两条路径用得到的那几个属性
-    svc._tts_semaphore = asyncio.Semaphore(1)
-    svc._TTS_MAX_RETRIES = 2
-    svc._TTS_RETRY_BASE_DELAY = 0
-    svc.voice_service = SimpleNamespace(doubao_client=None, repo=None, client=None)
-
-    audio = await svc._do_tts_synthesis(VOICE, "生产合成")
-    preview, media_type = await svc.preview_voice(VOICE, "试听", user_id="u")
-
-    assert (audio, preview) == (_audio("生产合成"), _audio("试听"))
-    assert media_type in {"audio/mpeg", "audio/wav"}, "媒体类型按实际字节判定，不按音色 id 猜"
-    assert [call["text"] for call in _StubTTS.calls] == ["生产合成", "试听"]
+    assert [voice["id"] for voice in await list_preset_voices(request)] == STATIC_IDS, "只有内置的 4 条豆包音色"

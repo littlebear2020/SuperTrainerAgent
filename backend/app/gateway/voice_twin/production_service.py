@@ -200,13 +200,8 @@ class ProductionService(BaseTaskService):
         row: Any = None,
     ) -> bytes:
         """Retry the requested Doubao or cloned voice without changing engines."""
-        from app.gateway.model_config.tts_bridge import is_channel_voice, synthesize_speech
         from app.gateway.voice_twin._retry import call_with_tts_retry
         from app.gateway.voice_twin.preset_voices import is_doubao_voice_id, parse_doubao_voice_id
-
-        if is_channel_voice(voice_id):
-            # 渠道音色不走这条重试：桥里有自己的重试与记账，叠起来会把 429 放大成更多请求
-            return await synthesize_speech(voice_id, text, speed=speed_ratio, output_format=output_format)
 
         async def _call() -> bytes:
             async with self._tts_semaphore:
@@ -255,11 +250,10 @@ class ProductionService(BaseTaskService):
         Reuses ``_do_tts_synthesis`` for synthesis so retry/concurrency are shared.
         """
         from app.gateway._shared.voice_catalog import ensure_voice_id_supported
-        from app.gateway.model_config.tts_bridge import is_channel_voice
         from app.gateway.voice_twin.preset_voices import is_doubao_voice_id
 
         ensure_voice_id_supported(voice_id)
-        if is_doubao_voice_id(voice_id) or is_channel_voice(voice_id):
+        if is_doubao_voice_id(voice_id):
             audio = await self._do_tts_synthesis(voice_id, text)
             # 按实际字节判定媒体类型，不根据 voice_id 猜容器。
             if not _looks_like_mp3(audio):
