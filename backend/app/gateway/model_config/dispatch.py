@@ -19,7 +19,7 @@ from app.gateway.model_config import adapters
 from app.gateway.model_config.adapters.base import Adapter, AdapterError, FetchResult, OcrResult, SearchResult, Transcript
 from app.gateway.model_config.materialize import DispatchTarget
 from app.gateway.model_config.registry_clock import capability_targets
-from app.gateway.model_config.schemas import CAPABILITY_ASR, CAPABILITY_FETCH, CAPABILITY_OCR, CAPABILITY_SEARCH
+from app.gateway.model_config.schemas import CAPABILITY_ASR, CAPABILITY_COST_METHODS, CAPABILITY_FETCH, CAPABILITY_OCR, CAPABILITY_SEARCH, CAPABILITY_TTS
 
 logger = logging.getLogger(__name__)
 
@@ -27,8 +27,8 @@ logger = logging.getLogger(__name__)
 MAX_ATTEMPTS = 2
 _ERROR_EXCERPT = 200
 
-#: 能力 → 成本账本的 method（媒体类型见 ``media_constants.METHOD_TO_MEDIA_TYPE``）
-LEDGER_METHODS: dict[str, str] = {CAPABILITY_SEARCH: "web_search", CAPABILITY_FETCH: "web_fetch", CAPABILITY_ASR: "transcribe", CAPABILITY_OCR: "recognize"}
+#: 走分发的四个能力 → 成本账本的 method。语音合成同在 ``CAPABILITY_COST_METHODS`` 里，但不走 ``run``：音色属于渠道
+LEDGER_METHODS: dict[str, str] = {capability: method for capability, method in CAPABILITY_COST_METHODS.items() if capability != CAPABILITY_TTS}
 
 
 class CapabilityUnavailable(Exception):

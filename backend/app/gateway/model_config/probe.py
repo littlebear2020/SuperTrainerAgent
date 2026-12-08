@@ -11,6 +11,9 @@
 显式回 ``probe_unsupported``——**不做**「随便 GET 一下 base_url」的通用兜底：不同网关对裸路径的响应
 形态各异，一个 404 既可能是密钥错也可能是路径不存在，探出红灯会比不探更误导管理员。
 
+搜索 / 抓取 / 识别 / 合成这几个协议没有「不出钱的只读端点」：它们的探针（``adapters/probing.py``）只有
+「真实调用」一档，发一次最小的请求；``connect`` 档与渠道级探活在这里显式拒绝。
+
 错误信息里可能回显鉴权头（有些网关把收到的 token 原样写进 4xx 的 body），所以落库与回响应前都过
 ``scrub`` + 把 ``Bearer …`` / ``Authorization`` 形态的片段掩掉。
 """
@@ -181,7 +184,7 @@ def register_prober(protocol_family: str, prober: Callable[[Any, ProbeTarget], A
     PROBERS[protocol_family] = prober
 
 
-#: 协议族 → 探针实现。批次 1a 只有 OpenAI 兼容对话；360 / DeepSeek / 豆包的 adapter 随各自批次登记。
+#: 协议族 → 探针实现。对话是这里写的 ``_probe_openai_chat``；工具类协议族随 adapter 的 import 在 ``adapters/probing.py`` 登记。
 PROBERS: dict[str, Callable[[Any, ProbeTarget], Awaitable[ProbeOutcome]]] = {OPENAI_CHAT: _probe_openai_chat}
 
 
@@ -189,10 +192,22 @@ def validate(channel: dict[str, Any], binding: dict[str, Any] | None, secret: Re
     """探针前的不变量。先于冷却校验执行：被拒的请求不占冷却额度。"""
     if tier not in TIERS:
         raise InvalidInput("invalid_tier", "探针档位只能是 connect 或 generate。", details={"tiers": list(TIERS)})
+    # adapter 的探针随 ``adapters`` 的 import 登记：管理路由可能先于名册时钟被导入，这里补一次 import
+    from app.gateway.model_config import adapters
+    from app.gateway.model_config.adapters import probing
+
     family = channel.get("protocol_family")
     if family not in PROBERS:
         raise InvalidInput("probe_unsupported", f"协议族 {family!r} 的探针尚未接入。", details={"protocol_family": family, "supported": sorted(PROBERS)})
-    if secret is None and (channel.get("auth_style") or "bearer") != "none":
+    if family in probing.PROBED_FAMILIES:
+        # 没有「不出钱的只读端点」：只有真实调用一档，而且必须带着绑定——没有绑定就不知道打哪个端点、用哪个上游模型
+        if tier == TIER_CONNECT:
+            raise InvalidInput("probe_unsupported", f"协议族 {family!r} 没有不出钱的只读端点：请到具体绑定上用「真实调用」档探活。", details={"protocol_family": family, "tiers": [TIER_GENERATE]})
+        if binding is None:
+            raise InvalidInput("tier_needs_binding", "这个协议族的探活要指定一条绑定：没有绑定就不知道打哪个端点、用哪个上游模型。")
+    adapter = adapters.lookup(family, channel.get("preset"))
+    # 无密钥也能用的实现（DuckDuckGo、匿名的 Jina）不要求凭据
+    if secret is None and (channel.get("auth_style") or "bearer") != "none" and (adapter is None or adapter.credential_required):
         raise InvalidInput("credential_missing", "该渠道没有可用凭据：请先添加一条凭据，或把鉴权方式设为 none。")
     if binding is None and tier == TIER_GENERATE:
         raise InvalidInput("tier_needs_binding", "真实生成档要指定一条绑定（渠道级探针只做连通 / 鉴权）。")

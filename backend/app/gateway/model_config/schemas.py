@@ -80,6 +80,17 @@ CAPABILITY_SPECS: dict[str, CapabilitySpec] = {
 RESTART_REQUIRED_CAPABILITIES: frozenset[str] = frozenset(name for name, spec in CAPABILITY_SPECS.items() if not spec.hot)
 MEDIA_CAPABILITIES: frozenset[str] = frozenset(name for name, spec in CAPABILITY_SPECS.items() if spec.media_type is not None)
 
+#: 工具类能力在成本账本里的 ``method``（媒体类型由 ``media_constants.METHOD_TO_MEDIA_TYPE`` 反查）。分发层
+#: （搜索 / 抓取 / 识别 / 文档识别）、语音合成、探活估花费共用这一份。合成不走 ``dispatch.run``（音色属于
+#: 渠道，不跨渠道降级），但账本与价目按同一个 method 认。
+CAPABILITY_COST_METHODS: dict[str, str] = {
+    CAPABILITY_TTS: "synthesize_sse",
+    CAPABILITY_SEARCH: "web_search",
+    CAPABILITY_FETCH: "web_fetch",
+    CAPABILITY_ASR: "transcribe",
+    CAPABILITY_OCR: "recognize",
+}
+
 
 @dataclass(frozen=True)
 class ProtocolFamily:
