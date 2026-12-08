@@ -131,16 +131,19 @@ class Preset:
     auth_style: str
     suggested_env_var: str | None = None
     suggested_use: str | None = None
+    #: 这个预设能挂在哪些协议族上。有「任意预设」组合的协议族（如 openai_chat）在表单里照样
+    #: 提供这些预设——它们只贡献默认端点 / 建议 env 名，不参与该族的能力校验。
+    families: tuple[str, ...] = ()
 
 
 PRESETS: dict[str, Preset] = {
-    "qihu": Preset("qihu", "360", "https://api.360.cn/v1", "bearer", "QIHU_API_KEY", "deerflow.models.patched_openai:PatchedChatOpenAI"),
-    "ark": Preset("ark", "火山方舟", "https://ark.cn-beijing.volces.com/api/v3", "bearer", "ARK_API_KEY", "deerflow.models.patched_openai:PatchedChatOpenAI"),
-    "volcengine": Preset("volcengine", "火山引擎 openspeech", "https://openspeech.bytedance.com", "raw", "VOLCENGINE_VOICE_ACCESS_KEY"),
-    "jina": Preset("jina", "Jina Reader", "https://r.jina.ai", "bearer", "JINA_API_KEY"),
-    "infoquest": Preset("infoquest", "InfoQuest", None, "bearer", "INFOQUEST_API_KEY"),
-    "ddg": Preset("ddg", "DuckDuckGo", None, "none"),
-    "openai_compatible": Preset("openai_compatible", "OpenAI 兼容网关", None, "bearer", None, "deerflow.models.patched_openai:PatchedChatOpenAI"),
+    "qihu": Preset("qihu", "360", "https://api.360.cn/v1", "bearer", "QIHU_API_KEY", "deerflow.models.patched_openai:PatchedChatOpenAI", (OPENAI_CHAT, QIHU_UNIFIED)),
+    "ark": Preset("ark", "火山方舟", "https://ark.cn-beijing.volces.com/api/v3", "bearer", "ARK_API_KEY", "deerflow.models.patched_openai:PatchedChatOpenAI", (OPENAI_CHAT, ARK_ASYNC_TASK)),
+    "volcengine": Preset("volcengine", "火山引擎 openspeech", "https://openspeech.bytedance.com", "raw", "VOLCENGINE_VOICE_ACCESS_KEY", None, (OPENSPEECH_TTS,)),
+    "jina": Preset("jina", "Jina Reader", "https://r.jina.ai", "bearer", "JINA_API_KEY", None, (READER_FETCH,)),
+    "infoquest": Preset("infoquest", "InfoQuest", None, "bearer", "INFOQUEST_API_KEY", None, (READER_FETCH,)),
+    "ddg": Preset("ddg", "DuckDuckGo", None, "none", None, None, (DDG_SEARCH,)),
+    "openai_compatible": Preset("openai_compatible", "OpenAI 兼容网关", None, "bearer", None, "deerflow.models.patched_openai:PatchedChatOpenAI", (OPENAI_CHAT, OPENAI_COMPATIBLE_IMAGE)),
 }
 
 
@@ -306,7 +309,23 @@ def form_schemas() -> dict[str, Any]:
     families = []
     for family in PROTOCOL_FAMILIES.values():
         caps = sorted(available.get(family.name, ()))
-        families.append({"name": family.name, "label": family.label, "notes": list(family.notes), "capabilities": caps, "available": bool(caps)})
+        own = [combo for combo in COMBOS if combo.protocol_family == family.name]
+        any_preset = any(combo.preset is None for combo in own)
+        presets = {combo.preset for combo in own if combo.preset}
+        if any_preset:
+            presets |= {preset.name for preset in PRESETS.values() if family.name in preset.families}
+        families.append(
+            {
+                "name": family.name,
+                "label": family.label,
+                "notes": list(family.notes),
+                "capabilities": caps,
+                "available": bool(caps),
+                # 该协议族下可选的预设，以及「不限预设」是否合法（由是否有任意预设的组合决定）
+                "presets": sorted(presets),
+                "any_preset": any_preset,
+            }
+        )
     combos = []
     for combo in COMBOS:
         schema = combo.params_model.model_json_schema()
@@ -326,7 +345,15 @@ def form_schemas() -> dict[str, Any]:
         "capabilities": [{"name": spec.name, "label": spec.label, "hot": spec.hot, "media_type": spec.media_type, "allows_system_default": spec.allows_system_default, "notes": list(spec.notes)} for spec in CAPABILITY_SPECS.values()],
         "protocol_families": families,
         "presets": [
-            {"name": preset.name, "label": preset.label, "default_base_url": preset.default_base_url, "auth_style": preset.auth_style, "suggested_env_var": preset.suggested_env_var, "suggested_use": preset.suggested_use}
+            {
+                "name": preset.name,
+                "label": preset.label,
+                "default_base_url": preset.default_base_url,
+                "auth_style": preset.auth_style,
+                "suggested_env_var": preset.suggested_env_var,
+                "suggested_use": preset.suggested_use,
+                "families": list(preset.families),
+            }
             for preset in PRESETS.values()
         ],
         "combos": combos,
