@@ -5,7 +5,10 @@ Modeled on Pixelle-Video's pixelle_video/models/storyboard.py, trimmed to this p
 
 from __future__ import annotations
 
+import json
+import uuid
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 
 @dataclass
@@ -71,6 +74,11 @@ class StoryboardFrame:
     # 邻近单元的多图顺延（"来自邻近单元的文档配图"）——编辑器素材区标注供用户纠正。
     # 仅展示用途，渲染链不读；旧 storyboard 无此键 → None。
     image_note: str | None = None
+    # 帧稳定身份（2026-12-08 帧身份计划 D1）：``uuid4().hex``。单帧接口按 ``X-Frame-Id`` 定位、
+    # 在途登记 / 提交 / 错误写回都按 id 找帧，增删帧后不再漂到邻帧。不用 ``default_factory``——
+    # 未落盘的对象不该凭空有身份，测试快照也要确定性；id 只在锁内写入与整文件写盘时由
+    # ``ensure_frame_ids`` 分配。放在字段表末尾：不给位置参数让位。
+    id: str | None = None
 
 
 @dataclass
@@ -252,6 +260,60 @@ class Storyboard:
             global_anchor=data.get("global_anchor"),
             shot_table=shot_table,
         )
+
+
+def new_frame_id() -> str:
+    """新帧 id：``uuid4().hex``（32 位十六进制）。"""
+    return uuid.uuid4().hex
+
+
+def _frame_id_present(frame: dict) -> bool:
+    fid = frame.get("id")
+    return isinstance(fid, str) and bool(fid.strip())
+
+
+def ensure_frame_ids(data: dict) -> bool:
+    """原地给 ``data["frames"]`` 补齐帧 id，返回是否有改动（已齐 → False）。
+
+    空 id（缺键 / None / 空串）与重复 id 重新分配，重复时靠前的那帧保留原 id。
+    调用时机（D1）：``_update_storyboard`` 在 updater **前后各跑一次**——之后那次是必需的，
+    拆帧 / 课程重解析两个 updater 整表替换帧表，新帧不带 id；以及整文件写盘
+    （``write_storyboard_file``）。
+    """
+    seen: set[str] = set()
+    changed = False
+    for frame in data.get("frames") or []:
+        if not isinstance(frame, dict):
+            continue
+        if _frame_id_present(frame) and frame["id"] not in seen:
+            seen.add(frame["id"])
+            continue
+        frame["id"] = new_frame_id()
+        seen.add(frame["id"])
+        changed = True
+    return changed
+
+
+def find_frame_by_id(data: dict, frame_id: str) -> dict | None:
+    """按帧 id 取 storyboard.json 原始帧 dict（保留 ``*_state`` 等非数据类键）；找不到 → None。"""
+    for frame in data.get("frames") or []:
+        if isinstance(frame, dict) and frame.get("id") == frame_id:
+            return frame
+    return None
+
+
+def write_storyboard_file(path: Path, storyboard: Storyboard) -> None:
+    """整文件写盘 storyboard.json（``to_dict`` → 补帧 id → 写入）。
+
+    补出的 id 同步回内存对象：同一条管线里 ``Storyboard`` 常被写盘两次（草稿期早写 +
+    解析后终写），不同步会让两次写出的 id 不同，期间拿到 id 的页面全部失效。
+    """
+    data = storyboard.to_dict()
+    ensure_frame_ids(data)
+    for frame, raw in zip(storyboard.frames, data["frames"], strict=False):
+        if not frame.id:
+            frame.id = raw["id"]
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def remap_scene_groups_after_insert(groups: list[dict], insert_index: int) -> list[dict]:

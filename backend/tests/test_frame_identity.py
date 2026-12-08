@@ -1,0 +1,213 @@
+"""帧稳定身份（2026-12-08 帧身份计划 Task 1a / PR1a）：分镜帧 ``id`` 的分配、持久化与懒迁移。
+
+修前分镜帧没有身份，单帧接口全靠路径 index 定位——在途预览遇到前面的帧被删会把结果写到邻帧
+（根因见计划 §1）。本文件只钉「帧 id 基础设施」这一层，零行为变更：
+- ``ensure_frame_ids`` 给无 id / 空 id / 重复 id 的帧原地分配 ``uuid4().hex``；
+- ``_update_storyboard`` 在 updater **前后各补一次**——之后那次是必需的：拆帧 / 课程重解析两个
+  updater 整表替换 ``data["frames"]``，新帧不带 id，``asdict`` 会写出 ``"id": null``；
+- 6 处整文件写盘统一走 ``write_storyboard_file``；
+- GET 只在可编辑态（draft / ready / failed 且无任务级管线在途）懒迁移，已齐不写盘，composing 只读。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import asdict
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.gateway.routers.video_gen import router
+from app.gateway.video_gen.config import VideoGenConfig
+from app.gateway.video_gen.providers.registry import ProviderRegistry
+from app.gateway.video_gen.service import VideoGenService
+from app.gateway.video_gen.storyboard import (
+    Storyboard,
+    StoryboardConfig,
+    StoryboardFrame,
+    ensure_frame_ids,
+    find_frame_by_id,
+    new_frame_id,
+    write_storyboard_file,
+)
+
+_TEST_USER = "test-user-autouse"
+_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+# 30 字无标点段 ×3 > 默认预算 → 在标点边界拆成 3 段（同 test_frame_split_persistence）
+_SEG = "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十"
+_LONG = f"{_SEG}。{_SEG}。{_SEG}"
+
+
+def _make_service(tmp_path: Path) -> VideoGenService:
+    cfg = VideoGenConfig(qihu_api_key="t", script_model="test-script-model")
+    return VideoGenService(repo=MagicMock(), config=cfg, providers=ProviderRegistry(cfg), storage_dir=str(tmp_path), sandbox_provider=AsyncMock())
+
+
+def _legacy_sb(n: int = 3) -> dict:
+    """部署前落盘的旧分镜：帧没有 ``id`` 键。"""
+    return {
+        "title": "t",
+        "config": {"video_type": "ai_image", "width": 720, "height": 1280},
+        "frames": [{"index": i, "narration": f"旁白{i}", "duration": 1.5} for i in range(n)],
+    }
+
+
+def _task_dir(tmp_path: Path, task_id: str = "vg_ids") -> Path:
+    d = tmp_path / "u1" / "tasks" / task_id
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+# ---------------------------------------------------------------------------
+# Slice 1a：id 基础
+# ---------------------------------------------------------------------------
+
+
+def test_ensure_frame_ids_assigns_unique_and_is_idempotent():
+    data = _legacy_sb(3)
+    assert ensure_frame_ids(data) is True
+    ids = [f["id"] for f in data["frames"]]
+    assert len(set(ids)) == 3
+    assert all(_ID_RE.fullmatch(i) for i in ids), ids
+    assert ensure_frame_ids(data) is False
+    assert [f["id"] for f in data["frames"]] == ids, "幂等：第二次调用不得改 id"
+
+
+def test_ensure_frame_ids_reassigns_duplicates_and_null():
+    data = {"frames": [{"index": 0, "id": "a"}, {"index": 1, "id": "a"}, {"index": 2, "id": None}]}
+    assert ensure_frame_ids(data) is True
+    ids = [f["id"] for f in data["frames"]]
+    assert ids[0] == "a", "靠前的那帧保留原 id"
+    assert ids[1] != ids[2] and "a" not in ids[1:] and ids[1] and ids[2], ids
+
+
+def test_storyboard_roundtrip_preserves_id():
+    raw_id = new_frame_id()
+    assert _ID_RE.fullmatch(raw_id)
+    raw = _legacy_sb(1)
+    raw["frames"][0]["id"] = raw_id
+    assert Storyboard.from_dict(raw).to_dict()["frames"][0]["id"] == raw_id
+    # find_frame_by_id 按 id 定位原始帧 dict
+    assert find_frame_by_id(raw, raw_id) is raw["frames"][0]
+    assert find_frame_by_id(raw, "missing") is None
+
+
+def test_write_storyboard_file_assigns_missing_ids(tmp_path: Path):
+    sb = Storyboard(
+        title="t",
+        config=StoryboardConfig(video_type="ai_image", width=720, height=1280),
+        frames=[StoryboardFrame(index=i, narration=f"旁白{i}") for i in range(2)],
+    )
+    path = tmp_path / "storyboard.json"
+    write_storyboard_file(path, sb)
+    disk = json.loads(path.read_text(encoding="utf-8"))
+    ids = [f["id"] for f in disk["frames"]]
+    assert len(set(ids)) == 2 and all(_ID_RE.fullmatch(i) for i in ids), ids
+
+
+@pytest.mark.asyncio
+async def test_update_storyboard_migrates_ids_before_updater(tmp_path):
+    """updater 内部读到的每帧都已有 id（存量旧分镜的第一次写入即补齐）。"""
+    svc = _make_service(tmp_path)
+    task_dir = _task_dir(tmp_path)
+    sb_path = task_dir / "storyboard.json"
+    sb_path.write_text(json.dumps(_legacy_sb(3), ensure_ascii=False), encoding="utf-8")
+
+    seen: list[list] = []
+
+    def updater(data: dict) -> None:
+        seen.append([f.get("id") for f in data["frames"]])
+        data["frames"][0]["narration"] = "改写"
+
+    assert await svc._update_storyboard(task_dir, updater) is True
+    assert len(seen) == 1
+    assert all(i and _ID_RE.fullmatch(i) for i in seen[0]), f"updater 运行时帧应已有 id：{seen[0]}"
+    disk = json.loads(sb_path.read_text(encoding="utf-8"))
+    assert [f["id"] for f in disk["frames"]] == seen[0], "落盘的 id 与 updater 看到的一致"
+    assert disk["frames"][0]["narration"] == "改写"
+
+
+@pytest.mark.asyncio
+async def test_update_storyboard_assigns_ids_after_wholesale_replacement(tmp_path):
+    """整表替换帧表的 updater（拆帧 / 课程重解析形态）写出的 id 必须非空。"""
+    svc = _make_service(tmp_path)
+    task_dir = _task_dir(tmp_path)
+    sb_path = task_dir / "storyboard.json"
+    sb_path.write_text(json.dumps(_legacy_sb(1), ensure_ascii=False), encoding="utf-8")
+
+    def updater(data: dict) -> None:
+        data["frames"] = [asdict(StoryboardFrame(index=0, narration="")), asdict(StoryboardFrame(index=1, narration="二"))]
+
+    await svc._update_storyboard(task_dir, updater)
+    disk = json.loads(sb_path.read_text(encoding="utf-8"))
+    ids = [f["id"] for f in disk["frames"]]
+    assert all(isinstance(i, str) and _ID_RE.fullmatch(i) for i in ids), f"整表替换后不得写出 id: null —— {ids}"
+    assert len(set(ids)) == 2
+
+
+@pytest.mark.asyncio
+async def test_split_frames_persist_non_null_ids(tmp_path):
+    """草稿期拆帧：子帧拿**新** id（内容已变，不继承父帧），非空且互不相同。"""
+    svc = _make_service(tmp_path)
+    sb_path = tmp_path / "storyboard.json"
+    parent_id = "a" * 32
+    raw = _legacy_sb(1)
+    raw["frames"][0]["narration"] = _LONG
+    raw["frames"][0]["id"] = parent_id
+    sb_path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+
+    await svc._split_long_narration_frames(Storyboard.from_dict(raw), tmp_path)
+
+    disk = json.loads(sb_path.read_text(encoding="utf-8"))
+    ids = [f["id"] for f in disk["frames"]]
+    assert len(ids) == 3, "超长旁白帧应拆成 3 段"
+    assert all(isinstance(i, str) and _ID_RE.fullmatch(i) for i in ids), f"拆帧子帧 id 不得为 null —— {ids}"
+    assert len(set(ids)) == 3
+    assert parent_id not in ids, "子帧不继承父帧 id"
+
+
+def test_reparse_course_storyboard_persists_non_null_ids(tmp_path):
+    """课程重解析整量覆盖帧表后，每帧 id 非空且互不相同。"""
+    from app.gateway.video_gen.orchestration.course_script import CourseUnit
+
+    app = FastAPI()
+    app.include_router(router)
+    storage_root = (tmp_path / "storage").resolve()
+    task_dir = storage_root / _TEST_USER / "tasks" / "vg_rp"
+    task_dir.mkdir(parents=True, exist_ok=True)
+    sb_path = task_dir / "storyboard.json"
+    sb_path.write_text(json.dumps(_legacy_sb(2), ensure_ascii=False), encoding="utf-8")
+
+    cfg = VideoGenConfig(qihu_api_key="t", script_model="m")
+    # 脚本须 > 80 字才走 AI 解析（否则 units_from_paragraphs 纯切分，桩不生效）；
+    # 两个正文版式（CoverPage 等元帧在短课程里会被 gate_meta_frames 门槛筛掉）
+    script = (
+        "机器学习是人工智能的分支，通过数据训练模型获得预测能力。已在金融、医疗等多个行业落地，"
+        "成为数字化转型的核心引擎。模型训练依赖大规模数据集与算力基础设施，评估指标覆盖准确率与召回率。"
+        "工程实践中需要持续监控数据漂移，定期重新训练以维持线上效果稳定可靠。"
+    )
+    repo = MagicMock()
+    repo.get = AsyncMock(return_value=SimpleNamespace(status="draft", task_type="remotion_course", payload=json.dumps({"mode": "fixed", "script": script})))
+    repo.update = AsyncMock()
+    svc = VideoGenService(repo=repo, config=cfg, providers=ProviderRegistry(cfg), storage_dir=str(storage_root), sandbox_provider=AsyncMock())
+    app.state.video_gen_service = svc
+    units = [CourseUnit(layout="ConceptPage", narration="帧一。"), CourseUnit(layout="ImageTextLeft", narration="帧二。")]
+
+    with (
+        patch("app.gateway.video_gen.orchestration.course_script.parse_course_script", new=AsyncMock(return_value=units)),
+        patch("app.gateway.video_gen.service.create_script_llm", return_value=MagicMock()),
+    ):
+        resp = TestClient(app).post("/api/video/tasks/vg_rp/reparse", json={"course_parse_mode": "rewrite"})
+
+    assert resp.status_code == 200, resp.text
+    disk = json.loads(sb_path.read_text(encoding="utf-8"))
+    ids = [f["id"] for f in disk["frames"]]
+    assert len(ids) == 2
+    assert all(isinstance(i, str) and _ID_RE.fullmatch(i) for i in ids), f"重解析帧 id 不得为 null —— {ids}"
+    assert len(set(ids)) == 2

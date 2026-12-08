@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
-from app.gateway.video_gen.storyboard import Storyboard, StoryboardConfig, StoryboardFrame
+from app.gateway.video_gen.storyboard import Storyboard, StoryboardConfig, StoryboardFrame, ensure_frame_ids
 
 VOICE = "doubao:zh_female_vv_uranus_bigtts"
 U = "test-user-autouse"  # conftest 自动注入的 get_effective_user_id()，路由与直接调用共用同一 task_dir
@@ -53,7 +53,9 @@ def _task_dir(tmp_path, task_id: str, task_type: str, *, n: int = 3, reuse: int 
     if reuse is not None:
         frames[reuse].local_visual_path = frames[1].local_visual_path
     sb = Storyboard(title="t", config=StoryboardConfig(video_type=task_type, width=1080, height=1920, voice_id=VOICE), frames=frames)
-    (task_dir / "storyboard.json").write_text(json.dumps(sb.to_dict(), ensure_ascii=False), encoding="utf-8")
+    raw = sb.to_dict()
+    ensure_frame_ids(raw)  # 盘面分镜的帧 id 在首次写入 / GET 时即已迁移；整帧相等断言按含 id 的现状比对
+    (task_dir / "storyboard.json").write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
     return task_dir
 
 
