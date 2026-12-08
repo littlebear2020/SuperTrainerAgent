@@ -67,7 +67,13 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { reparseCourseStoryboard } from "@/core/video-gen/api";
-import type { RegenAccepted, RegenMode } from "@/core/video-gen/api";
+import {
+  adoptableRunning,
+  decideOpStep,
+  frameOpView,
+  type FrameOpAccepted,
+  type TrackedOp,
+} from "@/core/video-gen/frameOps";
 import {
   STORYBOARD_KEY,
   VIDEO_KEY,
@@ -81,6 +87,7 @@ import {
   useUpdateStoryboardFrame,
   useUploadFrameVisual,
   useVideoTask,
+  type RegenVars,
 } from "@/core/video-gen/hooks";
 import {
   LAYOUT_CONTENT_SCHEMA,
@@ -92,21 +99,21 @@ import {
   isImageSlotLayout,
   type LayoutContentFieldDef,
 } from "@/core/video-gen/layout-content-schema";
-import {
-  hasRunningRegen,
-  isRegenResolved,
-  isRegenRoundFresh,
-} from "@/core/video-gen/regenTrack";
+import { hasRunningRegen } from "@/core/video-gen/regenTrack";
 import { deriveDisplayGroups } from "@/core/video-gen/scene-groups";
 import type {
   StoryboardData,
   StoryboardFrameData,
 } from "@/core/video-gen/types";
+import { usePreviewTracker } from "@/core/video-gen/usePreviewTracker";
 import { cn } from "@/lib/utils";
 
 import { FrameAudioButton } from "./frame-audio-button";
 import { LayoutSwitcher } from "./layout-switcher";
-import { RemotionCourseAssetArea } from "./remotion-course-asset-area";
+import {
+  RemotionCourseAssetArea,
+  type RemotionCourseAssetAreaProps,
+} from "./remotion-course-asset-area";
 import { SceneGroupCard } from "./scene-group-card";
 import { StillPreview } from "./still-preview";
 
@@ -444,31 +451,44 @@ function PromptField({
   );
 }
 
+/**
+ * 单帧重生的页面级跟踪回调（帧身份计划 PR5）：课程分镜页经帧卡、素材区**原样**交给 RemotionCourseAssetArea
+ * → useRegenerateFrame。类型取自它的同名 props（单一事实源）；这一层不收紧成 `=> boolean`——分镜页的处理器
+ * 返回 void，返回值契约由 video-gen-frame-ops-panel-contract.dom.test.tsx 守。
+ */
+type RegenTracking = Pick<
+  RemotionCourseAssetAreaProps,
+  "onRegenStart" | "onRegenSyncError" | "onRegenAccepted" | "onRegenUnconfirmed"
+>;
+
 function AssetArea({
   taskId,
   frame,
   canRegenerate,
-  onRegenAccepted,
+  regenTracking,
+  regenPending,
 }: {
   taskId: string;
   frame: StoryboardFrameData;
   /** ready/failed 态才有「重新生成」（后端 _regenerate_frame 状态守卫）。 */
   canRegenerate: boolean;
-  /** PR3：202 受理回传（started_at / mode），页面级跟踪器据此判代——不靠「首见 running」猜。 */
-  onRegenAccepted?: (frameIndex: number, accepted: RegenAccepted) => void;
+  regenTracking: RegenTracking;
+  /** 该帧重生在途（页面级跟踪：点击即跟踪、尚未回读到 running 的那一轮）——重生 / 上传按钮禁用。 */
+  regenPending: boolean;
 }) {
-  // 在途态直接看帧数据（刷新页面 / 他标签页发起的重生也禁用按钮），与轮询条件同源
-  const regenPending = frame.regen_state === "running";
   // 2026-10-06 素材区合并批：主体收敛到 RemotionCourseAssetArea（与详情页
   // frame-ops 共用），此处只保留分镜页专属的描述编辑（PromptField）。
   const isVideoSlot = frame.layout === VIDEO_CLIP_LAYOUT;
+  // 在途态沿用原有口径：服务端报 running 的帧（刷新页面 / 他标签页发起 / 部署前遗留的轮次）一律禁用，
+  // 页面跟踪的那一轮（点击后、回读到 running 之前）由 regenPending 补上
+  const busy = regenPending || frame.regen_state === "running";
   return (
     <RemotionCourseAssetArea
       taskId={taskId}
       frame={frame}
       canRegenerate={canRegenerate}
-      regenPending={regenPending}
-      onRegenAccepted={onRegenAccepted}
+      regenPending={busy}
+      {...regenTracking}
     >
       {/* 配图描述（image_prompt）——AI 生成的前置条件之一 */}
       <PromptField
@@ -502,14 +522,17 @@ interface CourseFrameCardProps {
   audioVersion?: string | number;
   /** B3 复审 F1：ready 态试听 toast 不出重触发 action（后端 already_ready 短路）。 */
   audioReady?: boolean;
-  onRegenAccepted?: (frameIndex: number, accepted: RegenAccepted) => void;
+  /** 单帧重生的页面级跟踪（帧身份计划 PR5）：原样传给素材区。 */
+  regenTracking: RegenTracking;
+  regenPending?: boolean;
 }
 
 function CourseFrameCardInner({
   taskId,
   frame,
   canRegenerate,
-  onRegenAccepted,
+  regenTracking,
+  regenPending = false,
   reorder,
   onMove,
   canMoveUp,
@@ -629,7 +652,8 @@ function CourseFrameCardInner({
         taskId={taskId}
         frame={frame}
         canRegenerate={canRegenerate}
-        onRegenAccepted={onRegenAccepted}
+        regenTracking={regenTracking}
+        regenPending={regenPending}
       />
 
       {/* 5. 帧操作：上移/下移（draft 重排，D2）+ 删除 */}
@@ -775,109 +799,188 @@ export function RemotionCourseStoryboard({ taskId }: { taskId: string }) {
   useEffect(() => {
     if (!resolvedTask && task) setResolvedTask(true);
   }, [task, resolvedTask]);
-  // 2026-11-30 PR3：202「已受理」后要跟到本轮终态——分镜里有帧 running 就轮询（服务端 10min 折算保证会停）
+  // 批量重生配音在途：逐帧 running 由音频设置区 watcher 反馈，本页不逐帧接回
+  const batchAudioRunning = task?.payload?.audio_regen_running === true;
+  // 帧身份计划 PR5：单帧重生跟踪——与详情页同一套协议（帧 id + 本轮 op_id），判定入口是 decideOpStep（§3.5），
+  // 这里只做输入投影与副作用。点击即登记；202 到达后改盯服务端给的那一轮（already_running 时是他人在途的 op）；
+  // 刷新后仍在 running 的帧按帧上的 op 接回（D11）。
+  // 注：须声明在 storyboard 轮询之前——第 4 参读 regenPending.size（TDZ）。
+  const {
+    pending: regenPending,
+    track: trackRegenRaw,
+    release: releaseRegen,
+  } = usePreviewTracker<string>();
+  // 在途的重生操作：帧 id → 跟踪项。本地超时只释放转圈、不删条目（见结案 effect）。
+  const regenOpsRef = useRef(new Map<string, TrackedOp>());
+  // 本地时钟（5s tick）：5 分钟超时要「时间推进」才判定——服务端一直 running 时轮询结果深度相同，
+  // 只靠数据变化触发 effect 永远到不了超时（同详情页）。
+  const [regenClock, setRegenClock] = useState(() => Date.now());
+  // 结案的统一收口：删跟踪项 + 释放 pending。返回收口前是否仍在跟踪：hook 据此决定该不该弹 toast。
+  const forgetRegen = useCallback(
+    (frameId: string): boolean => {
+      const tracked = regenOpsRef.current.delete(frameId);
+      releaseRegen(frameId);
+      return tracked;
+    },
+    [releaseRegen],
+  );
+  // 只收口发出这次请求的那一轮：旧 op 迟到的回调（超时释放后用户已重新点击）不得动同帧的新 op。
+  const settleTrackedRegen = useCallback(
+    (vars: RegenVars): boolean => {
+      const tracked = regenOpsRef.current.get(vars.frameId);
+      if (tracked?.opId !== vars.opId) return false;
+      return forgetRegen(vars.frameId);
+    },
+    [forgetRegen],
+  );
+  // 点击即跟踪（hook 的 onMutate，POST 发出之前）：登记本次 op 并转圈
+  const trackRegen = useCallback(
+    (vars: RegenVars) => {
+      regenOpsRef.current.set(vars.frameId, {
+        frameId: vars.frameId,
+        opId: vars.opId,
+        round: null,
+        since: Date.now(),
+        awaiting: true,
+      });
+      trackRegenRaw(vars.frameId);
+    },
+    [trackRegenRaw],
+  );
+  // 202 受理：改盯服务端给的那一轮。点击后已收口、或同帧已换了新一轮 → 返回 false，hook 跳过「已受理」提示。
+  const trackRegenAccepted = useCallback(
+    (vars: RegenVars, accepted: FrameOpAccepted): boolean => {
+      const tracked = regenOpsRef.current.get(vars.frameId);
+      if (tracked?.opId !== vars.opId) return false;
+      regenOpsRef.current.set(vars.frameId, {
+        ...tracked,
+        opId: accepted.op_id,
+        round: accepted.round,
+      });
+      return true;
+    },
+    [],
+  );
+  // 交给素材区 → useRegenerateFrame 的四个回调：引用保持稳定（帧卡是 memo 组件）
+  const regenTracking = useMemo(
+    () => ({
+      onRegenStart: trackRegen,
+      onRegenSyncError: settleTrackedRegen,
+      onRegenAccepted: trackRegenAccepted,
+      onRegenUnconfirmed: settleTrackedRegen,
+    }),
+    [trackRegen, settleTrackedRegen, trackRegenAccepted],
+  );
+  // 2026-11-30 PR3：202「已受理」后要跟到本轮终态——本页在等自己发起的那一轮、或分镜里有帧 running
+  // （他标签页发起 / 刷新页面）就轮询；缓存在 refetchInterval 回调里惰性读（不在 render 期快照）。
   const { data: storyboard } = useStoryboardWithAudioPolling(
     taskId,
     false,
     false,
-    () => hasRunningRegen(qc.getQueryData([STORYBOARD_KEY, taskId])),
+    () =>
+      regenPending.size > 0 ||
+      hasRunningRegen(qc.getQueryData([STORYBOARD_KEY, taskId])),
   );
-  // PR3：本轮身份 = started_at（本页 202 受理直接登记；他处发起/刷新后首见 running 取其 regen_state_at），
-  // 终态（done/error 且不早于它）到达时提示；预览图按 regen_state_at 版本化（素材区 materialUrl）。
-  // 反馈只覆盖画面更新：本页重生入口固定 visual_only；首见（模式未知）的帧只在 visual_committed===true
-  // 时提示「画面已更新」，配音阶段的 running→done/error 不在此提示（批量配音会逐帧经过 running，
-  // 音频设置区与试听按钮各有反馈，否则一刷 N 条）。
-  const regenTrackedRef = useRef(
-    new Map<
-      number,
-      {
-        startedAt?: string;
-        mode?: RegenMode;
-        /** 首次从服务端看到该帧 running 时的 visual_committed：模式未知时只认「明确 false → true」的翻转
-         *  （缓存常过期——本页只在有帧 running 时才轮询——202 受理时不能从缓存取起始值） */
-        committedAtStart?: boolean | null;
-        /** 已从服务端观察到本轮 running（此后不再改写起始值） */
-        seenRunning?: boolean;
-      }
-    >(),
-  );
-  const trackStoryboardRegen = useCallback(
-    (frameIndex: number, accepted: RegenAccepted) => {
-      regenTrackedRef.current.set(frameIndex, {
-        startedAt: accepted.started_at ?? undefined,
-        mode: accepted.status === "started" ? accepted.mode : undefined,
-      });
-    },
-    [],
-  );
-  // 批量重生配音在途：逐帧 running 由音频设置区 watcher 反馈，本页不逐帧跟踪
-  const batchAudioRunning = task?.payload?.audio_regen_running === true;
+  // 在途期间每 5s 推进一次本地时钟（见 regenClock）
+  const hasPendingRegen = regenPending.size > 0;
   useEffect(() => {
-    if (batchAudioRunning) return;
-    // 帧已删除：清掉残留的跟踪条目（索引被复用时不误弹上一帧的终态）
-    const live = new Set((storyboard?.frames ?? []).map((f) => f.index));
-    for (const idx of Array.from(regenTrackedRef.current.keys())) {
-      if (!live.has(idx)) regenTrackedRef.current.delete(idx);
-    }
-    for (const f of storyboard?.frames ?? []) {
-      if (f.regen_state === "running") {
-        const tracked = regenTrackedRef.current.get(f.index);
-        if (!tracked) {
-          regenTrackedRef.current.set(f.index, {
-            startedAt: f.regen_state_at ?? undefined,
-            committedAtStart: f.visual_committed,
-            seenRunning: true,
-          });
-        } else if (!tracked.seenRunning) {
-          // 本页发起（started / already_running）的轮次：首次从服务端看到 running 时记下起始值
-          tracked.committedAtStart = f.visual_committed;
-          tracked.seenRunning = true;
-        }
-        continue;
-      }
-      const tracked = regenTrackedRef.current.get(f.index);
-      // 帧回到无状态（取消 AI 生成 / 放弃重生把状态清空）：条目作废，避免下一轮别的模式终态被误判。
-      // 例外：本页 202 刚受理、尚未从服务端看到 running 的条目——此时缓存里帧仍空闲是正常的，
-      // 不能据此作废（否则丢失 202 带来的 mode / started_at 判代）；但只在服务端折算窗口（10min）
-      // 内保留，超时仍无状态视为本轮已被清空，作废以免下一轮终态误判
-      if (!f.regen_state) {
-        if (
-          tracked &&
-          !tracked.seenRunning &&
-          isRegenRoundFresh(tracked.startedAt, Date.now())
-        )
-          continue;
-        regenTrackedRef.current.delete(f.index);
-        continue;
-      }
-      if (!tracked) continue;
-      if (!isRegenResolved(f, tracked.startedAt)) continue;
-      regenTrackedRef.current.delete(f.index);
-      // 画面相关 = 本页发起（模式已知，素材区固定 visual_only）/ 本轮提交了画面 / 画面阶段失败；
-      // 模式未知时 visual_committed 跨轮次残留，起始已为 true 的不算本轮。纯配音阶段的终态不在此提示。
-      const visualCommitted =
-        f.visual_committed === true &&
-        (tracked.mode !== undefined || tracked.committedAtStart === false);
-      const visualRound =
-        tracked.mode !== undefined ||
-        visualCommitted ||
-        f.regen_failed_stage === "visual";
-      if (f.regen_state === "error") {
-        if (!visualRound) continue;
-        if (visualCommitted) {
-          toast.warning(
-            `帧 ${f.index + 1} 画面已更新，但配音/字幕阶段失败：${f.regen_error ?? "未知错误"}`,
-          );
-        } else {
-          toast.error(
-            `帧 ${f.index + 1} 重新生成失败：${f.regen_error ?? "未知错误"}`,
-          );
-        }
-      } else if (visualCommitted) {
-        toast.success(`帧 ${f.index + 1} 画面已更新`);
+    if (!hasPendingRegen) return;
+    const timer = setInterval(() => setRegenClock(Date.now()), 5_000);
+    return () => clearInterval(timer);
+  }, [hasPendingRegen]); // 布尔依赖：登记/释放帧时不重建定时器
+  // 重生结案——每次回读与时钟 tick 复核。先接回（D11），再对每个跟踪项跑 decideOpStep（§3.5）：本轮终态 →
+  // 按帧上的 regen_mode 决定提不提示；目标帧被删 / 被更新的一轮取代 / 状态被清空 → 静默收口；超 5 分钟 →
+  // 释放转圈但继续跟到服务端终态。
+  useEffect(() => {
+    const frames = storyboard?.frames;
+    // 数据未加载（查询停用 / generating 占位）≠ 帧已删除：保持跟踪，等数据回来再判（口径同详情页）
+    const loaded = frames !== undefined;
+    // 接回（D11）：刷新页面后丢的跟踪、重试全部失败但服务端其实已受理的那一轮；没有 op_id 的 running
+    //（部署前旧后端遗留）不接回，由服务端 10 分钟折算收口。批量配音进行中不接回：逐帧 running 由音频设置区
+    // 反馈（否则每帧弹一次）；本页自己发起的那一轮（含批量配音期间排进队列的）照常判定。
+    if (loaded && !batchAudioRunning) {
+      for (const f of adoptableRunning(
+        frames,
+        "regen",
+        new Set(regenOpsRef.current.keys()),
+      )) {
+        const view = frameOpView(f, "regen");
+        if (!f.id || view.opId === null) continue; // adoptableRunning 已保证，这里只为类型收窄
+        regenOpsRef.current.set(f.id, {
+          frameId: f.id,
+          opId: view.opId,
+          round: view.round,
+          since: Date.now(),
+          awaiting: true,
+        });
+        trackRegenRaw(f.id);
       }
     }
-  }, [storyboard, batchAudioRunning]);
+    for (const op of regenOpsRef.current.values()) {
+      const f = frames?.find((fr) => fr.id === op.frameId);
+      const step = decideOpStep(
+        op,
+        loaded ? (f ? frameOpView(f, "regen") : null) : null,
+        { loaded, now: regenClock },
+      );
+      switch (step.action) {
+        case "wait":
+          break; // 等下一次数据更新 / 时钟 tick 复核
+        case "adopt":
+          op.round = step.round; // 读到本轮 running：采纳帧上的轮次号
+          break;
+        case "resolved": {
+          forgetRegen(op.frameId);
+          if (!f) break; // view 非 null 时帧必在，这里只为类型收窄
+          // 画面轮次 = 那一轮含画面（regen_mode 非 audio_only），或在画面阶段失败。模式取自帧上的 regen_mode
+          //（开轮时写入，替代本页记账的 mode / 起始值）。纯配音轮次不在此提示：批量配音会逐帧经过 running，
+          // 音频设置区与试听按钮各有反馈，否则一刷 N 条。缺 regen_mode（部署前开的轮）按「未知」处理，
+          // 不冒「画面已更新」。visual_committed 由视觉轮次开轮置 false、提交画面时写回 true，audio_only 不动它。
+          const visualRound =
+            f.regen_failed_stage === "visual" ||
+            (f.regen_mode != null && f.regen_mode !== "audio_only");
+          if (!visualRound) break;
+          if (f.regen_state === "error") {
+            if (f.visual_committed === true) {
+              toast.warning(
+                `帧 ${f.index + 1} 画面已更新，但配音/字幕阶段失败：${f.regen_error ?? "未知错误"}`,
+              );
+            } else {
+              toast.error(
+                `帧 ${f.index + 1} 重新生成失败：${f.regen_error ?? "未知错误"}`,
+              );
+            }
+          } else if (f.visual_committed === true) {
+            toast.success(`帧 ${f.index + 1} 画面已更新`);
+          }
+          break;
+        }
+        case "timeout":
+          // 超 5 分钟仍无结论（本页没有超时提示，文案维持不变）：释放转圈让用户可以重试，条目保留并停止计时——
+          // 服务端 10min 折算保证在 running 的那一轮终会离开 running，终态到达照常提示一次。
+          op.awaiting = false;
+          releaseRegen(op.frameId);
+          break;
+        case "gone":
+        case "superseded":
+          // 目标帧被删 / 帧上已是更新的一轮 / 状态被放弃重生、上传清空 → 静默收口（不弹成功 / 失败 toast）
+          forgetRegen(op.frameId);
+          break;
+        default: {
+          // 穷举检查：decideOpStep 新增 action 而本页没接时 tsc 报错，不会静默等下一拍。
+          const _exhaustive: never = step;
+          return _exhaustive;
+        }
+      }
+    }
+  }, [
+    storyboard,
+    regenClock,
+    batchAudioRunning,
+    releaseRegen,
+    forgetRegen,
+    trackRegenRaw,
+  ]);
   const renderFromDraft = useRenderFromDraft(taskId);
   const addFrame = useAddFrame(taskId);
   const reorderMut = useReorderFrames(taskId);
@@ -970,7 +1073,8 @@ export function RemotionCourseStoryboard({ taskId }: { taskId: string }) {
           reorder={reorder}
           audioVersion={task?.updated_at ?? undefined}
           audioReady={storyboard?.audio_ready}
-          onRegenAccepted={trackStoryboardRegen}
+          regenTracking={regenTracking}
+          regenPending={!!frame.id && regenPending.has(frame.id)}
           onMove={
             canReorder
               ? (dir) =>

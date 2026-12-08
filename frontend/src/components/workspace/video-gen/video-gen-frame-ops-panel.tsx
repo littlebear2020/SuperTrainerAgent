@@ -6,10 +6,12 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { getFrameVisualUrl } from "@/core/video-gen/api";
-import type { RegenAccepted } from "@/core/video-gen/api";
+import type { FrameOpAccepted } from "@/core/video-gen/frameOps";
 import {
+  type RegenVars,
   useDismissFrameRegen,
   useRegenerateFrame,
+  useRegenVars,
   useUpdateStoryboardFrame,
   useUploadFrameVisual,
 } from "@/core/video-gen/hooks";
@@ -38,17 +40,19 @@ export interface FrameOpsPanelProps {
   regenPending?: boolean;
   /** 批量重生配音在途（父页面 payload.audio_regen_running）：全部帧都在后端在途表里，上传会被 409。 */
   batchAudioRunning?: boolean;
-  /** H4: 重生点击回调（父组件据此 track pending + 乐观清旧 regen_state）。 */
-  onRegenStart?: (frameIndex: number) => void;
+  /** 重生四件套（帧身份计划 PR5）：onMutate（父页面点击即跟踪——登记本次 op + 乐观清旧 regen_state）、
+   *  同步 4xx 释放、202 受理回传、自动重试用尽后释放。四个回调收的都是 mutation variables：
+   *  帧 index + 帧 id + 本次点击的 op id + 模式。 */
+  onRegenStart?: (vars: RegenVars) => void;
   /**
-   * H4: 同步校验错误回调（立即释放 pending）。返回 `false` = 父组件已不再跟踪该帧 → hook 跳过该次 toast。
+   * 同步校验错误回调（立即释放 pending）。返回 `false` = 父组件已不再跟踪该帧 → hook 跳过该次 toast。
    * 三个带返回值的回调都要求显式返回 boolean（不收 `void`）：链路上没有包装箭头替它补返回值。
    */
-  onRegenSyncError?: (frameIndex: number) => boolean;
-  /** 202 受理回传（started/already_running + started_at + mode）：父组件据此判代、定文案。返回 `false` = 已不再跟踪 → hook 跳过「已受理」提示。 */
-  onRegenAccepted?: (frameIndex: number, accepted: RegenAccepted) => boolean;
-  /** 非 4xx 失败回调（2026-12-04 D3）：POST 响应丢失、服务端可能已受理——父组件开受理确认窗，不立即释放。返回 `false` = 已不再跟踪 → hook 跳过「正在确认」。 */
-  onRegenUnconfirmed?: (frameIndex: number) => boolean;
+  onRegenSyncError?: (vars: RegenVars) => boolean;
+  /** 202 受理回传：accepted.op_id / round 是要盯的那一轮（already_running 时是他人在途的 op）。返回 `false` = 已不再跟踪 → hook 跳过「已受理」提示。 */
+  onRegenAccepted?: (vars: RegenVars, accepted: FrameOpAccepted) => boolean;
+  /** 非 4xx 失败且自动重试（同一个 Idempotency-Key，D9）全部用尽：父页面释放并等 D11 接回。返回 `false` = 已不再跟踪 → hook 跳过提示。 */
+  onRegenUnconfirmed?: (vars: RegenVars) => boolean;
   /**
    * T13（2026-09-10 独立管线计划，决策 14）：任务类型——remotion_course 换专属形态
    * （版式切换 + 静帧预览 + 素材区，替换「重生画面」三件套）。缺省走 AI 管线形态
@@ -118,9 +122,11 @@ export function FrameOpsPanel({
     onMutate: onRegenStart,
     onSyncError: onRegenSyncError,
     onAccepted: onRegenAccepted,
-    // 只有父组件接了确认窗才传：hook 以 onUnconfirmed 是否存在区分「交确认窗」与「维持旧行为」
+    // 只有父组件接了才传：hook 以 onUnconfirmed 是否存在区分「交给父页面」与「维持旧行为」
     onUnconfirmed: onRegenUnconfirmed,
   });
+  // 帧缺 id（composing 期打开的旧分镜）时点击 → 提示并重新拉取，不发请求
+  const regenVars = useRegenVars(taskId);
   const dismissMut = useDismissFrameRegen(taskId);
   // PR3：放弃重生二次确认（文案明确“沿用重生前的画面”）
   // 放弃重生的二次确认按「帧 + 本轮失败时间戳」记：切换到别的 error 帧 / 本帧进入新一轮失败时自动复位
@@ -274,14 +280,13 @@ export function FrameOpsPanel({
               variant="outline"
               className="h-7 w-full min-w-0 text-xs"
               disabled={!canRegen || !!regenPending || blockRegenVisual}
-              onClick={() =>
-                regenMut.mutate(
-                  { frameIndex: frame.index, mode: "visual_only" },
-                  {
+              onClick={() => {
+                const vars = regenVars(frame, "visual_only");
+                if (vars)
+                  regenMut.mutate(vars, {
                     onSuccess: () => updateMut.reset(),
-                  },
-                )
-              }
+                  });
+              }}
               title={visualRegenTitle(blockRegenVisual, canRegen)}
               data-testid="frame-regen-visual"
             >
@@ -298,14 +303,13 @@ export function FrameOpsPanel({
               className="h-7 w-full min-w-0 text-xs"
               data-testid="frame-regen-audio"
               disabled={!canRegen || !!regenPending || narrationDirty}
-              onClick={() =>
-                regenMut.mutate(
-                  { frameIndex: frame.index, mode: "audio_only" },
-                  {
+              onClick={() => {
+                const vars = regenVars(frame, "audio_only");
+                if (vars)
+                  regenMut.mutate(vars, {
                     onSuccess: () => updateMut.reset(),
-                  },
-                )
-              }
+                  });
+              }}
               title={
                 narrationDirty
                   ? "请先保存旁白修改"

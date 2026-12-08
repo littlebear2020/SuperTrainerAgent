@@ -6,7 +6,7 @@
  * - 状态门控矩阵：editable=ready/draft/failed；canRegen=ready/failed（重生配音）；
  *   canUpload=ready/draft（failed 隐藏上传——后端 409 守卫对齐）；composing 全锁
  * - 保存修改：dirty 派生 + payload 只带改动字段（image_prompt 仅槽位版式参与）
- * - 「重生配音」audio_only 接线：成功后 updateMut.reset；hook opts 回调透传 frameIndex
+ * - 「重生配音」audio_only 接线：成功后 updateMut.reset；hook opts 回调原样透传 variables
  * - 「重新生成配图/视频」：动态 import api regenerateFrame(visual_only) + onVisualChanged；
  *   失败 toast.error 且不发 onVisualChanged
  * - 嵌入/上传帧：只替换不重生（B2 前缀口径在本组件的落点）
@@ -29,8 +29,8 @@ const h = vi.hoisted(() => ({
   uploadMutate: vi.fn(),
   regenMutate: vi.fn(),
   regenOpts: null as {
-    onMutate?: (frameIndex: number) => void;
-    onSyncError?: (frameIndex: number) => void;
+    onMutate?: (vars: RegenVars) => void;
+    onSyncError?: (vars: RegenVars) => void;
   } | null,
   regenerateFrame: vi.fn(),
   toastSuccess: vi.fn(),
@@ -52,8 +52,8 @@ vi.mock("@/core/video-gen/hooks", () => ({
   useRegenerateFrame: (
     _taskId: unknown,
     opts?: {
-      onMutate?: (frameIndex: number) => void;
-      onSyncError?: (frameIndex: number) => void;
+      onMutate?: (vars: RegenVars) => void;
+      onSyncError?: (vars: RegenVars) => void;
     },
   ) => {
     // 素材区合并后本组件经共享 AssetArea 二次调用本 hook（PR3 起带 onAccepted）——
@@ -61,6 +61,12 @@ vi.mock("@/core/video-gen/hooks", () => ({
     if (opts?.onMutate || opts?.onSyncError) h.regenOpts = opts;
     return { mutate: h.regenMutate, isPending: false };
   },
+  // 帧身份计划 PR5：点击时生成重生 variables（帧 index + 帧 id + 新 op id）；帧缺 id → null（同真实实现）
+  useRegenVars:
+    () => (frame: { index: number; id?: string | null }, mode: string) =>
+      frame.id
+        ? { frameIndex: frame.index, frameId: frame.id, opId: "op-1", mode }
+        : null,
   // PR3：放弃重生 hook——mock 缺它会整体炸
   useDismissFrameRegen: () => ({ mutate: vi.fn(), isPending: false }),
 }));
@@ -147,6 +153,7 @@ import {
   RemotionCourseFrameOps,
   type RemotionCourseFrameOpsProps,
 } from "@/components/workspace/video-gen/remotion-course-frame-ops";
+import type { RegenVars } from "@/core/video-gen/hooks";
 import type { StoryboardFrameData } from "@/core/video-gen/types";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -366,15 +373,24 @@ describe("RemotionCourseFrameOps", () => {
 
   // ── 重生配音（audio_only）──────────────────────────────────────────────
 
-  it("「重生配音」发 audio_only；onSuccess 复位编辑 mutation；hook opts 回调透传 frameIndex", async () => {
+  it("「重生配音」发 audio_only；onSuccess 复位编辑 mutation；hook opts 回调原样透传 variables", async () => {
     const onRegenStart = vi.fn();
     const onRegenSyncError = vi.fn();
-    await renderOps({ onRegenStart, onRegenSyncError }, mkFrame({ index: 3 }));
+    // 帧身份计划 PR5：重生按帧 id 寻址，夹具带 id（其余用例的夹具帧不带 id，断言不动）
+    const frameId = "b".repeat(32);
+    await renderOps(
+      { onRegenStart, onRegenSyncError },
+      mkFrame({ index: 3, id: frameId }),
+    );
 
     await click(findButton(container, "重生配音"));
     expect(h.regenMutate).toHaveBeenCalledTimes(1);
-    expect(h.regenMutate.mock.calls[0]?.[0]).toEqual({
+    const vars = h.regenMutate.mock.calls[0]?.[0];
+    // 帧身份计划 PR5：variables = 帧 index + 帧 id + 本次点击的 op id + 模式
+    expect(vars).toEqual({
       frameIndex: 3,
+      frameId,
+      opId: "op-1",
       mode: "audio_only",
     });
 
@@ -385,11 +401,11 @@ describe("RemotionCourseFrameOps", () => {
     cb?.onSuccess?.();
     expect(h.updateReset).toHaveBeenCalledTimes(1);
 
-    // useRegenerateFrame(taskId, opts) 的 opts 回调把 frameIndex 透传给面板 props
-    h.regenOpts?.onMutate?.(3);
-    expect(onRegenStart).toHaveBeenCalledWith(3);
-    h.regenOpts?.onSyncError?.(3);
-    expect(onRegenSyncError).toHaveBeenCalledWith(3);
+    // useRegenerateFrame(taskId, opts) 的 opts 回调把 mutation variables 原样透传给面板 props
+    h.regenOpts?.onMutate?.(vars);
+    expect(onRegenStart).toHaveBeenCalledWith(vars);
+    h.regenOpts?.onSyncError?.(vars);
+    expect(onRegenSyncError).toHaveBeenCalledWith(vars);
   });
 
   // ── 重新生成画面（visual_only）─────────────────────────────────────────
@@ -400,11 +416,16 @@ describe("RemotionCourseFrameOps", () => {
     const onVisualChanged = vi.fn();
     await renderOps(
       { onVisualChanged },
-      mkFrame({ local_visual_path: "visuals/img_0003.png" }),
+      mkFrame({
+        id: "b".repeat(32),
+        local_visual_path: "visuals/img_0003.png",
+      }),
     );
     await click(findButton(container, "重新生成配图"));
     expect(h.regenMutate).toHaveBeenCalledWith({
       frameIndex: 0,
+      frameId: "b".repeat(32),
+      opId: "op-1",
       mode: "visual_only",
     });
     expect(h.regenerateFrame).not.toHaveBeenCalled();
@@ -415,7 +436,13 @@ describe("RemotionCourseFrameOps", () => {
   });
 
   it("重新生成失败：错误 toast 由 useRegenerateFrame 统一承担（组件不再自管错误路径）", async () => {
-    await renderOps({}, mkFrame({ local_visual_path: "visuals/img_0003.png" }));
+    await renderOps(
+      {},
+      mkFrame({
+        id: "b".repeat(32),
+        local_visual_path: "visuals/img_0003.png",
+      }),
+    );
     await click(findButton(container, "重新生成配图"));
     // 组件层只发起 mutation；同步错误 toast 在 hook onError（mock 之外，另测）
     expect(h.toastError).not.toHaveBeenCalled();

@@ -13,6 +13,12 @@ vi.mock("@/core/video-gen/hooks", () => ({
     isPending: false,
     variables: undefined,
   }),
+  // 帧身份计划 PR5：点击时生成重生 variables（帧 index + 帧 id + 新 op id）；帧缺 id → null（同真实实现）
+  useRegenVars:
+    () => (frame: { index: number; id?: string | null }, mode: string) =>
+      frame.id
+        ? { frameIndex: frame.index, frameId: frame.id, opId: "op-1", mode }
+        : null,
   // PR3：放弃重生 hook——mock 缺它会整体炸
   useDismissFrameRegen: () => ({ mutate: vi.fn(), isPending: false }),
   useUploadFrameVisual: () => ({
@@ -33,6 +39,7 @@ import type { StoryboardFrameData } from "@/core/video-gen/types";
 
 const frame: StoryboardFrameData = {
   index: 2,
+  id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   narration: "第三句旁白",
   image_prompt: "讲师站在白板前",
   duration: 6,
@@ -180,14 +187,16 @@ test("重生画面 calls regenerate with visual_only; 重生配音 with audio_on
     audioBtn!.click();
   });
   expect(h.regenMutate).toHaveBeenCalledTimes(2);
-  expect(h.regenMutate.mock.calls[0]?.[0]).toEqual({
+  // 帧身份计划 PR5：variables = 帧 index + 帧 id + 本次点击的 op id + 模式
+  const first = h.regenMutate.mock.calls[0]?.[0];
+  const second = h.regenMutate.mock.calls[1]?.[0];
+  expect(first).toEqual({
     frameIndex: 2,
+    frameId: frame.id,
+    opId: "op-1",
     mode: "visual_only",
   });
-  expect(h.regenMutate.mock.calls[1]?.[0]).toEqual({
-    frameIndex: 2,
-    mode: "audio_only",
-  });
+  expect(second).toEqual({ ...first, mode: "audio_only" });
   await act(async () => {
     root.unmount();
   });
