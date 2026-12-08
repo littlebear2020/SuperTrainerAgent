@@ -278,6 +278,8 @@ export interface Translations {
     mcProbeErrorKeptDisabled: (error: string) => string;
     mcProbeFailed: (error: string) => string;
     mcProbeFirst: string;
+    /** 工具类能力没有不出钱的只读端点：「保存后探活」是一次最小的真实调用。 */
+    mcProbeFirstPaid: string;
     mcProbeFirstFailed: (error: string) => string;
     mcProbeGenerate: string;
     mcProbePassed: string;

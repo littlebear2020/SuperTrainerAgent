@@ -327,6 +327,8 @@ export const enUS: Translations = {
       `The probe request itself failed; the binding was created but kept disabled: ${error}. Probe it again or enable it from the list.`,
     mcProbeFailed: (error: string) => `Probe failed: ${error}`,
     mcProbeFirst: "Probe after saving; keep disabled if it fails",
+    mcProbeFirstPaid:
+      "This capability has no free read-only endpoint: the probe is one minimal real call and costs a small amount",
     mcProbeFirstFailed: (error: string) =>
       `Probe failed; the binding was saved as disabled: ${error}`,
     mcProbeGenerate: "Real call (billable)",

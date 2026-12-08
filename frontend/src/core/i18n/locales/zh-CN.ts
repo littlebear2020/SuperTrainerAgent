@@ -315,6 +315,8 @@ export const zhCN: Translations = {
       `探活请求出错，绑定已创建但保持停用：${error}。可在列表里重新探活或手动启用。`,
     mcProbeFailed: (error: string) => `探活未通过：${error}`,
     mcProbeFirst: "保存后探活；未通过则保持停用",
+    mcProbeFirstPaid:
+      "这类能力没有不出钱的只读端点：探活是一次最小的真实调用，会产生少量费用",
     mcProbeFirstFailed: (error: string) =>
       `探活未通过，绑定已保存为停用：${error}`,
     mcProbeGenerate: "真实调用一次",

@@ -54,6 +54,20 @@ import {
   reportModelConfigError,
 } from "./console-model-config-form";
 
+/** 只有对话模型有「不出钱的只读端点」（`GET /models`）；搜索 / 抓取 / 识别 / 合成的探活都是一次最小的真实调用。 */
+const hasFreeProbeTier = (capability: ModelConfigCapability): boolean =>
+  capability === "llm";
+
+/** 「探活通过」的提示：带了估算花费就一并报出来——真实调用档是真花钱的。 */
+const probePassedMessage = (
+  probe: ModelConfigProbeResult,
+  passed: string,
+  cost: (value: number) => string,
+): string =>
+  probe.estimated_cost !== null && probe.estimated_cost !== undefined
+    ? `${passed} ${cost(probe.estimated_cost)}`
+    : passed;
+
 interface Props {
   /** Whether the panel may render at all. Callers must gate on admin. */
   enabled: boolean;
@@ -357,14 +371,20 @@ export function ConsoleCapabilitiesPanel({
               },
             );
           };
+          // 工具类能力没有不出钱的只读端点：探活只能是一次最小的真实调用（网关对它们的连通档直接拒绝）
           probeMutation.mutate(
-            { bindingId: created.id, tier: "connect" },
+            {
+              bindingId: created.id,
+              tier: hasFreeProbeTier(activeCapability) ? "connect" : "generate",
+            },
             {
               onSuccess: (probe) => {
                 if (probe.ok) {
                   enable(() => {
                     closeThisForm();
-                    toast.success(c.mcProbePassed);
+                    toast.success(
+                      probePassedMessage(probe, c.mcProbePassed, c.mcProbeCost),
+                    );
                   });
                   return;
                 }
@@ -408,11 +428,7 @@ export function ConsoleCapabilitiesPanel({
 
   const reportProbe = (probe: ModelConfigProbeResult) => {
     if (probe.ok) {
-      const cost =
-        probe.estimated_cost !== null && probe.estimated_cost !== undefined
-          ? ` ${c.mcProbeCost(probe.estimated_cost)}`
-          : "";
-      toast.success(`${c.mcProbePassed}${cost}`);
+      toast.success(probePassedMessage(probe, c.mcProbePassed, c.mcProbeCost));
     } else {
       toast.error(c.mcProbeFailed(probe.error ?? `HTTP ${probe.http_status}`));
     }
@@ -642,13 +658,24 @@ export function ConsoleCapabilitiesPanel({
               />
             )}
             {editingId === "new" && (
-              <McToggle
-                checked={draft.probeFirst}
-                onChange={(probeFirst) => updateDraft({ probeFirst })}
-                label={c.mcProbeFirst}
-                disabled={!draft.enabled}
-                testId="mc-binding-probe-first"
-              />
+              <>
+                <McToggle
+                  checked={draft.probeFirst}
+                  onChange={(probeFirst) => updateDraft({ probeFirst })}
+                  label={c.mcProbeFirst}
+                  disabled={!draft.enabled}
+                  testId="mc-binding-probe-first"
+                />
+                {/* 这类能力的探活是一次真实调用：先说清楚会产生费用 */}
+                {!hasFreeProbeTier(activeCapability) && (
+                  <p
+                    className="text-muted-foreground text-[10px]"
+                    data-testid="mc-binding-probe-first-paid"
+                  >
+                    {c.mcProbeFirstPaid}
+                  </p>
+                )}
+              </>
             )}
           </div>
 
@@ -844,15 +871,18 @@ export function ConsoleCapabilitiesPanel({
                             {probeMeta(binding).label}
                           </McBadge>
                           <div className="flex gap-2">
-                            <button
-                              type="button"
-                              className="text-[10px] underline"
-                              data-testid={`mc-binding-probe-${binding.id}`}
-                              disabled={busy}
-                              onClick={() => handleProbe(binding, "connect")}
-                            >
-                              {c.mcProbeConnect}
-                            </button>
+                            {/* 连通 / 鉴权档只对对话模型存在：别的能力没有不出钱的只读端点 */}
+                            {hasFreeProbeTier(activeCapability) && (
+                              <button
+                                type="button"
+                                className="text-[10px] underline"
+                                data-testid={`mc-binding-probe-${binding.id}`}
+                                disabled={busy}
+                                onClick={() => handleProbe(binding, "connect")}
+                              >
+                                {c.mcProbeConnect}
+                              </button>
+                            )}
                             <button
                               type="button"
                               className="text-[10px] underline"
