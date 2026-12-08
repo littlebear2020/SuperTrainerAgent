@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Iterable
 from typing import Any
 
@@ -20,9 +21,13 @@ from app.gateway.model_config.errors import InvalidInput
 
 _MASTER_KEY_ENV = "CREDENTIAL_ENCRYPTION_KEY"
 
-# 参数 / 配置 JSON 里按蛇形分段命中的密钥段。``max_tokens`` / ``top_p`` 这类正常参数不含这些段，
-# 所以不会误伤；``api_key`` / ``openai_api_key`` / ``secret`` / ``password`` / ``access_key`` 都会命中。
-_SECRET_SEGMENTS = frozenset({"key", "secret", "password", "passwd", "credential", "credentials", "private_key"})
+# 参数 / 配置 JSON 里按「_」或「-」分段命中的密钥段。``max_tokens`` / ``top_p`` / ``token_budget`` / ``monkey``
+# 这类正常参数不含这些段，不会误伤；``api_key`` / ``x-api-key`` / ``openai_api_key`` / ``secret`` / ``password`` /
+# ``access_key`` / ``apikey`` 都会命中。前端的 ``SECRET_SEGMENTS``（``core/console/model-config/schema-form.ts``）逐项镜像。
+_SECRET_SEGMENTS = frozenset({"key", "apikey", "secret", "password", "passwd", "credential", "credentials"})
+#: ``token`` 只在作为最后一段时才是密钥（``token`` / ``access_token`` / ``refresh_token`` / ``auth-token``）：
+#: 放进上面的集合会把 ``token_budget`` / ``max_token`` 这类预算参数一并当成密钥。
+_SECRET_LAST_SEGMENT = "token"
 _MASK = "***"
 
 
@@ -55,13 +60,15 @@ def resolve_env_secret(env_var: str) -> str | None:
 
 
 def last4(value: str | None) -> str | None:
+    """末四位给管理员辨认密钥用。不足四位时「末四位」就是整个密钥，一律掩码——这一列会回给前端、进审计。"""
     if not value:
         return None
-    return value[-4:]
+    return value[-4:] if len(value) >= 4 else _MASK
 
 
 def looks_like_secret_key(key: str) -> bool:
-    return bool(set(key.lower().strip().split("_")) & _SECRET_SEGMENTS)
+    segments = re.split(r"[-_]+", key.lower().strip())
+    return bool(set(segments) & _SECRET_SEGMENTS) or segments[-1] == _SECRET_LAST_SEGMENT
 
 
 def find_secret_keys(value: Any, *, path: str = "") -> list[str]:
