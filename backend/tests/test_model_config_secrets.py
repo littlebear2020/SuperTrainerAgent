@@ -114,9 +114,9 @@ class TestScrub:
 
     def test_redact_error_scrubs_secrets_from_messages(self) -> None:
         try:
-            raise RuntimeError("bad key sk-live-12345678")
+            raise RuntimeError("bad key fake-key-12345678")
         except RuntimeError as exc:
-            assert mod.redact_error(exc, ["sk-live-12345678"]) == "RuntimeError: bad key ***"
+            assert mod.redact_error(exc, ["fake-key-12345678"]) == "RuntimeError: bad key ***"
 
 
 def test_uses_the_same_master_key_as_user_channel_crypto(master_key: str) -> None:

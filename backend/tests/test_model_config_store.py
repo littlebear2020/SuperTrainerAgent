@@ -1,0 +1,575 @@
+"""model-config store：渠道 / 凭据 / 绑定的读写、版本戳、乐观锁、停用守卫、reorder 与审计。
+
+计划：docs/plans/pending/2026-12-08-model-config-plan.md 批次 1a。对应验证清单
+「store：CRUD、乐观锁 409、同能力 priority 唯一、凭据 active 唯一、系统默认唯一」
+「两个管理员并发保存 → 第二个 409」「/reorder 在唯一约束下不冲突」「停用被引用的模型 → 拒绝并给出引用点」
+的 store 层。探针与 seed 见 ``test_model_config_probe_and_seed.py``。
+
+测试里的密钥值都是现场生成的占位串。
+"""
+
+from __future__ import annotations
+
+import secrets as pysecrets
+
+import pytest
+import pytest_asyncio
+import sqlalchemy as sa
+
+from app.gateway.model_config.errors import Conflict, InvalidInput, Missing
+from app.gateway.model_config.refs import ModelReference
+from app.gateway.model_config.store import ModelConfigStore
+from deerflow.config.app_config import AppConfig
+from deerflow.config.model_config import ModelConfig
+from deerflow.config.sandbox_config import SandboxConfig
+from deerflow.persistence.engine import close_engine, get_session_factory, init_engine
+from deerflow.persistence.media_pricing.model import MediaPricingRow
+from deerflow.persistence.model_channel.model import ModelChannelCredentialRow
+from deerflow.persistence.model_pricing.model import ModelPricingRow
+
+ADMIN = "admin-1"
+
+
+def _config(**extra) -> AppConfig:
+    # mode_defaults 在加载期校验「默认模型必须存在且属于该模式」，所以 m-a 带 flash 模式
+    models = extra.pop("models", [ModelConfig(name="m-a", use="u", model="up-a", modes=["flash"]), ModelConfig(name="m-b", use="u", model="up-b")])
+    return AppConfig(sandbox=SandboxConfig(use="local"), models=models, **extra)
+
+
+@pytest_asyncio.fixture()
+async def db(tmp_path):
+    await init_engine("sqlite", url=f"sqlite+aiosqlite:///{tmp_path / 'store.db'}", sqlite_dir=str(tmp_path))
+    try:
+        yield get_session_factory()
+    finally:
+        await close_engine()
+
+
+@pytest.fixture()
+def store(db) -> ModelConfigStore:
+    return ModelConfigStore(db, actor=ADMIN)
+
+
+@pytest.fixture()
+def master_key(monkeypatch: pytest.MonkeyPatch) -> str:
+    key = pysecrets.token_hex(32)
+    monkeypatch.setenv("CREDENTIAL_ENCRYPTION_KEY", key)
+    return key
+
+
+async def _rows(model):
+    async with get_session_factory()() as session:
+        return list((await session.execute(sa.select(model))).scalars().all())
+
+
+async def _channel(store: ModelConfigStore, name: str = "360", **kw) -> dict:
+    return await store.create_channel(name=name, protocol_family=kw.pop("protocol_family", "openai_chat"), **kw)
+
+
+async def _llm(store: ModelConfigStore, channel: dict, name: str, model: str, **kw) -> dict:
+    return await store.create_binding(channel_id=channel["id"], capability="llm", name=name, upstream_model=model, **kw)
+
+
+# ---------------------------------------------------------------------------
+# 渠道
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_channel_crud_and_version_stamp(store: ModelConfigStore) -> None:
+    assert await store.registry_version() == 0
+    channel = await _channel(store, base_url="https://api.360.cn/v1", preset="qihu")
+    assert channel["name"] == "360" and channel["enabled"] is True and channel["version"] == 1
+    assert channel["credentials"] == []
+    assert await store.registry_version() == 1
+
+    listed = await store.list_channels()
+    assert [c["id"] for c in listed] == [channel["id"]]
+
+    updated = await store.update_channel(channel["id"], version=1, patch={"sort_order": 5, "extra_json": {"skill_env_exports": ["QIHU_API_KEY"]}})
+    assert updated["sort_order"] == 5 and updated["version"] == 2
+    assert updated["extra_json"] == {"skill_env_exports": ["QIHU_API_KEY"]}
+    assert await store.registry_version() == 2
+    assert (await store.get_channel(channel["id"]))["name"] == "360"
+
+
+@pytest.mark.asyncio
+async def test_channel_name_unique_and_validation(store: ModelConfigStore) -> None:
+    await _channel(store, "360")
+    with pytest.raises(Conflict) as dup:
+        await _channel(store, "360")
+    assert dup.value.code == "name_taken" and dup.value.status == 409
+
+    with pytest.raises(InvalidInput) as blank:
+        await _channel(store, "   ")
+    assert blank.value.code == "invalid_name"
+    with pytest.raises(InvalidInput) as url:
+        await _channel(store, "bad", base_url="ftp://nope")
+    assert url.value.code == "invalid_base_url"
+    with pytest.raises(InvalidInput) as auth:
+        await _channel(store, "bad", auth_style="header")  # 自定义 header 必须给出头名
+    assert auth.value.code == "missing_auth_header"
+    with pytest.raises(InvalidInput) as shape:
+        await _channel(store, "bad", protocol_family="sse_tts")
+    assert shape.value.code == "no_capability_for_channel"
+    assert await store.list_channels() and len(await store.list_channels()) == 1
+
+
+@pytest.mark.asyncio
+async def test_channel_update_missing_and_404(store: ModelConfigStore) -> None:
+    with pytest.raises(Missing) as exc:
+        await store.update_channel("nope", version=1, patch={"enabled": False})
+    assert exc.value.status == 404
+
+
+@pytest.mark.asyncio
+async def test_channel_protocol_family_is_frozen_once_bound(store: ModelConfigStore) -> None:
+    """渠道下已有绑定时不能改协议族——绑定是按「能力 × 协议族」校验过的。"""
+    channel = await _channel(store)
+    await _llm(store, channel, "a", "up-a")
+    with pytest.raises(InvalidInput) as exc:
+        await store.update_channel(channel["id"], version=channel["version"], patch={"protocol_family": "ark_async_task", "preset": "ark"})
+    assert exc.value.code == "protocol_family_in_use"
+    moved = await store.update_channel(channel["id"], version=channel["version"], patch={"protocol_family": "openai_chat", "preset": "qihu"})
+    assert moved["preset"] == "qihu"
+
+
+# ---------------------------------------------------------------------------
+# 凭据
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_env_credential_and_secret_resolution(store: ModelConfigStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MC_TEST_KEY", "fake-key-abcd9876")
+    channel = await _channel(store)
+    cred = await store.add_credential(channel["id"], source="env", env_var="MC_TEST_KEY", label="prod")
+    assert cred["source"] == "env" and cred["env_var"] == "MC_TEST_KEY" and cred["active"] is True
+    assert cred["secret_last4"] == "9876"
+    assert "secret_enc" not in cred and "sk-live" not in str(cred)
+
+    resolved = await store.resolve_channel_secret(channel["id"])
+    assert resolved is not None and resolved.value == "fake-key-abcd9876" and resolved.source == "env"
+
+    monkeypatch.delenv("MC_TEST_KEY")
+    assert await store.resolve_channel_secret(channel["id"]) is None
+
+
+@pytest.mark.asyncio
+async def test_env_credential_without_env_value_is_stored_but_unresolved(store: ModelConfigStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MC_UNSET_KEY", raising=False)
+    channel = await _channel(store)
+    cred = await store.add_credential(channel["id"], source="env", env_var="MC_UNSET_KEY")
+    assert cred["secret_last4"] is None
+    assert await store.resolve_channel_secret(channel["id"]) is None
+
+
+@pytest.mark.asyncio
+async def test_encrypted_credential_requires_master_key(store: ModelConfigStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CREDENTIAL_ENCRYPTION_KEY", raising=False)
+    channel = await _channel(store)
+    with pytest.raises(InvalidInput) as exc:
+        await store.add_credential(channel["id"], source="encrypted", secret="fake-key-wxyz4321")
+    assert exc.value.code == "master_key_missing" and exc.value.status == 422
+    assert (await store.list_channels())[0]["credentials"] == []
+
+
+@pytest.mark.asyncio
+async def test_encrypted_credential_round_trip_and_no_readback(store: ModelConfigStore, master_key: str) -> None:
+    channel = await _channel(store)
+    secret = "sk-live-" + pysecrets.token_hex(8)
+    cred = await store.add_credential(channel["id"], source="encrypted", secret=secret, label="paste")
+    assert cred["secret_last4"] == secret[-4:] and cred["env_var"] is None
+    resolved = await store.resolve_channel_secret(channel["id"])
+    assert resolved is not None and resolved.value == secret and resolved.source == "encrypted"
+    listed = str(await store.list_channels())
+    assert secret not in listed and "secret_enc" not in listed
+    # 密文只存在于库里的那一行；读接口与列表都不带它
+    from deerflow.persistence.model_channel.model import ModelChannelCredentialRow
+
+    (row,) = await _rows(ModelChannelCredentialRow)
+    assert row.secret_enc and secret not in row.secret_enc
+
+
+@pytest.mark.asyncio
+async def test_credential_rotation_keeps_single_active(store: ModelConfigStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MC_OLD", "old-key-1111")
+    monkeypatch.setenv("MC_NEW", "new-key-2222")
+    channel = await _channel(store)
+    first = await store.add_credential(channel["id"], source="env", env_var="MC_OLD")
+    assert first["active"] is True, "第一条凭据自动成为 active"
+    second = await store.add_credential(channel["id"], source="env", env_var="MC_NEW")
+    assert second["active"] is True
+    creds = {c["id"]: c for c in (await store.get_channel(channel["id"]))["credentials"]}
+    assert creds[first["id"]]["active"] is False and creds[second["id"]]["active"] is True
+    assert (await store.resolve_channel_secret(channel["id"])).value == "new-key-2222"
+
+    # 手动切回旧凭据；停用当前 active 后渠道没有可用凭据
+    reactivated = await store.update_credential(first["id"], version=creds[first["id"]]["version"], active=True)
+    assert reactivated["active"] is True
+    assert (await store.resolve_channel_secret(channel["id"])).value == "old-key-1111"
+    await store.update_credential(first["id"], version=reactivated["version"], active=False)
+    assert await store.resolve_channel_secret(channel["id"]) is None
+
+
+@pytest.mark.asyncio
+async def test_credential_input_validation(store: ModelConfigStore, master_key: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    channel = await _channel(store)
+    with pytest.raises(InvalidInput) as env:
+        await store.add_credential(channel["id"], source="env", env_var="lower-case")
+    assert env.value.code == "invalid_env_var"
+    with pytest.raises(InvalidInput) as leak:
+        await store.add_credential(channel["id"], source="env", env_var="OK_VAR", secret="should-not-be-here")
+    assert leak.value.code == "env_credential_has_secret"
+    with pytest.raises(InvalidInput) as empty:
+        await store.add_credential(channel["id"], source="encrypted", secret="   ")
+    assert empty.value.code == "empty_secret"
+    with pytest.raises(InvalidInput) as ref:
+        await store.add_credential(channel["id"], source="encrypted", secret="abc", env_var="SOME_VAR")
+    assert ref.value.code == "encrypted_credential_has_env"
+    assert await store.list_channels() and (await store.list_channels())[0]["credentials"] == []
+
+
+@pytest.mark.asyncio
+async def test_delete_credential(store: ModelConfigStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MC_KEY", "k-1234")
+    channel = await _channel(store)
+    cred = await store.add_credential(channel["id"], source="env", env_var="MC_KEY")
+    await store.delete_credential(cred["id"])
+    assert (await store.get_channel(channel["id"]))["credentials"] == []
+    assert await store.resolve_channel_secret(channel["id"]) is None
+
+
+# ---------------------------------------------------------------------------
+# 绑定
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_binding_priority_defaults_and_explicit_conflict(store: ModelConfigStore) -> None:
+    channel = await _channel(store)
+    a = await _llm(store, channel, "a", "up-a")
+    b = await _llm(store, channel, "b", "up-b", is_system_default=True)
+    c = await _llm(store, channel, "c", "up-c", priority=5)
+    assert (a["priority"], b["priority"], c["priority"]) == (1, 2, 5)
+    with pytest.raises(Conflict) as taken:
+        await _llm(store, channel, "d", "up-d", priority=2)
+    assert taken.value.code == "priority_taken"
+    d = await _llm(store, channel, "d", "up-d")
+    assert d["priority"] == 6, "不指定时取该能力的 max+1"
+
+
+@pytest.mark.asyncio
+async def test_system_default_only_for_llm_and_unique(store: ModelConfigStore) -> None:
+    channel = await _channel(store)
+    other = await _channel(store, "other")
+    with pytest.raises(InvalidInput) as exc:
+        await store.create_binding(channel_id=channel["id"], capability="tts", name="v", upstream_model="x", is_system_default=True)
+    assert exc.value.code == "system_default_not_allowed"
+
+    first = await _llm(store, channel, "a", "up-a", is_system_default=True)
+    second = await _llm(store, other, "b", "up-b", is_system_default=True)
+    assert (await store.get_binding(first["id"]))["is_system_default"] is False
+    assert (await store.get_binding(second["id"]))["is_system_default"] is True
+    listed = [b for b in await store.list_bindings("llm") if b["is_system_default"]]
+    assert [b["id"] for b in listed] == [second["id"]]
+
+
+@pytest.mark.asyncio
+async def test_llm_name_and_model_unique_across_channels(store: ModelConfigStore) -> None:
+    one = await _channel(store, "one")
+    two = await _channel(store, "two")
+    await _llm(store, one, "shared", "up-1")
+    with pytest.raises(Conflict) as name:
+        await _llm(store, two, "shared", "up-2")
+    assert name.value.code == "name_taken"
+    with pytest.raises(Conflict) as model:
+        await _llm(store, two, "other", "up-1")
+    assert model.value.code == "model_taken"
+    # 停用的绑定同样占着名字：名册以库为准，改用重新启用而不是重建
+    await store.update_binding((await store.list_bindings("llm"))[0]["id"], version=1, patch={"enabled": False})
+    with pytest.raises(Conflict):
+        await _llm(store, two, "shared", "up-9")
+
+
+@pytest.mark.asyncio
+async def test_binding_validation(store: ModelConfigStore) -> None:
+    channel = await _channel(store)
+    with pytest.raises(Missing):
+        await _llm(store, {"id": "nope"}, "a", "up-a")
+    with pytest.raises(InvalidInput) as cap:
+        await store.create_binding(channel_id=channel["id"], capability="teleport", name="x", upstream_model="y")
+    assert cap.value.code == "unknown_capability"
+    with pytest.raises(InvalidInput) as combo:
+        await store.create_binding(channel_id=channel["id"], capability="search", name="x", upstream_model="y")
+    assert combo.value.code == "unknown_combo"
+    with pytest.raises(InvalidInput) as name:
+        await _llm(store, channel, "has space", "up-a")
+    assert name.value.code == "invalid_name"
+    with pytest.raises(InvalidInput) as secret:
+        await _llm(store, channel, "ok", "up-a", params={"api_key": "fake-leak-1234"})
+    assert secret.value.code == "secret_field_not_allowed"
+    with pytest.raises(InvalidInput) as fallback:
+        await _llm(store, channel, "ok", "up-a", fallback_binding_id="nope")
+    assert fallback.value.code == "invalid_fallback"
+    assert await store.list_bindings() == []
+
+
+@pytest.mark.asyncio
+async def test_fallback_must_be_same_capability_and_not_self(store: ModelConfigStore) -> None:
+    channel = await _channel(store)
+    a = await _llm(store, channel, "a", "up-a")
+    b = await _llm(store, channel, "b", "up-b")
+    with pytest.raises(InvalidInput) as self_ref:
+        await store.update_binding(a["id"], version=a["version"], patch={"fallback_binding_id": a["id"]})
+    assert self_ref.value.code == "invalid_fallback"
+    ok = await store.update_binding(a["id"], version=a["version"], patch={"fallback_binding_id": b["id"]})
+    assert ok["fallback_binding_id"] == b["id"]
+
+
+@pytest.mark.asyncio
+async def test_image_video_slot_is_exclusive_across_channels(store: ModelConfigStore) -> None:
+    """每个 provider 类一期只挂一个账号：同一槽位不能被两个渠道的启用绑定同时占用。"""
+    qihu = await _channel(store, "360", protocol_family="qihu_unified", preset="qihu")
+    openai = await _channel(store, "gateway", protocol_family="openai_compatible_image")
+    await store.create_binding(channel_id=qihu["id"], capability="image", name="360 gpt", upstream_model="google/gemini-3.1-flash-image-preview", params={"provider": "gpt-image-2"})
+    with pytest.raises(Conflict) as exc:
+        await store.create_binding(channel_id=openai["id"], capability="image", name="gw gpt", upstream_model="openai/gpt-image-2", params={"provider": "gpt-image-2"})
+    assert exc.value.code == "slot_taken"
+    # 同一渠道内换槽位不受影响；视频的 seedance 与生图是不同能力，各算各的
+    await store.create_binding(channel_id=openai["id"], capability="image", name="gw seed", upstream_model="x", params={"provider": "seedream"})
+    await store.create_binding(channel_id=qihu["id"], capability="video", name="360 seedance", upstream_model="bytedance/seedance-2-0", params={"provider": "seedance"})
+
+
+@pytest.mark.asyncio
+async def test_restart_required_flag_follows_capability(store: ModelConfigStore) -> None:
+    channel = await _channel(store)
+    assert (await _llm(store, channel, "a", "up-a"))["restart_required"] is False
+    qihu = await _channel(store, "360-media", protocol_family="qihu_unified", preset="qihu")
+    video = await store.create_binding(channel_id=qihu["id"], capability="video", name="v", upstream_model="m", params={"provider": "seedance"})
+    assert video["restart_required"] is True
+
+
+@pytest.mark.asyncio
+async def test_binding_update_optimistic_lock(store: ModelConfigStore) -> None:
+    """两个管理员并发保存 → 第二个 409。"""
+    channel = await _channel(store)
+    binding = await _llm(store, channel, "a", "up-a")
+    stale_version = binding["version"]
+    first = await store.update_binding(binding["id"], version=stale_version, patch={"visible_to_users": True})
+    assert first["version"] == stale_version + 1
+    with pytest.raises(Conflict) as second:
+        await store.update_binding(binding["id"], version=stale_version, patch={"params": {"max_tokens": 10}})
+    assert second.value.code == "version_conflict" and second.value.status == 409
+    assert (await store.get_binding(binding["id"]))["params"] == {}
+
+
+@pytest.mark.asyncio
+async def test_binding_update_validates_like_create(store: ModelConfigStore) -> None:
+    channel = await _channel(store)
+    a = await _llm(store, channel, "a", "up-a")
+    b = await _llm(store, channel, "b", "up-b")
+    with pytest.raises(InvalidInput) as secret:
+        await store.update_binding(a["id"], version=a["version"], patch={"params": {"nested": {"password": "p-1234"}}})
+    assert secret.value.code == "secret_field_not_allowed"
+    with pytest.raises(Conflict) as model:
+        await store.update_binding(a["id"], version=a["version"], patch={"upstream_model": "up-b"})
+    assert model.value.code == "model_taken"
+    with pytest.raises(InvalidInput) as priority:
+        await store.update_binding(a["id"], version=a["version"], patch={"priority": 3})
+    assert priority.value.code == "use_reorder"
+    moved = await store.update_binding(a["id"], version=a["version"], patch={"params": {"max_tokens": 10}, "name": "renamed"})
+    assert moved["params"] == {"max_tokens": 10} and moved["name"] == "renamed"
+    assert b["name"] == "b"
+
+
+# ---------------------------------------------------------------------------
+# 停用守卫
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_disable_referenced_model_is_rejected_with_reference_points(store: ModelConfigStore) -> None:
+    channel = await _channel(store)
+    binding = await _llm(store, channel, "m-a", "up-a")
+    config = _config(mode_defaults={"flash": "m-a"}, summarization={"model_name": "m-a"})
+    with pytest.raises(InvalidInput) as exc:
+        await store.update_binding(binding["id"], version=binding["version"], patch={"enabled": False}, config=config)
+    assert exc.value.code == "model_referenced" and exc.value.status == 422
+    fields = sorted(ref["field"] for ref in exc.value.details["references"])
+    assert fields == ["mode_defaults.flash", "summarization.model_name"]
+    assert (await store.get_binding(binding["id"]))["enabled"] is True
+
+    unreferenced = _config()
+    disabled = await store.update_binding(binding["id"], version=binding["version"], patch={"enabled": False}, config=unreferenced)
+    assert disabled["enabled"] is False
+
+
+@pytest.mark.asyncio
+async def test_system_default_cannot_be_disabled_while_it_is_the_default(store: ModelConfigStore) -> None:
+    channel = await _channel(store)
+    default = await _llm(store, channel, "m-a", "up-a", is_system_default=True)
+    await _llm(store, channel, "m-b", "up-b")
+    with pytest.raises(InvalidInput) as exc:
+        await store.update_binding(default["id"], version=default["version"], patch={"enabled": False}, config=_config())
+    assert exc.value.code == "system_default_required"
+    # 先把默认改到另一条，再停用原默认
+    other = (await store.list_bindings("llm"))[1]
+    await store.update_binding(other["id"], version=other["version"], patch={"is_system_default": True})
+    # 换默认会连带改掉原默认那一行（摘掉标记、version +1），所以要用重新读到的 version
+    fresh = await store.get_binding(default["id"])
+    assert fresh["is_system_default"] is False and fresh["version"] == default["version"] + 1
+    done = await store.update_binding(default["id"], version=fresh["version"], patch={"enabled": False}, config=_config())
+    assert done["enabled"] is False
+
+
+@pytest.mark.asyncio
+async def test_disabling_fallback_target_needs_confirmation(store: ModelConfigStore) -> None:
+    channel = await _channel(store)
+    a = await _llm(store, channel, "a", "up-a")
+    b = await _llm(store, channel, "b", "up-b")
+    a = await store.update_binding(a["id"], version=a["version"], patch={"fallback_binding_id": b["id"]})
+    with pytest.raises(Conflict) as exc:
+        await store.update_binding(b["id"], version=b["version"], patch={"enabled": False}, config=_config())
+    assert exc.value.code == "fallback_in_use" and exc.value.status == 409
+    assert exc.value.details["used_by"] == [a["id"]]
+    done = await store.update_binding(b["id"], version=b["version"], patch={"enabled": False}, config=_config(), confirm_fallback=True)
+    assert done["enabled"] is False
+    assert (await store.get_binding(a["id"]))["fallback_binding_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_channel_disable_guards_referenced_llm_bindings(store: ModelConfigStore) -> None:
+    channel = await _channel(store)
+    await _llm(store, channel, "m-a", "up-a")
+    with pytest.raises(InvalidInput) as exc:
+        await store.update_channel(channel["id"], version=channel["version"], patch={"enabled": False}, config=_config(memory={"model_name": "m-a"}))
+    assert exc.value.code == "model_referenced"
+    off = await store.update_channel(channel["id"], version=channel["version"], patch={"enabled": False}, config=_config(memory={"model_name": "m-b"}))
+    assert off["enabled"] is False
+    listed = (await store.list_bindings("llm"))[0]
+    assert listed["channel_enabled"] is False and listed["enabled"] is True
+
+
+# ---------------------------------------------------------------------------
+# reorder
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_reorder_two_phase_under_unique_constraint(store: ModelConfigStore) -> None:
+    channel = await _channel(store)
+    ids = [(await _llm(store, channel, f"m{i}", f"up{i}"))["id"] for i in range(5)]
+    result = await store.reorder("llm", [ids[4], ids[0], ids[2], ids[1], ids[3]])
+    assert [b["id"] for b in result] == [ids[4], ids[0], ids[2], ids[1], ids[3]]
+    assert [b["priority"] for b in result] == [1, 2, 3, 4, 5]
+    stored = sorted(await store.list_bindings("llm"), key=lambda b: b["priority"])
+    assert [b["id"] for b in stored] == [ids[4], ids[0], ids[2], ids[1], ids[3]]
+    with pytest.raises(InvalidInput) as exc:
+        await store.reorder("llm", ids[:-1])
+    assert exc.value.code == "reorder_set_mismatch"
+    with pytest.raises(InvalidInput):
+        await store.reorder("llm", ids[:-1] + ["nope"])
+
+
+@pytest.mark.asyncio
+async def test_reorder_is_per_capability(store: ModelConfigStore) -> None:
+    channel = await _channel(store)
+    await _llm(store, channel, "a", "up-a")
+    ddg = await _channel(store, "ddg", protocol_family="ddg_search", preset="ddg")
+    search = await store.create_binding(channel_id=ddg["id"], capability="search", name="ddg", upstream_model="ddg")
+    await store.reorder("search", [search["id"]])
+    assert (await store.list_bindings("llm"))[0]["priority"] == 1 and (await store.get_binding(search["id"]))["priority"] == 1
+
+
+# ---------------------------------------------------------------------------
+# 未定价
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_unpriced_bindings_follow_pricing_tables(store: ModelConfigStore) -> None:
+    channel = await _channel(store)
+    qihu = await _channel(store, "360-media", protocol_family="qihu_unified", preset="qihu")
+    llm = await _llm(store, channel, "m-a", "up-a")
+    video = await store.create_binding(channel_id=qihu["id"], capability="video", name="v", upstream_model="bytedance/seedance-2-0", params={"provider": "seedance"})
+    assert {b["id"] for b in await store.unpriced_bindings()} == {llm["id"], video["id"]}
+    assert (await store.get_binding(llm["id"]))["unpriced"] is True
+
+    async with get_session_factory()() as session:
+        session.add(ModelPricingRow(model_name="m-a", input_per_million=1, output_per_million=2))
+        session.add(MediaPricingRow(provider="seedance", media_type="video", unit="per_kilo_token", unit_price=0.046))
+        await session.commit()
+    assert await store.unpriced_bindings() == []
+    assert (await store.get_binding(video["id"]))["unpriced"] is False
+
+
+@pytest.mark.asyncio
+async def test_yaml_fallback_pricing_counts_as_priced(store: ModelConfigStore) -> None:
+    channel = await _channel(store)
+    await _llm(store, channel, "m-a", "up-a", params={"pricing": {"input_per_million": 1}})
+    assert await store.unpriced_bindings() == [], "params.pricing 是启动兜底价，算已定价"
+
+
+# ---------------------------------------------------------------------------
+# 审计
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_audit_rows_record_field_level_changes(store: ModelConfigStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    from deerflow.persistence.model_channel.model import ModelConfigAuditRow
+
+    monkeypatch.setenv("MC_KEY", "fake-audit-key-7777")
+    channel = await _channel(store, "360", preset="qihu")
+    await store.add_credential(channel["id"], source="env", env_var="MC_KEY")
+    binding = await _llm(store, channel, "a", "up-a")
+    await store.update_channel(channel["id"], version=channel["version"], patch={"enabled": False})
+    rows = await _rows(ModelConfigAuditRow)
+    actions = [row.action for row in rows]
+    assert actions[:3] == ["channel.create", "credential.create", "binding.create"]
+    channel_create = rows[0]
+    assert channel_create.actor == ADMIN and channel_create.object_type == "channel" and channel_create.channel_id == channel["id"]
+    assert channel_create.changes_json["name"] == [None, "360"]
+    cred_row = rows[1]
+    assert cred_row.changes_json["env_var"] == [None, "MC_KEY"]
+    assert cred_row.changes_json["secret_last4"] == [None, "****7777"], "密钥字段只记掩码 + 末四位"
+    disable = next(row for row in rows if row.action == "channel.disable")
+    assert disable.changes_json["enabled"] == [True, False]
+    dumped = str([row.to_dict() for row in rows])
+    assert "fake-audit-key" not in dumped and binding["id"] in dumped
+
+
+@pytest.mark.asyncio
+async def test_audit_never_holds_plaintext_or_ciphertext(store: ModelConfigStore, master_key: str) -> None:
+    from deerflow.persistence.model_channel.model import ModelConfigAuditRow
+
+    secret = "sk-live-" + pysecrets.token_hex(10)
+    channel = await _channel(store)
+    await store.add_credential(channel["id"], source="encrypted", secret=secret)
+    (cred_row,) = await _rows(ModelChannelCredentialRow)
+    rows = await _rows(ModelConfigAuditRow)
+    dumped = str([row.to_dict() for row in rows])
+    assert secret not in dumped and cred_row.secret_enc not in dumped
+
+
+# ---------------------------------------------------------------------------
+# registry summary
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_registry_summary(store: ModelConfigStore) -> None:
+    assert await store.registry_version() == 0
+    channel = await _channel(store)
+    await _llm(store, channel, "a", "up-a")
+    summary = await store.registry_summary()
+    assert summary["registry_version"] == 2
+    assert summary["seeded"] is False
+    assert summary["counts"] == {"channels": 1, "credentials": 0, "bindings": 1}
+    assert [b["id"] for b in summary["unpriced_bindings"]] == [(await store.list_bindings("llm"))[0]["id"]]
+
+
+def test_reference_is_importable_and_hashable() -> None:
+    ref = ModelReference("mode_defaults.flash", "m", "x")
+    assert ref.as_dict()["field"] == "mode_defaults.flash"
