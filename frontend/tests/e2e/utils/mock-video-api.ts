@@ -833,6 +833,9 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
             previewInflight.delete(key);
             continue;
           }
+          // 只消费「本轮已受理」的排队终态：POST 到达前的刷新（别的帧在途触发的轮询等）不得把 pollsLeft 耗光——
+          // 否则补丁落在帧还没写 op 的时刻，前端按「op_id 等于本轮」判结案会忽略它，而排队条目已被消费，用例只能等到超时
+          if (!previewInflight.has(key)) continue;
           entry.pollsLeft -= 1;
           if (entry.pollsLeft > 0) continue;
           previewQueue.delete(key);
@@ -1146,7 +1149,8 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
           startedAt,
           aliases: [],
         });
-        previewQueue.delete(inflightKey);
+        // 受理处不清排队终态：用例可以在 POST 之前就 queuePreviewOutcome（消费只认已受理的轮次，见 GET storyboard）；
+        // 帧被删时统一作废（见 DELETE 分支）
         const body = {
           status: "started" as const,
           op_id: opId,
@@ -1256,8 +1260,10 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
               "该镜没有可放弃的画面阶段失败（仅画面阶段失败且新画面未提交时可放弃）",
           });
         }
+        // 按定位到的那一帧回写（与 PUT / DELETE 帧同口径）：带 X-Frame-Id 的过期页面上它可能已不在路径序号的位置，
+        // 按序号回写会清到挪过来的另一帧
         storyboard.frames = storyboard.frames.map((f) =>
-          f.index === frameIndex
+          f === frame
             ? {
                 ...f,
                 regen_state: undefined,
