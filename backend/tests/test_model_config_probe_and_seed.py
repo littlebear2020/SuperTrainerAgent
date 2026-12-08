@@ -338,6 +338,41 @@ async def test_seed_groups_keyless_models_by_endpoint(store: ModelConfigStore) -
     assert channel["name"] == "localhost:8000" and channel["preset"] == "openai_compatible" and channel["credentials"] == []
 
 
+async def test_seed_keeps_names_that_share_one_upstream_model(store: ModelConfigStore, yaml_key_env: str) -> None:
+    """同一把 key + 同一网关下多个注册名共用一个 model（如「思考开 / 关」两条，或同一模型的三个预设）：
+    表上 (channel_id, capability, upstream_model) 有唯一索引，同 model 的第二、第三条要各落到另一个渠道——
+    否则整批回滚、标记不落，每次启动都 seed 失败，库里永远空着。"""
+    raw = {
+        "models": [
+            _model("m-on", "up-shared"),
+            _model("m-off", "up-shared", thinking={"type": "disabled"}),
+            _model("m-fast", "up-shared", max_tokens=64),
+        ]
+    }
+
+    report = await store.seed_if_needed(config=_config(raw), raw_yaml=raw)
+
+    assert report.seeded and (report.models, report.channels, report.bindings) == (3, 3, 3) and report.warnings == []
+    bindings = await store.list_bindings("llm")
+    assert [binding["name"] for binding in bindings] == ["m-on", "m-off", "m-fast"], "三条都进库，顺序不变"
+    assert len({binding["channel_id"] for binding in bindings}) == 3
+    assert [binding["is_system_default"] for binding in bindings] == [True, False, False], "yaml 第一条仍是系统默认"
+    channels = {channel["id"]: channel for channel in await store.list_channels()}
+    used = [channels[binding["channel_id"]] for binding in bindings]
+    assert len({(channel["base_url"], channel["credentials"][0]["env_var"]) for channel in used}) == 1, "三条沿用同一把凭据与同一个端点"
+    assert [channel["name"] for channel in used] == ["360", "360-2", "360-3"]
+
+
+async def test_seed_keeps_only_the_first_of_duplicate_names(store: ModelConfigStore, yaml_key_env: str) -> None:
+    """同一个注册名出现多次：只导入第一条（运行时按名字取模型本来也只取到第一条），并留 warning。"""
+    raw = {"models": [_model("m-dup", "up-first"), _model("m-dup", "up-second")]}
+
+    report = await store.seed_if_needed(config=_config(raw), raw_yaml=raw)
+
+    assert [(binding["name"], binding["upstream_model"]) for binding in await store.list_bindings("llm")] == [("m-dup", "up-first")]
+    assert any("m-dup" in warning for warning in report.warnings)
+
+
 async def test_infer_preset() -> None:
     assert store_mod._infer_preset("QIHU_API_KEY", "https://api.360.cn/v1") == ("qihu", "360")
     assert store_mod._infer_preset("ARK_API_KEY", "https://ark.cn-beijing.volces.com/api/v3") == ("ark", "火山方舟")

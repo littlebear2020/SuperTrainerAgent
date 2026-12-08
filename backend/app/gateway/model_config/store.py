@@ -55,6 +55,7 @@ from app.gateway.model_config.schemas import (
     validate_params,
 )
 from deerflow.config.app_config import AppConfig
+from deerflow.config.model_config import ModelConfig
 from deerflow.persistence.media_pricing.model import MediaPricingRow
 from deerflow.persistence.model_channel.model import (
     REGISTRY_VERSION_KEY,
@@ -588,7 +589,19 @@ class ModelConfigStore:
     # ── 绑定 ────────────────────────────────────────────────────────────────
 
     async def _validate_binding(
-        self, session: AsyncSession, channel: ModelChannelRow, *, exclude_id: str | None, capability: str, name: str, upstream_model: str, params: dict | None, is_system_default: bool, fallback_binding_id: str | None, enabled: bool
+        self,
+        session: AsyncSession,
+        channel: ModelChannelRow,
+        *,
+        exclude_id: str | None,
+        capability: str,
+        name: str,
+        upstream_model: str,
+        params: dict | None,
+        is_system_default: bool,
+        fallback_binding_id: str | None,
+        enabled: bool,
+        previous_model: str | None = None,
     ) -> dict[str, Any]:
         if capability not in CAPABILITIES:
             raise InvalidInput("unknown_capability", "未知能力。", details={"capabilities": list(CAPABILITIES)})
@@ -611,13 +624,15 @@ class ModelConfigStore:
             raise InvalidInput("invalid_upstream_model", "上游模型 / 音色 id 不能为空、不能含空白，最长 128 个字符。")
         siblings = (await session.execute(sa.select(CapabilityBindingRow))).scalars().all()
         if capability == CAPABILITY_LLM:
-            # 注册名与 provider model id 全库唯一（含停用的绑定）：别名碰撞会让整组退出计费映射
+            # 注册名与 provider model id 全库唯一（含停用的绑定）：别名碰撞会让整组退出计费映射。
+            # 存量例外：yaml 里本来就有两个注册名共用一个 model 时，seed 后这两条改名 / 改参数照常放行——
+            # 只拦「新挂上」或「改成」一个已被占用的 model（``previous_model`` 是这条绑定原来的 model）
             for other in siblings:
                 if other.id == exclude_id or other.capability != CAPABILITY_LLM:
                     continue
                 if other.name == clean_name:
                     raise Conflict("name_taken", f"注册名 {clean_name!r} 已被另一条对话模型绑定占用。")
-                if other.upstream_model == clean_model:
+                if other.upstream_model == clean_model and clean_model != previous_model:
                     raise Conflict("model_taken", f"provider model {clean_model!r} 已被绑定 {other.name!r} 使用；同一 model 不能挂两个注册名。")
         if enabled and capability in ("image", "video"):
             # 每个 provider 槽位只挂一个账号（启动快照里一个槽位只有一组端点 / 密钥 / 模型字段）
@@ -750,7 +765,7 @@ class ModelConfigStore:
                 "is_system_default": bool(patch.get("is_system_default", row.is_system_default)),
                 "fallback_binding_id": patch.get("fallback_binding_id", row.fallback_binding_id),
             }
-            clean = await self._validate_binding(session, channel, exclude_id=row.id, capability=row.capability, enabled=enabled, **merged)
+            clean = await self._validate_binding(session, channel, exclude_id=row.id, capability=row.capability, enabled=enabled, previous_model=row.upstream_model, **merged)
             before = (await self._binding_views(session, [row]))[0]
             if row.enabled and not enabled:
                 if row.capability == CAPABILITY_LLM:
@@ -940,21 +955,35 @@ class ModelConfigStore:
         raw_yaml = load_raw_yaml() if raw_yaml is None else raw_yaml
         raw_models = [item for item in (raw_yaml.get("models") or []) if isinstance(item, dict) and item.get("name")]
         warnings: list[str] = []
-        resolved = {model.name: model for model in config.models}
+        resolved: dict[str, ModelConfig] = {}
+        for model in config.models:
+            # 同名多次出现时取第一条：运行时 ``get_model_config(name)`` 取到的也是第一条
+            resolved.setdefault(model.name, model)
         try:
             async with self._write() as session:
                 # 标记检查也在写事务里再做一次：多实例同时首启时，外层检查与这里之间可能已被别的实例抢先落库。
                 # 本事务此时还没写任何一行，直接放弃即可（真在提交时撞上标记主键，整批也会回滚，不会写重）
                 if await session.get(ModelRegistryMetaRow, SEED_MARKER_KEY) is not None:
                     raise _AlreadySeeded
+                # baseline 的 name 是唯一键：重复出现的注册名只留第一条原始条目
+                first_seen: set[str] = set()
+                unique_models: list[dict[str, Any]] = []
                 for raw in raw_models:
+                    if raw["name"] in first_seen:
+                        warnings.append(f"注册名 {raw['name']!r} 在 config.yaml 里出现多次，只导入第一条")
+                        continue
+                    first_seen.add(raw["name"])
+                    unique_models.append(raw)
+                for raw in unique_models:
                     session.add(ModelRegistryBaselineRow(name=raw["name"], entry_json=_baseline_entry(raw)))
                 # 渠道按（凭据引用, 端点）分组：同一把 key + 同一网关的模型共用一个渠道
-                groups: dict[tuple[str, str], tuple[str, ModelChannelRow | None]] = {}
+                groups: dict[tuple[Any, ...], tuple[str, ModelChannelRow | None]] = {}
+                # 渠道 id → 该渠道下已挂的上游模型
+                group_models: dict[str, set[str]] = {}
                 channels: list[ModelChannelRow] = []
                 bindings: list[CapabilityBindingRow] = []
                 names_taken: set[str] = set()
-                for index, raw in enumerate(raw_models):
+                for index, raw in enumerate(unique_models):
                     name = raw["name"]
                     model_cfg = resolved.get(name)
                     if model_cfg is None:
@@ -965,7 +994,13 @@ class ModelConfigStore:
                     if key_ref and env_var is None:
                         warnings.append(f"模型 {name!r} 的 api_key 不是 env 引用，未复制密钥：请在模型渠道里为它补一条凭据")
                     endpoint = next((value for value in (getattr(model_cfg, key, None) for key in _ENDPOINT_KEYS) if value), None)
-                    group_key = (env_var or ("__none__" if not key_ref else "__literal__"), endpoint or "")
+                    upstream_model = getattr(model_cfg, "model", None) or raw.get("model") or name
+                    group_key: tuple[Any, ...] = (env_var or ("__none__" if not key_ref else "__literal__"), endpoint or "")
+                    # 绑定表上 (channel_id, capability, upstream_model) 是唯一索引：同一渠道下同 model 的第二个、
+                    # 第三个注册名（如「思考开 / 关」、同一模型的多个预设）要各落到另一个渠道，否则整批回滚、
+                    # 标记不落，每次启动都 seed 失败
+                    while group_key in groups and upstream_model in group_models[groups[group_key][0]]:
+                        group_key = (*group_key, upstream_model)
                     if group_key not in groups:
                         preset, label = _infer_preset(env_var, endpoint)
                         channel_name = label
@@ -1008,14 +1043,16 @@ class ModelConfigStore:
                             session.add(credential)
                             await session.flush()
                         groups[group_key] = (channel.id, channel)
+                        group_models[channel.id] = set()
                     channel_id, channel = groups[group_key]
+                    group_models[channel_id].add(upstream_model)
                     params = _drop_secret_keys({key: value for key, value in model_cfg.model_dump(exclude_unset=True).items() if key not in _LLM_COLUMN_KEYS})
                     binding = CapabilityBindingRow(
                         id=_new_id(),
                         channel_id=channel_id,
                         capability=CAPABILITY_LLM,
                         name=name,
-                        upstream_model=getattr(model_cfg, "model", None) or raw.get("model") or name,
+                        upstream_model=upstream_model,
                         params_json=params or None,
                         priority=index + 1,
                         enabled=True,
