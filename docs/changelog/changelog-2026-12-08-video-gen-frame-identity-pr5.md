@@ -1,6 +1,6 @@
 # Video-gen 帧稳定身份 PR5：重生通道迁到轮次协议，旧机制删除
 
-> **状态**：已执行（2026-12-08；执行计划 `docs/plans/2026-12-08-video-gen-frame-op-identity-plan.md` Task 5；分支 `video-gen-frame-identity-pr5` → main，PR 待开；未部署、未调用付费 API、未跑 live）。
+> **状态**：已执行（2026-12-08；执行计划 `docs/plans/2026-12-08-video-gen-frame-op-identity-plan.md` Task 5；分支 `video-gen-frame-identity-pr5` → main，PR #104，`gh pr merge --rebase` 于 2026-12-08T13:39:36Z 合入，合入 commit `0a659f07`（分支侧的提交哈希是合入前的）；评审三轮，逐轮处置见「评审处置」；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：重生通道（详情页、课程分镜页）改按「帧 id + 本轮 op_id」结案，与 PR4 的预览通道同一套协议；判定入口统一为 `decideOpStep`。按时间戳判代、受理确认窗与闸门、折算窗口、旧后端探测、帧漂移快照全部删除。另含 PR4 评审第 3 轮的 3 条 mock 修复。
 > **关键决策**：重生页本地超时只提示、不删跟踪项（终态到达仍提示一次）；课程分镜页超时静默、不加新文案；「画面是否本轮更新」看帧上的 `regen_mode` + `visual_committed`，不再由前端记账。
 > **影响面**：`api.ts` / `hooks.ts` / `regenTrack.ts` / `previewAll.ts`，删除 `roundSettle.ts`；`video-gen-detail.tsx`、`remotion-course-storyboard.tsx` 与三个透传组件；E2E mock 的重生路由重写；删 1 个模块 + 4 个旧测试文件，迁移 / 精简 12 个既有单测文件。后端未动。
@@ -140,6 +140,18 @@ PR #103（帧身份计划 PR4）的 AI 评审第 3 轮（上限轮）无 `high`�
 
 其余几遍的失败都落在本批没碰过的 spec 上（聊天滚动锚定、落地页展示区版式、新聊天引导的视口与视频数量），每遍是不同的一条、单独重跑大多通过；当时机器 1 分钟负载在 7–24 之间（桌面渲染与别的会话），本批相关的 spec 在夹具修完之后的每一遍里都是通过的。
 
+**第 3 次推送的 CI（PR #104，head `6328b58c`）**：六项全过——`e2e-tests` 11m49s / `frontend-unit-tests` 1m56s / `lint-frontend` 1m18s / `perf-budgets` 1m6s / `review` 3m2s / `quick-checks` 24s。推送前本机的 pre-push 钩子（前端全量单测 + typecheck）通过。
+
+**合入后的终态门禁**（帧身份计划 Task 6 Step 1，跑在 `origin/main` = `0a659f07` 上，串行）
+
+| 命令 | 实际输出关键行 |
+|---|---|
+| `cd backend && make test` | `11241 passed, 108 skipped, 568 warnings in 147.20s (0:02:27)` |
+| `cd frontend && pnpm check` | `✖ 120 problems (0 errors, 120 warnings)`（与基线相同）、`All matched files use Prettier code style!` |
+| `cd frontend && pnpm test` | `Test Files  332 passed (332)` / `Tests  2741 passed (2741)` |
+| `make check`（仓库根） | `All checks passed!` |
+| `python3 scripts/check_docs_convention.py` | `OK 仓库治理约定全过（docs 命名/位置/月度归档/根目录白名单/CLAUDE 指针/测试落位/plan 状态头/backend/docs 形态/二进制禁区门禁/禁区规则镜像一致性）` |
+
 ## 可感知变更
 
 - ① 点「重新生成」遇到网络或 5xx 失败：自动重试 3 次（约 7 秒），全部失败才提示「网络异常，未能确认是否已提交」；两个页面都不再有「正在确认是否已受理 / 请求未送达」的确认窗。
@@ -213,3 +225,23 @@ CI 六项全绿（`e2e-tests` 12m20s / `frontend-unit-tests` 2m57s / `lint-front
 | 改动 | 证据 |
 |---|---|
 | mock 整盘替换时在途登记跟着盘面走（#1） | 自证 E2E 补一段「重写夹具后同一帧的 POST 重新开轮」，先在未修的 mock 上跑红：`status` 期望 `started`、实际 `already_running`，`op_id` 还是上一轮的 `op-after-reject`。修后通过，三个帧 spec 回归 `31 passed`（含「预览在途时删帧、结果落原帧」那条——仍在 running 的那一轮没有被误清） |
+
+### 第 3 轮（head `6328b58c`，评审上限轮）
+
+CI 六项全绿（`e2e-tests` 11m49s / `frontend-unit-tests` 1m56s / `lint-frontend` 1m18s / `perf-budgets` 1m6s / `review` 3m2s / `quick-checks` 24s），PR 状态 CLEAN。`OpenCodeReview` 报 13 条：没有 `high`，1 条 `medium`、10 条 `low`，另有 2 条与前轮重叠被跳过。按评审上限规则以「无 `high` + CI 绿」合入，没有再推：本轮起只有 `high` 必修，`medium` 需要一个新的收口规则与新用例，`low` 多为前两轮的复现。
+
+| # | 级别 | 位置 | 发现 | 处置 |
+|---|---|---|---|---|
+| 1 | medium | `video-gen-detail.tsx` 结案 effect 的 `timeout` 分支 | 超时后保留的条目里，「请求从未到达服务端」的那一类（`op.round` 一直为 null）在 `decideOpStep` 里永远落到 `wait`：条目累积，批量配音期间轮询条件恒真，`adoptableRunning` 因「已跟踪」跳过该帧 | 登记 backlog：与前两轮的 #1 / #2 是同一条（释放后的保留需要收口规则）。没有按建议改成「超时且 round 为 null 就 forget」——那会把第 1 轮刚修的「批量配音排队帧超时后仍跟到终态」再丢掉（批量期间 D11 接回整块被跳过） |
+| 2 | low | `hooks.ts` `retryDelay` 兜底 | 走不到（第 2 轮 #10 复现） | 登记 backlog（同一条） |
+| 3 | low | `mock-video-api.ts` 两个 handler 的 `reject`、两个队列的消费逻辑 | 重复（第 2 轮 #4 复现） | 登记 backlog（同一条） |
+| 4 | low | `mock-video-api.ts` 重生路由 storyboard 不存在的分支 | 被拒的请求无从定位帧，未绑定的排队终态被保留 | 登记 backlog |
+| 5 | low | `mock-video-api.ts` drop 分支 | 记录了客户端从未收到的 202（PR #103 第 1 轮 #5 复现） | 登记 backlog（同一条） |
+| 6 | low | `mock-video-api.ts` GET storyboard 的 `entry.round ??= f.regen_round ?? null` | 夹具播种的 running 帧没有 `regen_round` 时，排队终态保持未绑定，与「一条排队终态只属于一轮」的注释不完全一致 | 登记 backlog（与 #4 合并） |
+| 7 | low | `hooks.ts` `useRegenVars` | 称在 `frontend/src` 内没有调用点、是死导出 | **不成立**：三个透传组件都在用（`remotion-course-frame-ops.tsx`、`remotion-course-asset-area.tsx`、`video-gen-frame-ops-panel.tsx`），knip 也没有报 |
+| 8 | low | `video-gen-detail.tsx` 结案 effect 的依赖数组 | `regenPending` 已不在 effect 体内读取（第 2 轮 #9 复现） | 登记 backlog（同一条） |
+| 9 | low | `remotion-course-storyboard.tsx` `f.regen_mode != null` | 称违反项目对 `==` / `!=` 的禁令，且与详情页的显式写法不一 | **不改**：`frontend/AGENTS.md` 与 eslint 配置里没有这条规定。「两页统一写法」记进 backlog |
+| 10 | low | 两页结案 effect 的接回与分发脚手架 | 逐行同构（第 2 轮 #8 复现） | 登记 backlog（同一条） |
+| 11 | low | 同 #8（评审更正路径后的重复） | — | 同 #8 |
+
+三轮的处置评论：PR #104 的 issue 评论（每轮推送后各一条）。
