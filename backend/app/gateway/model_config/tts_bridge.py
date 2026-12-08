@@ -37,6 +37,8 @@ RETRY_ATTEMPTS = 3
 RETRY_WAIT_SECONDS = 2.0
 VIMAX_CHANNEL_VOICE_ERROR = "ViMax 视频暂不支持渠道音色，请改选豆包音色或克隆音色"
 _ERROR_EXCERPT = 200
+#: 「调用方没传这个参数」——转发时要和不传区分开
+_UNSET: Any = object()
 
 
 class TTSChannelError(RuntimeError):
@@ -169,21 +171,24 @@ async def synthesize(
     voice_id: str = DEFAULT_VOICE_ID,
     speed: float = 1.0,
     output_path: str,
-    section_id: str | None = None,
-    emotion: str | None = None,
+    section_id: str | None = _UNSET,
+    emotion: str | None = _UNSET,
 ) -> TTSResult:
     """与 ``orchestration.tts.synthesize`` 同签名、同结果：渠道音色在这里合成，豆包与克隆原样转发。
 
-    经模块属性调用原路径：既有用例与 conftest 打在 ``orchestration.tts.synthesize`` 上的桩照常生效。
+    经模块属性调用原路径：既有用例与 conftest 打在 ``orchestration.tts.synthesize`` 上的桩照常生效——所以
+    **没传的可选参数不往下传**（与 service 调用点的条件 kwargs 同一个约定）：那些桩的签名是窄的，多带一个
+    ``section_id=None`` 就 ``TypeError``。
     """
     target = channel_voice_target(voice_id)
     if target is None:
         from app.gateway.video_gen.orchestration import tts
 
-        return await tts.synthesize(text, voice_id=voice_id, speed=speed, output_path=output_path, section_id=section_id, emotion=emotion)
+        forwarded = {key: value for key, value in (("section_id", section_id), ("emotion", emotion)) if value is not _UNSET and value is not None}
+        return await tts.synthesize(text, voice_id=voice_id, speed=speed, output_path=output_path, **forwarded)
 
     audio_format = Path(output_path).suffix.lstrip(".").lower() or "mp3"
-    speech = await _synthesize_with_retry(target, text, speed=speed, output_format=audio_format, section_id=section_id, emotion=emotion)
+    speech = await _synthesize_with_retry(target, text, speed=speed, output_format=audio_format, section_id=None if section_id is _UNSET else section_id, emotion=None if emotion is _UNSET else emotion)
     Path(output_path).write_bytes(speech.audio)
     from app.gateway.video_gen.orchestration import tts
 
