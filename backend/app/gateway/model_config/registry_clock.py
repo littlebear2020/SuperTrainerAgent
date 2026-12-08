@@ -166,13 +166,19 @@ async def _read_version(session_factory: async_sessionmaker[AsyncSession]) -> in
 
 async def _build(session_factory: async_sessionmaker[AsyncSession], baseline: AppConfig) -> RegistrySnapshot:
     try:
-        return await build_registry_snapshot(session_factory, baseline, startup_video_gen=_state.startup_video_gen)
+        return await build_registry_snapshot(
+            session_factory,
+            baseline,
+        )
     except RegistryBuildError as exc:
         if exc.code != "not_seeded":
             raise
     # 库从没导入过名册：启动期的 seed 可能失败过（当时库不可用）。补种一次再建，运行时才不会永远停在 yaml 基线
     await seed_on_startup(baseline)
-    return await build_registry_snapshot(session_factory, baseline, startup_video_gen=_state.startup_video_gen)
+    return await build_registry_snapshot(
+        session_factory,
+        baseline,
+    )
 
 
 def _record_failure(code: str, message: str) -> None:

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import secrets as pysecrets
+import traceback
 
 import pytest
 import pytest_asyncio
@@ -288,6 +289,42 @@ async def test_binding_level_endpoint_overrides_the_channel_endpoint(store: Mode
 
 
 @pytest.mark.asyncio
+async def test_an_endpoint_written_as_api_base_in_the_binding_params_is_normalized_too(store: ModelConfigStore) -> None:
+    """端点在 yaml 名册里就有两种写法（``_ENDPOINT_KEYS``）。绑定参数里写成 ``api_base`` 的也要取出来当端点：
+    留在参数里的 ``api_base`` 会和补进去的 ``base_url`` 一起上 provider 构造函数，走哪个取决于 provider 吃哪个键。"""
+    config = await _seeded(store, {"models": [_model("m-a", "up-a"), _model("m-b", "up-b"), _model("m-c", "up-c")]})
+    second, third = (await store.list_bindings("llm"))[1:3]
+    await store.update_binding(second["id"], version=second["version"], patch={"params": {**second["params"], "api_base": "https://proxy.example/v1"}})
+    await store.update_binding(third["id"], version=third["version"], patch={"params": {**third["params"], "api_base": "https://ignored.example/v1", "base_url": "https://explicit.example/v1"}})
+
+    snapshot = await build_registry_snapshot(get_session_factory(), config)
+
+    assert _by_name(snapshot)["m-b"].base_url == "https://proxy.example/v1", "api_base 写的端点被采纳"
+    assert "api_base" not in _by_name(snapshot)["m-b"].model_dump(), "不再与 base_url 并存"
+    assert _by_name(snapshot)["m-c"].base_url == "https://explicit.example/v1", "两个都写时 base_url 优先"
+    assert "api_base" not in _by_name(snapshot)["m-c"].model_dump()
+
+
+@pytest.mark.asyncio
+async def test_an_invalid_entry_names_its_bad_fields_without_chaining_the_raw_validation_error(store: ModelConfigStore, yaml_key_env: str) -> None:
+    """pydantic 的 ValidationError 连着输入字典（里面有 ``api_key``）：不挂在异常链上，免得哪天有人用 ``exc_info``
+    记它时把密钥写进日志。管理员要看的「哪个字段不合法」写进消息本身。"""
+    config = await _seeded(store, {"models": [_model("m-a", "up-a")]})
+    binding = (await store.list_bindings("llm"))[0]
+    # 绕过写入口造出一条物化后不合法的参数：档位里有个不存在的值
+    await _raw(f"""UPDATE capability_bindings SET params_json = '{{"modes": ["not-a-mode"]}}' WHERE id = '{binding["id"]}'""")
+
+    with pytest.raises(RegistryBuildError) as exc:
+        await build_registry_snapshot(get_session_factory(), config)
+
+    assert exc.value.code == "invalid_entry"
+    assert "modes" in str(exc.value), "哪一行不合法要能从消息里看出来"
+    assert (exc.value.__cause__, exc.value.__suppress_context__) == (None, True), "原始异常不挂在链上"
+    rendered = "".join(traceback.format_exception(exc.value))
+    assert "not-a-mode" not in rendered and yaml_key_env not in rendered, "输入值与密钥都不进异常的文本"
+
+
+@pytest.mark.asyncio
 async def test_encrypted_credential_that_no_longer_decrypts_skips_the_binding(store: ModelConfigStore, monkeypatch: pytest.MonkeyPatch) -> None:
     config = await _seeded(store, {"models": [_model("m-a", "up-a"), _model("m-b", "up-b", endpoint="https://other.example/v1")]})
     monkeypatch.setenv("CREDENTIAL_ENCRYPTION_KEY", pysecrets.token_hex(32))
@@ -395,7 +432,6 @@ async def test_image_and_video_bindings_fold_into_video_gen_fields(store: ModelC
     merged = apply_video_gen(VideoGenConfig(**_VIDEO_GEN), snapshot.video_gen)
     assert (merged.qihu_api_key, merged.qihu_base_url, merged.seedance_video_model) == (yaml_key_env, "https://api.360.cn", "bytedance/seedance-2-0")
     assert (merged.ark_api_key, merged.ai_image_provider) == ("yaml-ark-key", "gpt-image-2"), "没有启用电绑定的槽位沿用 yaml；主选 provider 仍由 yaml 决定"
-    assert snapshot.media_restart_pending is False
 
 
 @pytest.mark.asyncio
@@ -438,21 +474,6 @@ async def test_hardcoded_model_slot_warns_when_upstream_model_differs(store: Mod
 
     assert "qihu_api_key" in snapshot.video_gen, "凭据与端点照常生效"
     assert any("openai/not-the-real-id" in warning for warning in snapshot.warnings), "绑定的 upstream_model 对写死模型的槽位不生效，要明说"
-
-
-@pytest.mark.asyncio
-async def test_media_restart_pending_compares_against_the_startup_snapshot(store: ModelConfigStore) -> None:
-    config = await _seeded(store, {"models": [_model("m-a", "up-a")], "video_gen": _VIDEO_GEN})
-    qihu = await _media_channel(store, "qihu-media", env_var="QIHU_TEST_KEY", base_url="https://api.360.cn")
-    await store.create_binding(channel_id=qihu["id"], capability="image", name="360 image", upstream_model="openai/gpt-image-2", params={"provider": "gpt-image-2"})
-    startup = await build_registry_snapshot(get_session_factory(), config)
-
-    assert (await build_registry_snapshot(get_session_factory(), config, startup_video_gen=dict(startup.video_gen))).media_restart_pending is False
-
-    await store.create_binding(channel_id=qihu["id"], capability="video", name="360 video", upstream_model="bytedance/seedance-2-0", params={"provider": "seedance"})
-
-    snapshot = await build_registry_snapshot(get_session_factory(), config, startup_video_gen=dict(startup.video_gen))
-    assert snapshot.media_restart_pending is True, "生图 / 生视频沿用启动快照：与启动时不一致就是「待重启」"
 
 
 def test_slot_fields_match_the_provider_registry_key_map() -> None:
