@@ -159,6 +159,13 @@ export interface ModelConfigRegistry {
   counts: { channels: number; credentials: number; bindings: number };
   unpriced_bindings: ModelConfigBinding[];
   registry_source: ModelConfigRegistrySource;
+  /** 最近一次名册构建失败的原因与机器码；没有失败过为 null。 */
+  registry_error: string | null;
+  registry_error_code: string | null;
+  /** 生图 / 生视频的改动与进程启动时不一致：沿用启动快照，重启网关才生效。 */
+  media_restart_pending: boolean;
+  /** 物化名册时跳过了什么（解析不出密钥的绑定、悬空的引用…；不含密钥值）。 */
+  materialize_warnings: string[];
   probe_limits: { cooldown_seconds: number; daily_limit: number };
 }
 

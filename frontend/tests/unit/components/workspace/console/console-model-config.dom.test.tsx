@@ -27,6 +27,7 @@ import type {
   ModelConfigChannel,
   ModelConfigForms,
   ModelConfigJsonSchema,
+  ModelConfigRegistry,
 } from "@/core/console/model-config/types";
 import { I18nProvider } from "@/core/i18n/context";
 import { translations } from "@/core/i18n/translations";
@@ -305,6 +306,25 @@ const BINDINGS = [
 
 const CHANNEL = makeChannel();
 
+function makeRegistry(
+  overrides: Partial<ModelConfigRegistry> = {},
+): ModelConfigRegistry {
+  return {
+    registry_version: 4,
+    seeded: true,
+    seed: { warnings: [] },
+    counts: { channels: 1, credentials: 1, bindings: 2 },
+    unpriced_bindings: [BINDINGS[1]!],
+    registry_source: "yaml",
+    registry_error: null,
+    registry_error_code: null,
+    media_restart_pending: false,
+    materialize_warnings: [],
+    probe_limits: { cooldown_seconds: 10, daily_limit: 50 },
+    ...overrides,
+  };
+}
+
 /** 所有语言里某个 console key 的文案：断言「某种语言的文案出现 / 都不出现」，不钉语言。 */
 function labels(
   key: keyof (typeof translations)["zh-CN"]["console"],
@@ -361,15 +381,7 @@ describe("model-config panels", () => {
     vi.clearAllMocks();
     mocks.role = "admin";
     mocks.api.fetchModelConfigForms.mockResolvedValue(FORMS);
-    mocks.api.fetchModelConfigRegistry.mockResolvedValue({
-      registry_version: 4,
-      seeded: true,
-      seed: { warnings: [] },
-      counts: { channels: 1, credentials: 1, bindings: 2 },
-      unpriced_bindings: [BINDINGS[1]!],
-      registry_source: "yaml",
-      probe_limits: { cooldown_seconds: 10, daily_limit: 50 },
-    });
+    mocks.api.fetchModelConfigRegistry.mockResolvedValue(makeRegistry());
     mocks.api.fetchModelChannels.mockResolvedValue({
       channels: [CHANNEL],
       registry_version: 4,
@@ -873,6 +885,61 @@ describe("model-config panels", () => {
     const notice = container.querySelector('[data-testid="mc-notice-error"]');
     expect(notice, "读取失败要有可见提示").not.toBeNull();
     expect(shows("mcRegistryError")).toBe(true);
+  });
+
+  it("降级横幅带原因：管理员要知道名册为什么没从库里读出来", async () => {
+    mocks.api.fetchModelConfigRegistry.mockResolvedValue(
+      makeRegistry({
+        registry_source: "yaml-degraded",
+        registry_error: "系统默认 m-a 的凭据解析不出来（渠道没有启用中的凭据）",
+        registry_error_code: "system_default_unusable",
+      }),
+    );
+    await render(<ConsoleChannelsPanel enabled />);
+
+    expect(
+      one(container, '[data-testid="mc-notice-degraded"]').textContent,
+    ).toContain("凭据解析不出来");
+    expect(
+      container.querySelector('[data-testid="mc-notice-live"]'),
+    ).toBeNull();
+  });
+
+  it("读库正常但最近一次重建失败：说明运行时仍在用上一份名册，并带原因", async () => {
+    mocks.api.fetchModelConfigRegistry.mockResolvedValue(
+      makeRegistry({
+        registry_source: "db",
+        registry_error: "mode_defaults.flash 指不到名册里的模型",
+        registry_error_code: "mode_default_missing",
+      }),
+    );
+    await render(<ConsoleChannelsPanel enabled />);
+
+    expect(
+      container.querySelector('[data-testid="mc-notice-live"]'),
+      "上一份快照还在服务，读库状态照常显示",
+    ).not.toBeNull();
+    expect(
+      one(container, '[data-testid="mc-notice-stale"]').textContent,
+    ).toContain("mode_defaults.flash");
+  });
+
+  it("生图 / 生视频待重启、物化时有绑定被跳过：都摆在面板顶部", async () => {
+    mocks.api.fetchModelConfigRegistry.mockResolvedValue(
+      makeRegistry({
+        registry_source: "db",
+        media_restart_pending: true,
+        materialize_warnings: [
+          "对话模型 m-bare 未进运行时名册：渠道没有启用中的凭据。",
+        ],
+      }),
+    );
+    await render(<ConsoleChannelsPanel enabled />);
+
+    expect(shows("mcMediaRestartPending")).toBe(true);
+    expect(
+      one(container, '[data-testid="mc-notice-materialize"]').textContent,
+    ).toContain("m-bare");
   });
 
   it("表单 schema 读取失败：显示错误与重试，不渲染成「还没有渠道」的空态", async () => {
