@@ -273,17 +273,24 @@ describe("高级参数 JSON 区", () => {
     });
   });
 
-  it("isSecretLikeKey 按 snake_case 分段命中，不误伤普通参数", () => {
+  it("isSecretLikeKey 与后端 secrets._SECRET_SEGMENTS 同口径：只按下划线分段，段集合一致", () => {
     for (const key of [
       "api_key",
       "OPENAI_API_KEY",
       "password",
-      "access-key",
       "client_secret",
+      "signing_private_key",
     ]) {
       expect(isSecretLikeKey(key), key).toBe(true);
     }
-    for (const key of ["max_tokens", "top_p", "monkey", "temperature"]) {
+    // 带连字符的键后端放行：前端若拦，管理员会遇到「表单不让填、后端其实收」的分叉
+    for (const key of [
+      "access-key",
+      "max_tokens",
+      "top_p",
+      "monkey",
+      "temperature",
+    ]) {
       expect(isSecretLikeKey(key), key).toBe(false);
     }
   });

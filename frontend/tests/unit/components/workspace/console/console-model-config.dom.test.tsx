@@ -603,6 +603,32 @@ describe("model-config panels", () => {
     });
   });
 
+  it("新建渠道：协议族下拉默认显示的那一项就是提交值，不是空串", async () => {
+    await render(<ConsoleChannelsPanel enabled />);
+    await click('[data-testid="mc-channel-new"]');
+    const select = one<HTMLSelectElement>(
+      container,
+      '[data-testid="mc-field-family"] select',
+    );
+    expect(select.value).toBe("openai_chat");
+
+    await act(async () => {
+      setValue(
+        one<HTMLInputElement>(
+          container,
+          '[data-testid="mc-channel-name-input"]',
+        ),
+        "gw",
+      );
+    });
+    await click('[data-testid="mc-channel-save"]');
+
+    expect(mocks.api.createModelChannel.mock.calls[0]?.[0]).toMatchObject({
+      name: "gw",
+      protocol_family: "openai_chat",
+    });
+  });
+
   it("env 凭据只提交变量名；加密凭据提交后密钥不留在家 DOM 里", async () => {
     const secret = "fake-" + "abcdefghijklmnop";
     mocks.api.addModelChannelCredential.mockResolvedValue({
