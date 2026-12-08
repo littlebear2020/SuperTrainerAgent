@@ -53,7 +53,16 @@ async def run[T](capability: str, call: Callable[[Adapter], Awaitable[T]], *, ma
         raise CapabilityUnavailable(capability)
     failures: list[tuple[str, AdapterError]] = []
     for index, target in enumerate(targets):
-        adapter = adapters.build(target)
+        try:
+            adapter = adapters.build(target)
+        except AdapterError as exc:
+            # 组合登记了、adapter 却没接上（分批落地时一头先到；或「不限预设」的组合挑了个没登记的预设）：
+            # 这一条绑定调不了，换下一条——不让它以原始形态穿出、把整个能力带倒。没打上游，不记账
+            failures.append((target.name, exc))
+            logger.warning("model-config: 绑定 %s 不可用（%s），换下一条绑定", target.name, exc)
+            if index + 1 < len(targets):
+                _emit_fallback_event(capability, target, targets[index + 1], exc)
+            continue
         stopwatch = adapter._timed()
         try:
             value = await call(adapter)
