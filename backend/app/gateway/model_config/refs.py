@@ -83,8 +83,11 @@ def _seed_agent_models(seed_dir: Path | None = None) -> list[tuple[str, str | No
         if not entry.is_dir() or not config_file.exists():
             continue
         try:
-            data = yaml.safe_load(config_file.read_text(encoding="utf-8")) or {}
-        except yaml.YAMLError:
+            data = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+        # 读不出来（权限 / 编码）或不是合法 yaml 的那一个跳过：守卫枚举的是源文件，不能因一个坏文件整体失败
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+            continue
+        if not isinstance(data, dict):
             continue
         out.append((entry.name, data.get("model")))
     return out

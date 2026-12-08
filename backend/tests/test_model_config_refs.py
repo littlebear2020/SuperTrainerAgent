@@ -131,6 +131,17 @@ class TestSeedAgents:
         assert mod._seed_agent_models() == [("demo", "seed-m")]
         assert _fields(find_model_references("seed-m", _config())) == ["seed_agent.demo.model"]
 
+    def test_unreadable_or_malformed_seed_agent_config_is_skipped(self, monkeypatch, tmp_path: Path) -> None:
+        """读不出来（权限 / 编码）或不是对象的 seed agent 配置只跳过那一个：停用守卫不能因为一个坏文件整体 500。"""
+        (tmp_path / "binary").mkdir()
+        (tmp_path / "binary" / "config.yaml").write_bytes(b"\xff\xfe\x00model: x")
+        (tmp_path / "list").mkdir()
+        (tmp_path / "list" / "config.yaml").write_text("- a\n- b\n", encoding="utf-8")
+        (tmp_path / "ok").mkdir()
+        (tmp_path / "ok" / "config.yaml").write_text("model: seed-ok\n", encoding="utf-8")
+        monkeypatch.setattr(mod, "SEED_DIR", tmp_path)
+        assert mod._seed_agent_models() == [("ok", "seed-ok")]
+
 
 class TestGuardInputs:
     def test_empty_name_or_missing_config(self) -> None:

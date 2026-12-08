@@ -84,8 +84,9 @@ def auth_headers(channel: dict[str, Any], secret: ResolvedSecret | None) -> dict
 def _excerpt(text: str | None, secret: str | None) -> str:
     if not text:
         return ""
-    flat = " ".join(text.split())[:_EXCERPT]
-    return _TOKEN_SHAPE.sub(r"\1 ***", scrub(flat, [secret]) or "")
+    # 先脱敏再截断：先截断的话，恰好跨在截断点上的密钥会剩下半截，按完整值替换不到
+    clean = _TOKEN_SHAPE.sub(r"\1 ***", scrub(" ".join(text.split()), [secret]) or "")
+    return clean[:_EXCERPT]
 
 
 def _describe(status: int, body: str | None, secret: str | None) -> str | None:
