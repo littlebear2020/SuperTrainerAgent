@@ -1785,6 +1785,42 @@ describe("model-config panels", () => {
     });
   });
 
+  it("编辑当前系统默认绑定时「系统默认」开关锁死：后端不允许直接摘掉默认，提交体恒为 true", async () => {
+    mocks.api.patchCapabilityBinding.mockResolvedValue({
+      ...BINDINGS[0]!,
+      name: "m-renamed",
+      version: 2,
+    });
+    await render(<ConsoleCapabilitiesPanel enabled />);
+    await click('[data-testid="mc-binding-edit-b1"]');
+    const toggle = one<HTMLInputElement>(
+      container,
+      '[data-testid="mc-binding-default-input"]',
+    );
+    expect(
+      toggle.disabled,
+      "摘掉默认要先在另一条启用的绑定上「设为默认」，这里改了后端也只会拒绝整次保存",
+    ).toBe(true);
+    expect(toggle.checked).toBe(true);
+
+    // 开关锁死不影响同一张表单里的其他修改
+    await act(async () => {
+      setValue(
+        one<HTMLInputElement>(
+          container,
+          '[data-testid="mc-binding-name-input"]',
+        ),
+        "m-renamed",
+      );
+    });
+    await click('[data-testid="mc-binding-save"]');
+    expect(mocks.api.patchCapabilityBinding.mock.calls[0]?.[1]).toMatchObject({
+      version: BINDINGS[0]!.version,
+      name: "m-renamed",
+      is_system_default: true,
+    });
+  });
+
   it("「保存后探活」的探活请求本身出错：明确告知绑定已创建但保持停用", async () => {
     mocks.api.createCapabilityBinding.mockResolvedValue(
       makeBinding("b3", { priority: 3, enabled: false, version: 1 }),
