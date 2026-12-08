@@ -1,0 +1,381 @@
+/**
+ * Schema 驱动表单的纯逻辑（model-config 批次 1a）。
+ *
+ * 后端用 pydantic `model_json_schema()` 导出参数 schema：`str | None` 输出成
+ * `anyOf: [{…}, {type: "null"}]`，`Literal` 输出成 `enum`，`list[Literal]` 输出成
+ * `items.enum`。这里的夹具照这个形态手写，钉住前端对它的解读。
+ */
+
+import { describe, expect, it } from "vitest";
+
+import {
+  buildParams,
+  channelsForCapability,
+  combosForChannel,
+  describeChanges,
+  describeParams,
+  extraKeysText,
+  initialParams,
+  isSecretLikeKey,
+  listSchemaFields,
+  movedId,
+  parseExtraJson,
+} from "@/core/console/model-config/schema-form";
+import type { SchemaField } from "@/core/console/model-config/schema-form";
+import type {
+  ModelConfigChannel,
+  ModelConfigForms,
+  ModelConfigJsonSchema,
+} from "@/core/console/model-config/types";
+
+/** 按名字取字段；schema 里没有就抛，避免把「字段被改名」漏成 undefined 上的空断言。 */
+function field(schema: ModelConfigJsonSchema, name: string): SchemaField {
+  const found = listSchemaFields(schema).find((item) => item.name === name);
+  if (!found) throw new Error(`schema has no field ${name}`);
+  return found;
+}
+
+const LLM_SCHEMA: ModelConfigJsonSchema = {
+  type: "object",
+  additionalProperties: true,
+  required: [],
+  properties: {
+    use: {
+      type: "string",
+      default: "deerflow.models.patched_openai:PatchedChatOpenAI",
+      minLength: 1,
+    },
+    display_name: {
+      anyOf: [{ type: "string", maxLength: 64 }, { type: "null" }],
+      default: null,
+    },
+    modes: {
+      type: "array",
+      items: { type: "string", enum: ["flash", "standard", "ultra"] },
+    },
+    supports_vision: { type: "boolean", default: false },
+    when_thinking_enabled: {
+      anyOf: [{ type: "object", additionalProperties: true }, { type: "null" }],
+      default: null,
+    },
+    pricing: {
+      anyOf: [{ type: "object", additionalProperties: true }, { type: "null" }],
+      default: null,
+    },
+    base_url: { anyOf: [{ type: "string" }, { type: "null" }], default: null },
+  },
+};
+
+const TTS_SCHEMA: ModelConfigJsonSchema = {
+  type: "object",
+  additionalProperties: true,
+  required: ["gender"],
+  properties: {
+    locale: { type: "string", default: "zh-CN" },
+    gender: { type: "string", enum: ["male", "female"] },
+    speed_ratio: { type: "number", default: 1.0, minimum: 0.5, maximum: 2.0 },
+  },
+};
+
+describe("listSchemaFields: pydantic JSON Schema → 可渲染字段", () => {
+  it("把 anyOf(str|null) 解成文本框、Literal 解成下拉、list[Literal] 解成多选", () => {
+    const use = field(LLM_SCHEMA, "use");
+    expect(use.kind).toBe("text");
+    expect(use.defaultValue).toBe(
+      "deerflow.models.patched_openai:PatchedChatOpenAI",
+    );
+    expect(field(LLM_SCHEMA, "display_name").kind).toBe("text");
+    expect(field(LLM_SCHEMA, "modes")).toMatchObject({
+      kind: "multi-enum",
+      options: ["flash", "standard", "ultra"],
+    });
+    expect(field(LLM_SCHEMA, "supports_vision").kind).toBe("boolean");
+    expect(field(LLM_SCHEMA, "when_thinking_enabled").kind).toBe("json");
+    expect(field(LLM_SCHEMA, "pricing").kind).toBe("json");
+  });
+
+  it("读出 enum / 数字边界 / required", () => {
+    expect(field(TTS_SCHEMA, "locale").kind).toBe("text");
+    expect(field(TTS_SCHEMA, "gender")).toMatchObject({
+      kind: "enum",
+      required: true,
+      options: ["male", "female"],
+    });
+    const speed = field(TTS_SCHEMA, "speed_ratio");
+    expect(speed).toMatchObject({
+      kind: "number",
+      minimum: 0.5,
+      maximum: 2,
+      defaultValue: 1,
+    });
+  });
+
+  it("没有 properties 的 schema 得到空清单而不是报错", () => {
+    expect(listSchemaFields({ type: "object" })).toEqual([]);
+  });
+});
+
+describe("表单值 → params", () => {
+  it("初值取 schema 默认值，多选字段给空数组，再叠加已有 params", () => {
+    const values = initialParams(LLM_SCHEMA, {
+      modes: ["flash"],
+      supports_vision: true,
+    });
+    expect(values.use).toBe("deerflow.models.patched_openai:PatchedChatOpenAI");
+    expect(values.modes).toEqual(["flash"]);
+    expect(values.supports_vision).toBe(true);
+    expect(values.display_name).toBeNull();
+    expect(initialParams(TTS_SCHEMA).speed_ratio).toBe(1);
+  });
+
+  it("等于默认值或留空的声明字段不提交（后端 exclude_unset）", () => {
+    const values = initialParams(LLM_SCHEMA, {
+      modes: ["flash"],
+      display_name: "快速",
+    });
+    expect(buildParams(LLM_SCHEMA, values)).toEqual({
+      modes: ["flash"],
+      display_name: "快速",
+    });
+  });
+
+  it("显式改成非默认值、false、0 都保留", () => {
+    const values = {
+      ...initialParams(LLM_SCHEMA),
+      supports_vision: true,
+      use_responses_api: false,
+      max_tokens: 0,
+    };
+    expect(buildParams(LLM_SCHEMA, values)).toEqual({
+      supports_vision: true,
+      use_responses_api: false,
+      max_tokens: 0,
+    });
+  });
+
+  it("高级参数里的空值剔除，非空值原样进 params", () => {
+    const values = {
+      ...initialParams(TTS_SCHEMA, null),
+      temperature: 0.3,
+      note: "",
+      extra_body: { a: 1 },
+    };
+    expect(buildParams(TTS_SCHEMA, values)).toEqual({
+      temperature: 0.3,
+      extra_body: { a: 1 },
+    });
+  });
+});
+
+describe("高级参数 JSON 区", () => {
+  it("只展示 schema 未声明的键", () => {
+    const text = extraKeysText(LLM_SCHEMA, {
+      ...initialParams(LLM_SCHEMA),
+      max_tokens: 10,
+      use: "x",
+    });
+    expect(JSON.parse(text)).toEqual({ max_tokens: 10 });
+    expect(extraKeysText(LLM_SCHEMA, initialParams(LLM_SCHEMA))).toBe("");
+  });
+
+  it("合法对象通过", () => {
+    expect(parseExtraJson(LLM_SCHEMA, '{"max_tokens": 4096}')).toEqual({
+      ok: true,
+      extra: { max_tokens: 4096 },
+    });
+  });
+
+  it("不是对象 / 不是 JSON → invalid", () => {
+    expect(parseExtraJson(LLM_SCHEMA, "[1, 2]")).toMatchObject({
+      ok: false,
+      reason: "invalid",
+    });
+    expect(parseExtraJson(LLM_SCHEMA, "{oops")).toMatchObject({
+      ok: false,
+      reason: "invalid",
+    });
+    expect(parseExtraJson(LLM_SCHEMA, "")).toMatchObject({
+      ok: false,
+      reason: "invalid",
+    });
+  });
+
+  it("密钥样的键在提交前就被拦下，并点名", () => {
+    const result = parseExtraJson(
+      LLM_SCHEMA,
+      '{"api_key": "x", "access_key": "y", "top_p": 0.9}',
+    );
+    expect(result).toEqual({
+      ok: false,
+      reason: "secret",
+      keys: ["api_key", "access_key"],
+    });
+  });
+
+  it("schema 已声明的键引导回表单字段", () => {
+    expect(parseExtraJson(LLM_SCHEMA, '{"modes": ["ultra"]}')).toEqual({
+      ok: false,
+      reason: "declared",
+      keys: ["modes"],
+    });
+  });
+
+  it("isSecretLikeKey 按 snake_case 分段命中，不误伤普通参数", () => {
+    for (const key of [
+      "api_key",
+      "OPENAI_API_KEY",
+      "password",
+      "access-key",
+      "client_secret",
+    ]) {
+      expect(isSecretLikeKey(key), key).toBe(true);
+    }
+    for (const key of ["max_tokens", "top_p", "monkey", "temperature"]) {
+      expect(isSecretLikeKey(key), key).toBe(false);
+    }
+  });
+});
+
+const FORMS: ModelConfigForms = {
+  capabilities: [],
+  protocol_families: [],
+  presets: [],
+  auth_styles: ["bearer", "raw", "header", "none"],
+  probe_statuses: ["unverified", "pass", "fail"],
+  credential_sources: ["env", "encrypted"],
+  skill_export_env_names: ["QIHU_API_KEY"],
+  master_key_configured: true,
+  combos: [
+    {
+      capability: "llm",
+      protocol_family: "openai_chat",
+      preset: null,
+      label: "对话",
+      notes: [],
+      restart_required: false,
+      params_schema: LLM_SCHEMA,
+      declared_fields: [],
+    },
+    {
+      capability: "tts",
+      protocol_family: "openspeech_tts",
+      preset: "volcengine",
+      label: "火山 TTS",
+      notes: [],
+      restart_required: false,
+      params_schema: TTS_SCHEMA,
+      declared_fields: [],
+    },
+  ],
+};
+
+const channel = (
+  id: string,
+  protocol_family: string,
+  preset: string | null,
+): ModelConfigChannel => ({
+  id,
+  name: id,
+  protocol_family,
+  preset,
+  base_url: null,
+  auth_style: "bearer",
+  enabled: true,
+  extra_json: {},
+  sort_order: 0,
+  version: 1,
+  created_at: null,
+  updated_at: null,
+  created_by: "",
+  updated_by: "",
+  credentials: [],
+});
+
+describe("能力 × 渠道的可建组合", () => {
+  it("任意预设的组合对同协议族的所有渠道开放", () => {
+    expect(
+      combosForChannel(FORMS, channel("a", "openai_chat", "qihu")).map(
+        (combo) => combo.capability,
+      ),
+    ).toEqual(["llm"]);
+  });
+
+  it("绑定预设的组合只对同预设的渠道开放", () => {
+    expect(
+      combosForChannel(FORMS, channel("a", "openspeech_tts", "volcengine")).map(
+        (combo) => combo.capability,
+      ),
+    ).toEqual(["tts"]);
+    expect(
+      combosForChannel(FORMS, channel("b", "openspeech_tts", null)),
+    ).toEqual([]);
+    expect(combosForChannel(FORMS, channel("c", "sse_tts", null))).toEqual([]);
+  });
+
+  it("某能力下只列出撑得住它的渠道", () => {
+    const channels = [
+      channel("chat", "openai_chat", null),
+      channel("tts", "openspeech_tts", "volcengine"),
+      channel("other", "openspeech_tts", "jina"),
+    ];
+    expect(
+      channelsForCapability(FORMS, channels, "tts").map((item) => item.id),
+    ).toEqual(["tts"]);
+    expect(channelsForCapability(FORMS, channels, "search")).toEqual([]);
+  });
+});
+
+describe("表格摘要与重排", () => {
+  it("对话模型摘要看可见模式，留空即不对用户可见", () => {
+    expect(
+      describeParams({
+        capability: "llm",
+        params: { modes: ["flash", "ultra"] },
+      }),
+    ).toEqual({
+      text: "flash / ultra",
+      hidden: false,
+    });
+    expect(describeParams({ capability: "llm", params: {} })).toEqual({
+      text: "",
+      hidden: true,
+    });
+  });
+
+  it("其他能力的摘要看前三个标量参数，跳过 base_url", () => {
+    const summary = describeParams({
+      capability: "tts",
+      params: {
+        locale: "zh-CN",
+        gender: "female",
+        speed_ratio: 1.2,
+        base_url: "https://x",
+        extra: { a: 1 },
+      },
+    });
+    expect(summary.text).toBe("locale=zh-CN · gender=female · speed_ratio=1.2");
+    expect(summary.hidden).toBe(false);
+  });
+
+  it("movedId 返回交换后的完整序列，越界返回 null", () => {
+    const bindings = [{ id: "a" }, { id: "b" }, { id: "c" }];
+    expect(movedId(bindings, 1, -1)).toEqual(["b", "a", "c"]);
+    expect(movedId(bindings, 1, 1)).toEqual(["a", "c", "b"]);
+    expect(movedId(bindings, 0, -1)).toBeNull();
+    expect(movedId(bindings, 2, 1)).toBeNull();
+  });
+
+  it("审计变更压成一行，null 显示为 —", () => {
+    expect(
+      describeChanges({
+        sort_order: [0, 5],
+        name: [null, "360"],
+        order: [
+          ["a", "b"],
+          ["b", "a"],
+        ],
+      }),
+    ).toBe("sort_order: 0 → 5; name: — → 360; order: [a, b] → [b, a]");
+    expect(describeChanges(null)).toBe("");
+  });
+});
