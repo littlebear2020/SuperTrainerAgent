@@ -26,7 +26,6 @@ import type { FrameOpAccepted } from "@/core/video-gen/frameOps";
 import { STORYBOARD_KEY } from "@/core/video-gen/hooks";
 import * as VideoGenHooks from "@/core/video-gen/hooks";
 import type { RegenVars } from "@/core/video-gen/hooks";
-import type { StoryboardData } from "@/core/video-gen/types";
 
 type Reply = { ok: boolean; status: number; json: () => Promise<unknown> };
 type RegenHandler = (
