@@ -5,10 +5,14 @@
 - recompose: 已允许 ready+failed（不动，回归保护）
 """
 
+import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
+
+from app.gateway.video_gen.service import VideoGenService
+from app.gateway.video_gen.storyboard import ensure_frame_ids
 
 
 def _svc_with_task(status: str, task_type: str = "ai_image") -> MagicMock:
@@ -18,14 +22,18 @@ def _svc_with_task(status: str, task_type: str = "ai_image") -> MagicMock:
     svc._expire_stale_running_state = AsyncMock()
     svc._set_regen_state = AsyncMock(return_value="2026-11-29T00:00:00+00:00")  # 路由派发前同步写 running（2026-11-29）
     svc._set_preview_state = AsyncMock(return_value="2026-12-04T00:00:00+00:00")  # 预览路由派发前同步写 running（2026-12-04 D2）
+
+    # 帧身份计划 PR1b：入口先读出帧 id 快照——夹具落盘即带 id，用真实现（已齐 → 只读盘、不取写锁）
+    async def _frame_ids_ready(task_dir, *, guard=None):
+        return await VideoGenService._frame_ids_ready(svc, task_dir, guard=guard)
+
+    svc._frame_ids_ready = _frame_ids_ready
     return svc
 
 
 @pytest.mark.asyncio
 async def test_preview_allowed_on_ready(monkeypatch, tmp_path):
     """ready 任务可预览单帧（不再 409）；异步化（2026-07-21）后返回 started。"""
-    import json
-
     from app.gateway.routers import video_gen as router_mod
 
     svc = _svc_with_task("ready")
@@ -37,6 +45,7 @@ async def test_preview_allowed_on_ready(monkeypatch, tmp_path):
         "config": {"video_type": "ai_image", "width": 1080, "height": 1920},
         "frames": [{"index": 0, "narration": "n0", "image_prompt": "p0"}],
     }
+    ensure_frame_ids(sb)
     (task_dir / "storyboard.json").write_text(json.dumps(sb), encoding="utf-8")
     monkeypatch.setattr(router_mod, "_get_service", lambda req: svc)
     monkeypatch.setattr(router_mod, "get_effective_user_id", lambda: "u1")
@@ -76,7 +85,9 @@ async def test_regenerate_allowed_on_failed(monkeypatch, tmp_path):
     task_dir = tmp_path / "u1" / "tasks" / "t1"
     task_dir.mkdir(parents=True)
     # 202 契约：frame_index 范围校验前移为同步 400，需至少一帧才进入启动分支
-    (task_dir / "storyboard.json").write_text('{"frames":[{"index":0,"narration":"x"}]}')
+    _sb = {"frames": [{"index": 0, "narration": "x"}]}
+    ensure_frame_ids(_sb)  # 帧身份计划 PR1b：受理按帧 id
+    (task_dir / "storyboard.json").write_text(json.dumps(_sb))
     monkeypatch.setattr(router_mod, "_get_service", lambda req: svc)
     monkeypatch.setattr(router_mod, "get_effective_user_id", lambda: "u1")
 

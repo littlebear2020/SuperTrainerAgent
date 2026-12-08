@@ -23,6 +23,8 @@ from fastapi.testclient import TestClient
 
 from app.gateway.routers.video_gen import router
 from app.gateway.video_gen.schemas import CreateVideoRequest
+from app.gateway.video_gen.service import VideoGenService
+from app.gateway.video_gen.storyboard import ensure_frame_ids
 
 _TEST_USER = "test-user-autouse"
 
@@ -404,10 +406,9 @@ def _regen_app(tmp_path, *, frames, task_type="remotion_course", task_status="re
     storage_root = (tmp_path / "storage").resolve()
     task_dir = storage_root / _TEST_USER / "tasks" / "vg_regen1"
     task_dir.mkdir(parents=True, exist_ok=True)
-    (task_dir / "storyboard.json").write_text(
-        json.dumps({"title": "t", "config": {"video_type": task_type, "width": 1920, "height": 1080}, "frames": frames}, ensure_ascii=False),
-        encoding="utf-8",
-    )
+    sb = {"title": "t", "config": {"video_type": task_type, "width": 1920, "height": 1080}, "frames": frames}
+    ensure_frame_ids(sb)  # 帧身份计划 PR1b：重生入口按帧 id 受理，夹具落盘即带 id
+    (task_dir / "storyboard.json").write_text(json.dumps(sb, ensure_ascii=False), encoding="utf-8")
     mock_svc = MagicMock()
     mock_task = MagicMock()
     mock_task.status = task_status
@@ -417,6 +418,12 @@ def _regen_app(tmp_path, *, frames, task_type="remotion_course", task_status="re
     mock_svc._active_tasks = {}
     mock_svc._expire_stale_running_state = AsyncMock()
     mock_svc._set_regen_state = AsyncMock(return_value="2026-11-29T00:00:00+00:00")  # 路由派发前同步写 running（2026-11-29）
+
+    # 帧身份计划 PR1b：入口先读出帧 id 快照——夹具已带 id，用真实现（已齐 → 只读盘、不取写锁）
+    async def _frame_ids_ready(task_dir_, *, guard=None):
+        return await VideoGenService._frame_ids_ready(mock_svc, task_dir_, guard=guard)
+
+    mock_svc._frame_ids_ready = _frame_ids_ready
     app.state.video_gen_service = mock_svc
     return TestClient(app)
 

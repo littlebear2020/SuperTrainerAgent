@@ -9,6 +9,7 @@ import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from _regen_helpers import frame_id
 
 from app.gateway.routers.video_gen import UpdateFrameRequest, update_storyboard_frame
 
@@ -195,7 +196,7 @@ async def test_regen_bg_keeps_pending_when_narration_changed_mid_flight(tmp_path
         return {"frame_index": 0}
 
     svc._regenerate_frame = fake_regen
-    await _regenerate_frame_bg(svc, "vg_race", 0, "u1")
+    await _regenerate_frame_bg(svc, "vg_race", frame_id(task_dir, 0), 0, "u1")  # 帧身份计划 PR1b：状态写回按帧 id
 
     data = json.loads(sb_path.read_text(encoding="utf-8"))
     assert data.get("pending_regen_frames") == [0]  # 保留——修复前被无条件清除

@@ -13,11 +13,13 @@ import asyncio
 import json
 
 import pytest
+from _regen_helpers import frame_id
 from test_frame_regenerate_target_outcome import _make_route_request
 from test_frame_visual_operation_conflicts import (
     _CountingGateProvider,
     _drain,
     _fr,
+    _k,
     _svc,
 )
 
@@ -119,7 +121,7 @@ async def test_retry_clears_old_errors_for_all_frames_in_a_single_write(tmp_path
     orig_update = svc._update_storyboard
     clear_writes: list[int] = []
 
-    async def _spy(target_dir, updater):
+    async def _spy(target_dir, updater, **kwargs):
         if getattr(updater, "__name__", "") == "_clear_old_errors":
 
             def _count_then_clear(d: dict) -> None:
@@ -127,7 +129,7 @@ async def test_retry_clears_old_errors_for_all_frames_in_a_single_write(tmp_path
                 updater(d)
 
             return await orig_update(target_dir, _count_then_clear)
-        return await orig_update(target_dir, updater)
+        return await orig_update(target_dir, updater, **kwargs)
 
     svc._update_storyboard = _spy  # type: ignore[method-assign]
 
@@ -163,9 +165,9 @@ async def test_one_does_not_write_per_frame_state(tmp_path):
     # 空提示词帧的跳过态写入完成后再断言（不靠 sleep 猜时序）
     written = asyncio.Event()
 
-    async def _spy_write_error(task_id, frame_index, user_id, exc):
-        await orig_write_error(task_id, frame_index, user_id, exc)
-        if frame_index == 1:
+    async def _spy_write_error(task_id, fid, user_id, exc, *, op_id):
+        await orig_write_error(task_id, fid, user_id, exc, op_id=op_id)
+        if fid == frame_id(task_dir, 1):  # 帧身份计划 PR1b：写回按帧 id
             written.set()
 
     orig_write_error = svc._write_preview_error
@@ -175,7 +177,7 @@ async def test_one_does_not_write_per_frame_state(tmp_path):
     assert r["status"] == "started"
 
     # 入口检查通过后才启动的画面重生：_one 必须跳过（不调 Provider、不写错误）
-    vg._regen_visual_inflight.add(("rs3_control", 2))
+    vg._regen_visual_inflight.add(_k("rs3_control", task_dir, 2))
 
     await asyncio.wait_for(preview_p.entered_all.wait(), _WAIT)  # 帧 0 与帧 1? 帧 1 为空跳过
     await asyncio.wait_for(written.wait(), _WAIT)
@@ -194,7 +196,7 @@ async def test_one_does_not_write_per_frame_state(tmp_path):
 
     preview_p.release.set()
     await _drain(vg._preview_all_running, "rs3_control")
-    vg._regen_visual_inflight.discard(("rs3_control", 2))
+    vg._regen_visual_inflight.discard(_k("rs3_control", task_dir, 2))
 
 
 # ── ③ 原子性：占住写锁时两个并发 /preview-all 只启动一个循环 ──────────────────
@@ -241,12 +243,12 @@ async def test_frame_skipped_after_clear_restores_old_error(tmp_path):
     calls = {"n": 0}
     restored = asyncio.Event()
 
-    async def _spy(target_dir, updater):
+    async def _spy(target_dir, updater, **kwargs):
         calls["n"] += 1
         if calls["n"] == 1:
             # 写盘期间（_will_dispatch 已算完）并发启动画面重生 → _one 会跳过帧 2
-            vg._regen_visual_inflight.add(("rs3_race", 2))
-        await orig_update(target_dir, updater)
+            vg._regen_visual_inflight.add(_k("rs3_race", task_dir, 2))
+        await orig_update(target_dir, updater, **kwargs)
         if calls["n"] >= 2:
             restored.set()
 
@@ -265,4 +267,4 @@ async def test_frame_skipped_after_clear_restores_old_error(tmp_path):
 
     preview_p.release.set()
     await _drain(vg._preview_all_running, "rs3_race")
-    vg._regen_visual_inflight.discard(("rs3_race", 2))
+    vg._regen_visual_inflight.discard(_k("rs3_race", task_dir, 2))

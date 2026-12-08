@@ -28,15 +28,15 @@ async def test_preview_frame_bg_sets_accounting_context():
         # regen 用例 stub _set_regen_state 的同款模式）。
         _set_preview_state = AsyncMock()
 
-        async def _generate_frame_preview(self, task_id, frame_index, user_id):
+        async def _generate_frame_preview(self, task_id, fid, user_id, *, op_id):  # 按帧 id + 本轮 op_id
             ctx = get_llm_accounting_context()
             seen["ctx"] = (ctx.task_id, ctx.user_id, ctx.domain) if ctx else None
 
     from app.gateway.routers.video_gen import _preview_inflight
 
-    await _preview_frame_bg(_Svc(), "task_x", 3, "user_1")
+    await _preview_frame_bg(_Svc(), "task_x", "f3", "user_1")  # 帧身份计划 PR1b：后台预览按帧 id 受理
     assert seen["ctx"] == ("task_x", "user_1", "video_gen"), "预览生图必须归账到任务（修前 task_id=None）"
-    assert ("task_x", 3) not in _preview_inflight
+    assert ("task_x", "f3") not in _preview_inflight
 
 
 @pytest.mark.asyncio
@@ -46,18 +46,18 @@ async def test_preview_all_bg_sets_accounting_context(tmp_path):
     task_dir = tmp_path / "user_1" / "tasks" / "task_y"
     task_dir.mkdir(parents=True)
     (task_dir / "storyboard.json").write_text(
-        json.dumps({"frames": [{"index": 0, "narration": "x", "image_prompt": "p"}]}),
+        json.dumps({"frames": [{"index": 0, "id": "f0", "narration": "x", "image_prompt": "p"}]}),  # 帧身份计划 PR1b：批量按帧 id 快照
         encoding="utf-8",
     )
 
     class _Svc:
         _storage_dir = str(tmp_path)
 
-        async def _generate_frame_preview(self, task_id, frame_index, user_id):
+        async def _generate_frame_preview(self, task_id, fid, user_id, *, op_id):
             ctx = get_llm_accounting_context()
             seen["ctx"] = (ctx.task_id, ctx.user_id, ctx.domain) if ctx else None
 
-    await _preview_all_bg(_Svc(), "task_y", [0], "user_1")
+    await _preview_all_bg(_Svc(), "task_y", ["f0"], "user_1")
     assert seen["ctx"] == ("task_y", "user_1", "video_gen"), "批量预览的逐帧生图必须归账到任务"
 
 
@@ -83,5 +83,5 @@ async def test_regenerate_frame_bg_sets_accounting_context(tmp_path):
             ctx = get_llm_accounting_context()
             seen["ctx"] = (ctx.task_id, ctx.user_id, ctx.domain) if ctx else None
 
-    await _regenerate_frame_bg(_Svc(), "task_z", 1, "user_1", "all")
+    await _regenerate_frame_bg(_Svc(), "task_z", "f1", 1, "user_1", "all")  # 帧身份计划 PR1b：状态写回按帧 id，内部逻辑按 index
     assert seen["ctx"] == ("task_z", "user_1", "video_gen"), "重生帧的付费调用必须归账到任务"

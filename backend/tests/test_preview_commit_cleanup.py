@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from _regen_helpers import frame_id
 
 
 def _write_storyboard(tmp_path, task_id, frames=None):
@@ -101,7 +102,7 @@ async def test_commit_skipped_when_storyboard_missing_deletes_localized_file_and
     monkeypatch.setattr(ai_image_mod, "_localize_image", _localize_then_delete_sb)
 
     with pytest.raises(PreviewSupersededError) as ei:
-        await svc._generate_frame_preview("pc_missing", 0, "test-user-autouse")
+        await svc._generate_frame_preview("pc_missing", frame_id(task_dir, 0), "test-user-autouse", op_id="op-pc_missing")
 
     assert str(ei.value) == "分镜数据已不存在，本次预览未应用"
     assert not (task_dir / "visuals/img_0000_deadbeef.png").exists(), "未执行路径须删除刚本地化的文件"
@@ -129,7 +130,7 @@ async def test_commit_failure_deletes_localized_file_and_reraises(tmp_path, monk
     svc._update_storyboard = _boom
 
     with pytest.raises(OSError):
-        await svc._generate_frame_preview("pc_raise", 0, "test-user-autouse")
+        await svc._generate_frame_preview("pc_raise", frame_id(task_dir, 0), "test-user-autouse", op_id="op-pc_raise")
 
     assert not (task_dir / "visuals/img_0000_cafebabe.png").exists(), "提交抛错须删除刚本地化的文件"
     svc.repo.add_dirty_frame.assert_not_called()
@@ -161,7 +162,7 @@ async def test_localize_failure_lands_error_keeps_old_visual_and_no_dirty(tmp_pa
 
     monkeypatch.setattr(ai_image_mod, "_localize_image", _localize_none)
 
-    result = await svc._generate_frame_preview("pc_localize_none", 0, "test-user-autouse")
+    result = await svc._generate_frame_preview("pc_localize_none", frame_id(task_dir, 0), "test-user-autouse", op_id="op-pc_localize_none")
 
     frame = _read_frame(task_dir)
     assert result is None, "存本地失败不得返回 URL（调用方按失败处理）"

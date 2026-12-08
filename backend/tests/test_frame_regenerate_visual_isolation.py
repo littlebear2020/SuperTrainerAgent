@@ -10,7 +10,6 @@
 本文件的 ``_UniqueImageProvider`` 按调用序号产出互异字节。
 """
 
-import asyncio
 import base64
 import hashlib
 import json
@@ -18,6 +17,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from _regen_helpers import frame_id, inflight_op
 from test_frame_regenerate_target_outcome import (
     VOICE,
     U,
@@ -111,11 +111,14 @@ async def _regen(svc, task_id: str, idx: int) -> None:  # noqa: ANN001
     """直接调路由 bg（先例 test_frame_regenerate_target_outcome.py:220-236）；finally 清自己登记的 inflight。"""
     from app.gateway.routers.video_gen import _regen_inflight, _regenerate_frame_bg
 
-    _regen_inflight[(task_id, idx)] = asyncio.current_task()
+    task_dir = Path(svc._storage_dir) / U / "tasks" / task_id
+    fid = frame_id(task_dir, idx)  # 帧身份计划 PR1b：在途登记与状态写回按帧 id；bg 内部逻辑仍按 index
+    key = (task_id, fid)
+    _regen_inflight[key] = inflight_op(task_dir, idx)
     try:
-        await _regenerate_frame_bg(svc, task_id, idx, U, mode="visual_only")
+        await _regenerate_frame_bg(svc, task_id, fid, idx, U, mode="visual_only")
     finally:
-        _regen_inflight.pop((task_id, idx), None)
+        _regen_inflight.pop(key, None)
 
 
 # ── Step 1：用户序列 ─────────────────────────────────────────────────────────

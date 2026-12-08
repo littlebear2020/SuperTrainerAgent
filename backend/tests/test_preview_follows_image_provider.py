@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from _regen_helpers import frame_id
 
 from app.gateway.video_gen.config import VideoGenConfig
 from app.gateway.video_gen.providers.base import ImageRef
@@ -87,7 +88,7 @@ async def _run_preview(svc, providers, repo, tmp_path, monkeypatch: pytest.Monke
     # 所以桩必须打在定义模块上；打在 service 模块属性上永远不会生效。
     monkeypatch.setattr("app.gateway.video_gen.visual_sources.ai_image._localize_image", _fake_localize)
     svc._update_storyboard = AsyncMock()
-    await svc._generate_frame_preview("t1", 0, user_id="u")
+    await svc._generate_frame_preview("t1", frame_id(task_dir, 0), user_id="u", op_id="op-t1")  # 帧身份计划 PR1b：按帧 id
     # 防沉默失效：桩没被调到就说明补丁点又漂了（旧版打 service_mod 即如此）。
     assert len(localize_calls) == 1
     assert localize_calls[0]["frame_index"] == 0

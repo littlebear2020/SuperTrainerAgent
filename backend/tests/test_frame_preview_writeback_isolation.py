@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from _regen_helpers import frame_id
 from starlette.datastructures import Headers, UploadFile
 from test_frame_regenerate_target_outcome import VOICE, U, _make_route_request, _make_service, _old_bytes, _route_svc
 
@@ -66,6 +67,11 @@ def _task(status: str) -> MagicMock:
 
 def _dict(task_dir: Path) -> dict:
     return json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
+
+
+def _fid(svc, task_id: str, idx: int) -> str:  # noqa: ANN001
+    """按镜号取盘上帧 id（帧身份计划 PR1b：预览受理 / 写回 / 在途登记一律按帧 id；旧夹具无 id 时就地补齐）。"""
+    return frame_id(Path(svc._storage_dir) / U / "tasks" / task_id, idx)
 
 
 def _frame_dict(task_dir: Path, idx: int) -> dict:
@@ -137,7 +143,7 @@ async def _gated_preview(svc, task_id: str, idx: int = 0) -> asyncio.Task:
     """经路由 bg 发起预览并等到 Provider 已进入（已读盘、持并发闸、生成中挂起）。"""
     from app.gateway.routers.video_gen import _preview_frame_bg
 
-    bg = asyncio.create_task(_preview_frame_bg(svc, task_id, idx, U))
+    bg = asyncio.create_task(_preview_frame_bg(svc, task_id, _fid(svc, task_id, idx), U))
     await svc._providers.make_ai_image(None).entered.wait()
     return bg
 
@@ -158,7 +164,7 @@ async def _queued_preview(monkeypatch, svc, provider: _StubImageProvider, task_i
         return real_get(limit)
 
     monkeypatch.setattr(svc_mod, "_get_preview_sem", _tracked_get)
-    bg = asyncio.create_task(_preview_frame_bg(svc, task_id, idx, U))
+    bg = asyncio.create_task(_preview_frame_bg(svc, task_id, _fid(svc, task_id, idx), U))
     await requested.wait()
     assert provider.calls == [], "预览须在排队：Provider 尚未被调用"
     return bg, sem
@@ -175,7 +181,7 @@ async def test_preview_writes_tagged_file_and_keeps_shared_old_file_for_sibling(
     provider = _StubImageProvider()
     svc = _preview_service(tmp_path, provider)
 
-    await svc._generate_frame_preview("pv_iso_share", 0, U)
+    await svc._generate_frame_preview("pv_iso_share", _fid(svc, "pv_iso_share", 0), U, op_id="op-share")
 
     f0, f1 = _frame_dict(task_dir, 0), _frame_dict(task_dir, 1)
     assert _TAGGED_RE.match(f0["local_visual_path"]), f"目标须落操作专属路径，得到 {f0['local_visual_path']}"
@@ -192,7 +198,7 @@ async def test_preview_deletes_old_file_when_only_target_referenced_it(tmp_path)
     provider = _StubImageProvider()
     svc = _preview_service(tmp_path, provider)
 
-    await svc._generate_frame_preview("pv_iso_solo", 0, U)
+    await svc._generate_frame_preview("pv_iso_solo", _fid(svc, "pv_iso_solo", 0), U, op_id="op-solo")
 
     f = _frame_dict(task_dir, 0)
     assert not (task_dir / "visuals/img_0000.png").exists(), "无其他引用 → 旧文件清理"
@@ -208,7 +214,7 @@ async def test_preview_never_deletes_user_upload_file(tmp_path):
     provider = _StubImageProvider()
     svc = _preview_service(tmp_path, provider)
 
-    await svc._generate_frame_preview("pv_iso_upload", 0, U)
+    await svc._generate_frame_preview("pv_iso_upload", _fid(svc, "pv_iso_upload", 0), U, op_id="op-upload")
 
     assert (task_dir / "visuals/frame_000.png").read_bytes() == upload
     assert _TAGGED_RE.match(_frame_dict(task_dir, 0)["local_visual_path"])

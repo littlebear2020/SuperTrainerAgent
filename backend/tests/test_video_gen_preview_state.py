@@ -14,6 +14,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from _regen_helpers import frame_id
 
 
 def _write_storyboard(tmp_path, task_id, frames=None):
@@ -91,9 +92,9 @@ async def test_preview_route_writes_running_then_bg_completes_done(tmp_path, mon
     real_gen = svc._generate_frame_preview
     observed = {}
 
-    async def _spy(task_id, frame_index, user_id):
+    async def _spy(task_id, fid, user_id, *, op_id):  # 帧身份计划 PR1b：后台预览按帧 id + 本轮 op_id
         observed["during"] = _read_frame(task_dir)
-        return await real_gen(task_id, frame_index, user_id)
+        return await real_gen(task_id, fid, user_id, op_id=op_id)
 
     svc._generate_frame_preview = _spy
 
@@ -108,7 +109,7 @@ async def test_preview_route_writes_running_then_bg_completes_done(tmp_path, mon
     accepted = _read_frame(task_dir)
     assert accepted.get("preview_state") == "running", "路由返回时盘面须已是 running（受理即可见）"
     assert resp["started_at"] == accepted.get("preview_state_at"), "started_at = 受理时写入的 preview_state_at"
-    await asyncio.wait_for(vg._preview_inflight[("vg_done", 0)], 5)
+    await asyncio.wait_for(vg._preview_inflight[("vg_done", frame_id(task_dir, 0))].task, 5)  # 登记键 = (task_id, frame_id)
 
     assert observed["during"].get("preview_state") == "running", "生成期间在途标记必须对前端轮询可见"
     final = _read_frame(task_dir)
@@ -116,7 +117,7 @@ async def test_preview_route_writes_running_then_bg_completes_done(tmp_path, mon
     assert final["visual_url"] == "http://x/new.png"
     assert "preview_error" not in final
     assert final["preview_state_at"] > resp["started_at"], "成功终态刷新 preview_state_at（同格式 ISO 串可直接比大小）"
-    assert ("vg_done", 0) not in vg._preview_inflight
+    assert ("vg_done", frame_id(task_dir, 0)) not in vg._preview_inflight
 
 
 @pytest.mark.asyncio
@@ -135,11 +136,11 @@ async def test_preview_bg_failure_writes_error_and_keeps_old_visual(tmp_path):
     svc._storage_dir = str(tmp_path)
     svc._sb_write_lock = asyncio.Lock()
 
-    async def _boom(task_id, frame_index, user_id):
+    async def _boom(task_id, fid, user_id, *, op_id):
         raise RuntimeError("ark boom")
 
     svc._generate_frame_preview = _boom
-    await vg._preview_frame_bg(svc, "vg_err", 0, "test-user-autouse")
+    await vg._preview_frame_bg(svc, "vg_err", frame_id(task_dir, 0), "test-user-autouse")
 
     f0 = _read_frame(task_dir)
     assert f0["preview_state"] == "error"
@@ -162,7 +163,7 @@ async def test_set_preview_state_running_clears_stale_error(tmp_path):
     svc._storage_dir = str(tmp_path)
     svc._sb_write_lock = asyncio.Lock()
 
-    await svc._set_preview_state("vg_run", 0, "test-user-autouse", "running")
+    await svc._set_preview_state("vg_run", frame_id(task_dir, 0), "test-user-autouse", "running", op_id="op-run")
 
     f0 = _read_frame(task_dir)
     assert f0["preview_state"] == "running"
@@ -180,7 +181,7 @@ async def test_set_preview_state_error_truncates_message(tmp_path):
     svc._storage_dir = str(tmp_path)
     svc._sb_write_lock = asyncio.Lock()
 
-    await svc._set_preview_state("vg_err2", 0, "test-user-autouse", "error", error="x" * 300)
+    await svc._set_preview_state("vg_err2", frame_id(task_dir, 0), "test-user-autouse", "error", error="x" * 300, op_id="op-err")
 
     f0 = _read_frame(task_dir)
     assert f0["preview_state"] == "error"
@@ -222,7 +223,7 @@ async def test_set_preview_state_writes_timestamp(tmp_path):
     svc = VideoGenService.__new__(VideoGenService)
     svc._storage_dir = str(tmp_path)
     svc._sb_write_lock = asyncio.Lock()
-    await svc._set_preview_state("vg_at", 0, "test-user-autouse", "running")
+    await svc._set_preview_state("vg_at", frame_id(task_dir, 0), "test-user-autouse", "running", op_id="op-at")
     f0 = _read_frame(task_dir)
     assert f0["preview_state"] == "running"
     from datetime import datetime
@@ -266,13 +267,13 @@ async def test_expire_stale_running_state_resets_on_post_entry(tmp_path):
     svc._sb_write_lock = asyncio.Lock()
 
     task_dir = _write_storyboard_running(tmp_path, "vg_stale", 20)
-    await svc._expire_stale_running_state("vg_stale", 0, "test-user-autouse", state_key="preview_state", error_key="preview_error", message=STALE_PREVIEW_RESET_MESSAGE)
+    await svc._expire_stale_running_state("vg_stale", frame_id(task_dir, 0), "test-user-autouse", state_key="preview_state", error_key="preview_error", message=STALE_PREVIEW_RESET_MESSAGE)
     f0 = _read_frame(task_dir)
     assert f0["preview_state"] == "error"
     assert f0["preview_error"] == "预览中断，请重试"
 
     task_dir2 = _write_storyboard_running(tmp_path, "vg_fresh", 5)
-    await svc._expire_stale_running_state("vg_fresh", 0, "test-user-autouse", state_key="preview_state", error_key="preview_error", message=STALE_PREVIEW_RESET_MESSAGE)
+    await svc._expire_stale_running_state("vg_fresh", frame_id(task_dir2, 0), "test-user-autouse", state_key="preview_state", error_key="preview_error", message=STALE_PREVIEW_RESET_MESSAGE)
     assert _read_frame(task_dir2)["preview_state"] == "running"
 
 

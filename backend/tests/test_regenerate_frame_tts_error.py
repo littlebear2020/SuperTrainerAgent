@@ -4,6 +4,7 @@
 import json
 
 import pytest
+from _regen_helpers import frame_id
 
 from app.gateway.video_gen.storyboard import Storyboard, StoryboardConfig, StoryboardFrame
 
@@ -45,7 +46,7 @@ async def test_regen_tts_runtime_error_goes_to_regen_state(tmp_path):
     svc.repo.add_dirty_frame = AsyncMock()
     svc._regenerate_frame = AsyncMock(side_effect=RuntimeError("doubao TTS failed"))
 
-    await _regenerate_frame_bg(svc, "vg_a5", 0, "u1")  # 不 raise
+    await _regenerate_frame_bg(svc, "vg_a5", frame_id(task_dir, 0), 0, "u1")  # 不 raise（帧身份计划 PR1b：状态写回按帧 id）
 
     data = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
     assert data["frames"][0]["regen_state"] == "error"
@@ -71,7 +72,7 @@ async def test_regen_connection_error_goes_to_regen_state(tmp_path):
     svc.repo.add_dirty_frame = AsyncMock()
     svc._regenerate_frame = AsyncMock(side_effect=OSError("Cannot connect to speech.platform.bing.com:443"))
 
-    await _regenerate_frame_bg(svc, "vg_a5b", 0, "u1")
+    await _regenerate_frame_bg(svc, "vg_a5b", frame_id(task_dir, 0), 0, "u1")
 
     data = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
     assert data["frames"][0]["regen_state"] == "error"

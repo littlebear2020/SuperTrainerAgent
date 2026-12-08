@@ -14,9 +14,10 @@ import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
+from _regen_helpers import inflight_op
 from fastapi import HTTPException
 from test_frame_regenerate_target_outcome import _make_route_request
-from test_frame_visual_operation_conflicts import _drain, _fr, _GateProvider, _GateTTS, _svc
+from test_frame_visual_operation_conflicts import _drain, _fr, _GateProvider, _GateTTS, _k, _svc
 
 _WAIT = 5
 PIPELINE_ACTIVE = "任务正在合成中，请等待完成后再生成预览图"
@@ -106,7 +107,7 @@ async def test_task_level_entry_rejected_while_frame_preview_in_flight(tmp_path,
         assert tid not in _starting(), "被拒的请求不得留下启动中标记"
     finally:
         preview_p.release.set()
-        await _drain(_preview_inflight, (tid, 1))
+        await _drain(_preview_inflight, _k(tid, _task_dir, 1))
 
 
 @pytest.mark.asyncio
@@ -167,7 +168,7 @@ async def test_preview_entries_rejected_while_task_level_pipeline_starting(tmp_p
         with pytest.raises(HTTPException) as ei:
             await preview_frame_visual(req, tid, 2)
         assert ei.value.status_code == 409 and PIPELINE_ACTIVE in ei.value.detail
-        assert (tid, 2) not in _preview_inflight, "被拒的预览不得登记"
+        assert _k(tid, _task_dir, 2) not in _preview_inflight, "被拒的预览不得登记"
         assert preview_p.calls == [], "被拒的预览不得调用 Provider"
 
         with pytest.raises(HTTPException) as ei:
@@ -183,12 +184,12 @@ async def test_preview_entries_rejected_while_task_level_pipeline_starting(tmp_p
         release.set()
         preview_p.release.set()
         await asyncio.gather(task_level, return_exceptions=True)
-        await _drain(_preview_inflight, (tid, 2))
+        await _drain(_preview_inflight, _k(tid, _task_dir, 2))
         await _drain(_preview_all_running, tid)
 
     assert tid not in _starting(), "service 返回即摘启动中标记"
     assert (await preview_frame_visual(req, tid, 2))["status"] == "started", "管线已登记后预览恢复受理"
-    await _drain(_preview_inflight, (tid, 2))
+    await _drain(_preview_inflight, _k(tid, _task_dir, 2))
     assert preview_p.calls == ["p2"]
 
 
@@ -220,7 +221,7 @@ async def test_preview_entries_rejected_while_task_pipeline_active(tmp_path):
         preview_p.release.set()
 
     assert (await preview_frame_visual(req, "tl_active", 2))["status"] == "started", "管线结束后预览恢复受理"
-    await _drain(_preview_inflight, ("tl_active", 2))
+    await _drain(_preview_inflight, _k("tl_active", _task_dir, 2))
     assert preview_p.calls == ["p2"]
 
 
@@ -335,7 +336,7 @@ async def test_dubbing_in_flight_does_not_trigger_new_guard(tmp_path, monkeypatc
         await asyncio.wait_for(tts.entered.wait(), _WAIT)
     else:
         for i in (0, 1):
-            _regen_inflight[(tid, i)] = asyncio.current_task()
+            _regen_inflight[_k(tid, _task_dir, i)] = inflight_op(_task_dir, i)
     try:
         if original is None:
             assert await _call_entry(entry, req, tid) == {"ok": True}, "配音在途不得挡 /render"
@@ -348,9 +349,9 @@ async def test_dubbing_in_flight_does_not_trigger_new_guard(tmp_path, monkeypatc
         assert tid not in _starting()
     finally:
         tts.release.set()
-        await _drain(_regen_inflight, (tid, 1))
+        await _drain(_regen_inflight, _k(tid, _task_dir, 1))
         for i in (0, 1):
-            _regen_inflight.pop((tid, i), None)
+            _regen_inflight.pop(_k(tid, _task_dir, i), None)
 
 
 @pytest.mark.asyncio
@@ -392,4 +393,4 @@ async def test_render_returns_404_for_non_owner_even_with_preview_in_flight(tmp_
         assert pipeline.call_count == 0, "未通过归属校验不得启动管线"
     finally:
         preview_p.release.set()
-        await _drain(_preview_inflight, ("tl_owner", 1))
+        await _drain(_preview_inflight, _k("tl_owner", _task_dir, 1))

@@ -248,12 +248,13 @@ def test_dismiss_with_frame_id_clears_that_frame(tmp_path):
 
 def test_structural_edits_409_while_regen_inflight(tmp_path):
     """同任务登记了一个重生在途 → add / delete / reorder 都 409、不写盘（D4 的加固，不依赖状态推理）。"""
-    from app.gateway.routers import video_gen as router_mod
+    from app.gateway.routers.video_gen import InflightOp
 
     client, task_dir, _ = _app(tmp_path, n=3)
     ids = _ids(task_dir)
+    from app.gateway.routers import video_gen as router_mod
 
-    router_mod._regen_inflight[(T, 1)] = MagicMock()
+    router_mod._regen_inflight[(T, ids[1])] = InflightOp(frame_id=ids[1], frame_index=1, op_id="op-inflight", task=MagicMock())
     before = (task_dir / "storyboard.json").read_bytes()
     try:
         add = client.post(f"{BASE}/storyboard/frames", json={"narration": "新帧"})

@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from _regen_helpers import frame_id, inflight_op
 from fastapi import HTTPException
 
 from app.gateway.video_gen.storyboard import Storyboard, StoryboardConfig, StoryboardFrame, ensure_frame_ids
@@ -137,10 +138,17 @@ def _stage_error(stage: str, msg: str = "boom") -> Exception:
     return exc
 
 
+def _k(task_id: str, task_dir: Path, idx: int) -> tuple[str, str]:
+    """在途登记键 ``(task_id, frame_id)``（帧身份计划 PR1b：受理之后一律按帧 id）。"""
+    return (task_id, frame_id(task_dir, idx))
+
+
 async def _await_bg(task_id: str, idx: int) -> None:
+    """等该任务第 idx 镜的重生后台结束（在途条目按帧 id 键，镜号取条目上的 ``frame_index``）。"""
     from app.gateway.routers.video_gen import _regen_inflight
 
-    pending = _regen_inflight.get((task_id, idx))
+    entry = next((e for (t, _), e in _regen_inflight.items() if t == task_id and e.frame_index == idx), None)
+    pending = getattr(entry, "task", entry)
     if pending is not None and pending is not asyncio.current_task():
         await pending
 
@@ -175,8 +183,8 @@ async def test_target_frame_failure_is_error_not_done(tmp_path, task_type, monke
     _use_real_source(svc, task_type, _FailImageProvider() if task_type == "ai_image" else _FailVideoProvider())
     old_hash = hashlib.sha256((task_dir / _frame(task_dir, 1)["local_visual_path"]).read_bytes()).hexdigest()
 
-    _regen_inflight[("vg_fail", 1)] = asyncio.current_task()
-    await _regenerate_frame_bg(svc, "vg_fail", 1, U, mode="visual_only")  # visual_only 隔离画面段：修前走到 done + dirty
+    _regen_inflight[_k("vg_fail", task_dir, 1)] = inflight_op(task_dir, 1)
+    await _regenerate_frame_bg(svc, "vg_fail", frame_id(task_dir, 1), 1, U, mode="visual_only")  # visual_only 隔离画面段：修前走到 done + dirty
 
     f = _frame(task_dir, 1)
     assert f["regen_state"] == "error", "目标镜失败不得写成 done（修前整批覆盖率掩盖 → done + dirty）"
@@ -188,7 +196,7 @@ async def test_target_frame_failure_is_error_not_done(tmp_path, task_type, monke
     assert hashlib.sha256((task_dir / f["local_visual_path"]).read_bytes()).hexdigest() == old_hash
     assert not str(f["local_visual_path"]).startswith("visuals/placeholder_")
     svc.repo.add_dirty_frame.assert_not_awaited()
-    assert ("vg_fail", 1) not in _regen_inflight
+    assert _k("vg_fail", task_dir, 1) not in _regen_inflight
 
 
 @pytest.mark.asyncio
@@ -235,8 +243,8 @@ async def test_target_frame_success_persists_new_visual_and_marks_dirty(tmp_path
     sb["frames"][1].update({"regen_state": "error", "regen_error": "上一轮失败", "regen_failed_stage": "visual"})
     (task_dir / "storyboard.json").write_text(json.dumps(sb, ensure_ascii=False), encoding="utf-8")
 
-    _regen_inflight[("vg_ok", 1)] = asyncio.current_task()
-    await _regenerate_frame_bg(svc, "vg_ok", 1, U, mode="visual_only")
+    _regen_inflight[_k("vg_ok", task_dir, 1)] = inflight_op(task_dir, 1)
+    await _regenerate_frame_bg(svc, "vg_ok", frame_id(task_dir, 1), 1, U, mode="visual_only")
 
     f = _frame(task_dir, 1)
     assert f["regen_state"] == "done"
@@ -253,7 +261,7 @@ async def test_target_frame_success_persists_new_visual_and_marks_dirty(tmp_path
     assert _frame(task_dir, 0)["visual_url"].startswith("http://old/") and _frame(task_dir, 2)["visual_url"].startswith("http://old/")
     assert (task_dir / _frame(task_dir, 0)["local_visual_path"]).exists()
     svc.repo.add_dirty_frame.assert_awaited_with("vg_ok", 1)
-    assert ("vg_ok", 1) not in _regen_inflight
+    assert _k("vg_ok", task_dir, 1) not in _regen_inflight
 
 
 @pytest.mark.asyncio
@@ -271,8 +279,8 @@ async def test_visual_only_success_keeps_audio_and_srt_bytes_and_leaves_reuse_fr
     svc.repo.add_dirty_frame = AsyncMock()
     _use_real_source(svc, "ai_image", _OkImageProvider())
 
-    _regen_inflight[("vg_reuse", 1)] = asyncio.current_task()
-    await _regenerate_frame_bg(svc, "vg_reuse", 1, U, mode="visual_only")
+    _regen_inflight[_k("vg_reuse", task_dir, 1)] = inflight_op(task_dir, 1)
+    await _regenerate_frame_bg(svc, "vg_reuse", frame_id(task_dir, 1), 1, U, mode="visual_only")
 
     assert (task_dir / "audio.mp3").read_bytes() == b"MP3-audio-bytes"
     assert (task_dir / "subtitle.srt").read_bytes() == srt_bytes
@@ -345,8 +353,8 @@ async def test_bg_maps_error_text_and_marks_frame_number(tmp_path):
     svc.repo.add_dirty_frame = AsyncMock()
     svc._regenerate_frame = AsyncMock(side_effect=_stage_error("visual", "HTTP 429 rate limited"))
 
-    _regen_inflight[("vg_msg", 1)] = asyncio.current_task()
-    await _regenerate_frame_bg(svc, "vg_msg", 1, U)
+    _regen_inflight[_k("vg_msg", task_dir, 1)] = inflight_op(task_dir, 1)
+    await _regenerate_frame_bg(svc, "vg_msg", frame_id(task_dir, 1), 1, U)
 
     err = _frame(task_dir, 1)["regen_error"]
     assert "服务商限流" in err and "RuntimeError:" not in err
@@ -367,9 +375,9 @@ async def test_bg_visual_success_then_tts_failure_keeps_dirty_and_stage_tts(tmp_
     svc.repo.add_dirty_frame = AsyncMock()
     _use_real_source(svc, "ai_image", _OkImageProvider())
 
-    _regen_inflight[("vg_tts", 1)] = asyncio.current_task()
+    _regen_inflight[_k("vg_tts", task_dir, 1)] = inflight_op(task_dir, 1)
     with patch("app.gateway.video_gen.orchestration.tts.synthesize", side_effect=RuntimeError("doubao TTS failed")):
-        await _regenerate_frame_bg(svc, "vg_tts", 1, U)
+        await _regenerate_frame_bg(svc, "vg_tts", frame_id(task_dir, 1), 1, U)
 
     f = _frame(task_dir, 1)
     assert f["regen_state"] == "error" and f["regen_failed_stage"] == "tts"
@@ -399,8 +407,8 @@ async def test_bg_failure_after_commit_marks_dirty_and_relaxes_stage(tmp_path):
         return await real_update(task_dir_, updater)
 
     svc._update_storyboard = _fail_post_commit_write
-    _regen_inflight[("vg_post", 1)] = asyncio.current_task()
-    await _regenerate_frame_bg(svc, "vg_post", 1, U, mode="visual_only")
+    _regen_inflight[_k("vg_post", task_dir, 1)] = inflight_op(task_dir, 1)
+    await _regenerate_frame_bg(svc, "vg_post", frame_id(task_dir, 1), 1, U, mode="visual_only")
 
     f = _frame(task_dir, 1)
     assert f["regen_state"] == "error" and f["visual_committed"] is True
@@ -444,7 +452,7 @@ async def test_route_writes_running_before_dispatch_and_returns_started_at(tmp_p
         await _await_bg("vg_rt2", 1)
         assert _frame(task_dir, 1)["regen_state"] == "done"
     finally:
-        _regen_inflight.pop(("vg_rt2", 1), None)
+        _regen_inflight.pop(_k("vg_rt2", task_dir, 1), None)
 
 
 @pytest.mark.asyncio
@@ -477,7 +485,7 @@ async def test_route_audio_only_keeps_error_and_visual_committed(tmp_path):
         f = _frame(task_dir, 1)
         assert f["regen_state"] == "done" and "regen_error" not in f and "regen_failed_stage" not in f
     finally:
-        _regen_inflight.pop(("vg_rt3", 1), None)
+        _regen_inflight.pop(_k("vg_rt3", task_dir, 1), None)
 
 
 class _Body:
@@ -510,7 +518,7 @@ async def test_route_entry_rule_only_covering_ops_may_start(tmp_path, stage, mod
         return {"frame_index": 1}
 
     svc._regenerate_frame = _blocked
-    key = (f"vg_rule_{stage}_{mode}", 1)
+    key = _k(f"vg_rule_{stage}_{mode}", task_dir, 1)
     try:
         if allowed:
             r = await regenerate_frame(_make_route_request(svc), key[0], 1, body=_Body(mode))
@@ -581,7 +589,7 @@ async def test_sequence_a_visual_error_blocks_audio_until_dismissed(tmp_path):
     with pytest.raises(HTTPException) as ei:
         await _regen(svc, "vg_seqA", mode="audio_only")
     assert ei.value.status_code == 409
-    assert ("vg_seqA", 1) not in _regen_inflight
+    assert _k("vg_seqA", task_dir, 1) not in _regen_inflight
     assert _frame(task_dir, 1) == before
     svc._regenerate_frame.assert_awaited_once()
 
@@ -682,7 +690,7 @@ async def test_sequence_d_batch_audio_skips_visual_error_frames(tmp_path):
         patch("app.gateway.video_gen.service._precompute_llm_chunks", new_callable=AsyncMock, return_value={}),
         patch("app.gateway.video_gen.service._write_storyboard_srt"),
     ):
-        result = await svc.regenerate_all_audio("vg_seqD", U)
+        result = await svc.regenerate_all_audio("vg_seqD", U, {frame_id(task_dir, i): f"op{i}" for i in range(3)})  # 键为 frame id
 
     assert result["failed_frames"] == [] and result["regenerated"] == 2 and result["skipped_frames"] == [0]
     assert _frame(task_dir, 0) == before0, "visual-error 帧不得被批量配音改写状态"
@@ -722,7 +730,7 @@ async def test_sequence_e_covering_op_running_keeps_error_and_blocks_recompose(t
         gate.set()
         from app.gateway.routers.video_gen import _regen_inflight
 
-        _regen_inflight.pop(("vg_seqE", 1), None)
+        _regen_inflight.pop(_k("vg_seqE", task_dir, 1), None)
 
 
 # ── Task 1 ⑦：「放弃重生、沿用旧画面」端点 ────────────────────────────────
@@ -801,13 +809,13 @@ async def test_dismiss_rejects_inflight_or_active_pipeline_or_bad_range(tmp_path
     _seed_error(task_dir, 1, "visual")
     _route_svc(svc, "ai_image")
 
-    _regen_inflight[("vg_dis_g", 1)] = asyncio.current_task()
+    _regen_inflight[_k("vg_dis_g", task_dir, 1)] = inflight_op(task_dir, 1)
     try:
         with pytest.raises(HTTPException) as ei:
             await dismiss_frame_regen(_make_route_request(svc), "vg_dis_g", 1)
         assert ei.value.status_code == 409
     finally:
-        _regen_inflight.pop(("vg_dis_g", 1), None)
+        _regen_inflight.pop(_k("vg_dis_g", task_dir, 1), None)
 
     gate = asyncio.Event()
     svc._active_tasks["vg_dis_g"] = asyncio.ensure_future(gate.wait())
@@ -848,8 +856,8 @@ async def test_writeback_failure_leaves_storyboard_and_old_file_untouched(tmp_pa
     svc._update_storyboard = _fail_frame_write
     old_hash = hashlib.sha256((task_dir / "visuals" / "img_0001.png").read_bytes()).hexdigest()
 
-    _regen_inflight[("vg_wb", 1)] = asyncio.current_task()
-    await _regenerate_frame_bg(svc, "vg_wb", 1, U, mode="visual_only")
+    _regen_inflight[_k("vg_wb", task_dir, 1)] = inflight_op(task_dir, 1)
+    await _regenerate_frame_bg(svc, "vg_wb", frame_id(task_dir, 1), 1, U, mode="visual_only")
 
     f = _frame(task_dir, 1)
     assert f["regen_state"] == "error" and f["regen_failed_stage"] == "visual" and f["visual_committed"] is False
@@ -879,8 +887,8 @@ async def test_next_regen_start_cleans_residual_orphans(tmp_path):
     svc.repo.add_dirty_frame = AsyncMock()
     _use_real_source(svc, "ai_image", _OkImageProvider())
 
-    _regen_inflight[("vg_orphan", 1)] = asyncio.current_task()
-    await _regenerate_frame_bg(svc, "vg_orphan", 1, U, mode="visual_only")
+    _regen_inflight[_k("vg_orphan", task_dir, 1)] = inflight_op(task_dir, 1)
+    await _regenerate_frame_bg(svc, "vg_orphan", frame_id(task_dir, 1), 1, U, mode="visual_only")
 
     f = _frame(task_dir, 1)
     names = sorted(p.name for p in (task_dir / "visuals").glob("img_0001_*"))
@@ -931,7 +939,7 @@ async def test_route_concurrent_requests_dispatch_exactly_one_bg(tmp_path, monke
         await _await_bg("vg_race2", 1)
     finally:
         gate.set()
-        _regen_inflight.pop(("vg_race2", 1), None)
+        _regen_inflight.pop(_k("vg_race2", task_dir, 1), None)
 
 
 @pytest.mark.asyncio
@@ -973,7 +981,7 @@ async def test_regen_op_tag_does_not_reuse_previous_round_timestamp(tmp_path):
     sb["frames"][1].update({"regen_state": "done", "regen_state_at": "2026-11-28T00:00:00+00:00"})
     (task_dir / "storyboard.json").write_text(json.dumps(sb, ensure_ascii=False), encoding="utf-8")
 
-    op = await svc._regen_op_tag(task_dir, 1, covers_visual=True)
+    op = await svc._regen_op_tag(task_dir, frame_id(task_dir, 1), covers_visual=True, op_id="op-tag")
 
     f = _frame(task_dir, 1)
     assert f["regen_state"] == "running" and f["visual_committed"] is False
@@ -1003,8 +1011,8 @@ async def test_ai_video_localize_failure_does_not_leave_stale_preview_as_local(t
     monkeypatch.setattr(ai_video_mod, "_localize_video", AsyncMock(return_value=None))  # 下载失败，保留 remote url
     monkeypatch.setattr(ai_video_mod, "_scan_low_quality", lambda path, duration: None)
 
-    _regen_inflight[("vg_i2v", 1)] = asyncio.current_task()
-    await _regenerate_frame_bg(svc, "vg_i2v", 1, U, mode="visual_only")
+    _regen_inflight[_k("vg_i2v", task_dir, 1)] = inflight_op(task_dir, 1)
+    await _regenerate_frame_bg(svc, "vg_i2v", frame_id(task_dir, 1), 1, U, mode="visual_only")
 
     f = _frame(task_dir, 1)
     assert f["regen_state"] == "done"
@@ -1032,7 +1040,7 @@ async def test_stale_running_after_visual_commit_relaxes_stage_to_tts(tmp_path):
     fold_stale_running_states(folded)
     assert folded["frames"][0]["regen_state"] == "error" and folded["frames"][0]["regen_failed_stage"] == "tts"
 
-    await svc._expire_stale_running_state("vg_stale", 1, U, state_key="regen_state", error_key="regen_error", message="重新生成中断，请重试")
+    await svc._expire_stale_running_state("vg_stale", frame_id(task_dir, 1), U, state_key="regen_state", error_key="regen_error", message="重新生成中断，请重试")
     f = _frame(task_dir, 1)
     assert f["regen_state"] == "error" and f["regen_failed_stage"] == "tts" and f["visual_committed"] is True
     assert frame_unresolved_regen_stage(f) == "tts"
@@ -1148,13 +1156,12 @@ async def test_route_registers_placeholder_before_any_await(tmp_path, monkeypatc
         await _await_bg("vg_race3", 1)
     finally:
         gate.set()
-        _regen_inflight.pop(("vg_race3", 1), None)
+        _regen_inflight.pop(_k("vg_race3", task_dir, 1), None)
 
 
 @pytest.mark.asyncio
 async def test_already_running_with_stale_snapshot_rereads_started_at(tmp_path, monkeypatch):
     """函数开头的 storyboard 快照早于在途请求写 running：already_running 的 started_at 须按盘面现值，不得为 null。"""
-    from app.gateway.routers import video_gen as router_mod
     from app.gateway.routers.video_gen import _regen_inflight, regenerate_frame
 
     svc = _make_service(tmp_path)
@@ -1163,28 +1170,28 @@ async def test_already_running_with_stale_snapshot_rereads_started_at(tmp_path, 
     svc.repo.add_dirty_frame = AsyncMock()
     gate = asyncio.Event()
     bg_task = asyncio.ensure_future(gate.wait())
-    _regen_inflight[("vg_stale_snap", 1)] = bg_task  # 在途：另一个请求已派发 bg
+    _regen_inflight[_k("vg_stale_snap", task_dir, 1)] = inflight_op(task_dir, 1, task=bg_task)  # 在途：另一个请求已派发 bg
     try:
         sb = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
         sb["frames"][1].update({"regen_state": "running", "regen_state_at": "2026-11-29T12:00:00.123456+00:00"})
         (task_dir / "storyboard.json").write_text(json.dumps(sb, ensure_ascii=False), encoding="utf-8")
         stale_text = json.dumps({**sb, "frames": [{**sb["frames"][0]}, {k: v for k, v in sb["frames"][1].items() if k not in ("regen_state", "regen_state_at")}, sb["frames"][2]]}, ensure_ascii=False)
-        real_loads = json.loads
+        real_ready = svc._frame_ids_ready
         calls = {"n": 0}
 
-        def _stale_first(text, *a, **k):  # 路由开头那次读到的是写 running 之前的盘面
+        async def _stale_first(task_dir_, **kwargs):  # 路由开头那次读到的是写 running 之前的盘面
             calls["n"] += 1
             if calls["n"] == 1:
-                return real_loads(stale_text)
-            return real_loads(text, *a, **k)
+                return json.loads(stale_text)
+            return await real_ready(task_dir_, **kwargs)
 
-        monkeypatch.setattr(router_mod.json, "loads", _stale_first)
+        monkeypatch.setattr(svc, "_frame_ids_ready", _stale_first)
         r = await regenerate_frame(_make_route_request(svc), "vg_stale_snap", 1)
         assert r == {"status": "already_running", "started_at": "2026-11-29T12:00:00.123456+00:00"}
     finally:
         gate.set()
         await bg_task
-        _regen_inflight.pop(("vg_stale_snap", 1), None)
+        _regen_inflight.pop(_k("vg_stale_snap", task_dir, 1), None)
 
 
 # ── OCR 第 4 轮：严格模式下本地化失败不留旧本地引用；占位 Future 被取消 ────────────
@@ -1261,7 +1268,7 @@ async def test_waiter_cancellation_does_not_break_starter(tmp_path, monkeypatch)
         assert _frame(task_dir, 1)["regen_state"] == "done"
     finally:
         gate.set()
-        _regen_inflight.pop(("vg_cancel", 1), None)
+        _regen_inflight.pop(_k("vg_cancel", task_dir, 1), None)
 
 
 @pytest.mark.asyncio
@@ -1301,14 +1308,14 @@ async def test_upload_visual_rejects_frame_in_regen_inflight(tmp_path):
     before = _frame(task_dir, 1)
     before_files = sorted(p.name for p in (task_dir / "visuals").iterdir())
 
-    router._regen_inflight[("vg_upload", 1)] = asyncio.current_task()
+    router._regen_inflight[_k("vg_upload", task_dir, 1)] = inflight_op(task_dir, 1)
     try:
         up = UploadFile(filename="f.png", file=io.BytesIO(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32))
         with pytest.raises(HTTPException) as ei:
             await router.upload_frame_visual(_make_route_request(svc), "vg_upload", 1, file=up)
         assert ei.value.status_code == 409
     finally:
-        router._regen_inflight.pop(("vg_upload", 1), None)
+        router._regen_inflight.pop(_k("vg_upload", task_dir, 1), None)
     assert _frame(task_dir, 1) == before
     assert sorted(p.name for p in (task_dir / "visuals").iterdir()) == before_files
 
@@ -1400,13 +1407,13 @@ async def test_upload_visual_during_batch_audio_regen_gives_dubbing_specific_409
     from app.gateway.routers import video_gen as router
 
     svc = _make_service(tmp_path)
-    _task_dir(tmp_path, "vg_batch", "ai_image")
+    task_dir = _task_dir(tmp_path, "vg_batch", "ai_image")
     _route_svc(svc, "ai_image")
     task = _ready_task("ai_image")
     task.payload = json.dumps({"engine": "auto", "audio_regen_running": True})
     svc.get_task = AsyncMock(return_value=task)
     for i in range(3):
-        router._regen_inflight[("vg_batch", i)] = asyncio.current_task()
+        router._regen_inflight[_k("vg_batch", task_dir, i)] = inflight_op(task_dir, i)
     try:
         png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x00\x03\x00\x01\x5c\xcd\xff\x69\x00\x00\x00\x00IEND\xaeB`\x82"
         up = UploadFile(filename="f.png", file=io.BytesIO(png), headers={"content-type": "image/png"})
@@ -1416,4 +1423,4 @@ async def test_upload_visual_during_batch_audio_regen_gives_dubbing_specific_409
         assert "配音" in ei.value.detail
     finally:
         for i in range(3):
-            router._regen_inflight.pop(("vg_batch", i), None)
+            router._regen_inflight.pop(_k("vg_batch", task_dir, i), None)

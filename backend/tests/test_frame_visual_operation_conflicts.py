@@ -5,7 +5,7 @@
 路由钉住：同帧画面预览 ⇄ 画面模式重生双向 409；``/preview-all`` 待生成帧含画面在途帧时整体 409 并列出镜号；
 ``audio_only`` 与批量配音不进入画面互斥集；不同帧预览仍并发、同帧去重与占位语义不变。
 
-互斥范围只作用于同一 ``(task_id, frame_index)`` 的画面预览与画面模式重生——全部登记都在单 Gateway 进程内。
+互斥范围只作用于同一 ``(task_id, frame_id)`` 的画面预览与画面模式重生——全部登记都在单 Gateway 进程内。
 """
 
 import asyncio
@@ -16,11 +16,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from _regen_helpers import frame_id, inflight_op
 from fastapi import HTTPException
 from test_frame_regenerate_target_outcome import VOICE, U, _make_route_request, _make_service, _ready_task, _route_svc, _use_real_source
 
 from app.gateway.video_gen.providers.base import ImageRef
-from app.gateway.video_gen.storyboard import Storyboard, StoryboardConfig, StoryboardFrame
+from app.gateway.video_gen.storyboard import Storyboard, StoryboardConfig, StoryboardFrame, ensure_frame_ids
 
 VISUAL_IN_FLIGHT = "该镜正在重新生成画面，请等待完成后再生成预览图"
 PREVIEW_IN_FLIGHT = "该镜正在生成预览图，请等待完成后再重新生成"
@@ -43,7 +44,9 @@ def _write_task(tmp_path, task_id: str, frames: list[StoryboardFrame], files: di
     for rel, data in (files or {}).items():
         (task_dir / rel).write_bytes(data)
     sb = Storyboard(title="t", config=StoryboardConfig(video_type="ai_image", width=1080, height=1920, voice_id=VOICE), frames=frames)
-    (task_dir / "storyboard.json").write_text(json.dumps(sb.to_dict(), ensure_ascii=False), encoding="utf-8")
+    raw = sb.to_dict()
+    ensure_frame_ids(raw)  # 帧身份计划 PR1b：在途登记键是帧 id，夹具落盘即带 id（= 真实盘面首次写入后的形态）
+    (task_dir / "storyboard.json").write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
     return task_dir
 
 
@@ -116,8 +119,15 @@ def _frame(task_dir: Path, idx: int) -> dict:
     return next(f for f in json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))["frames"] if f["index"] == idx)
 
 
+def _k(task_id: str, task_dir: Path, idx: int) -> tuple[str, str]:
+    """在途登记键 ``(task_id, frame_id)``（帧身份计划 PR1b：不再按 index）。"""
+    return (task_id, frame_id(task_dir, idx))
+
+
 async def _drain(inflight: dict, key) -> None:
-    t = inflight.get(key)
+    """等在途条目的后台任务结束：登记值是 ``InflightOp``（取 ``.task``），``_preview_all_running`` 仍是裸 Task。"""
+    entry = inflight.get(key)
+    t = getattr(entry, "task", entry)
     if t is not None and t is not asyncio.current_task():
         await asyncio.wait_for(t, _WAIT)
 
@@ -165,11 +175,11 @@ async def test_visual_regen_rejected_while_frame_preview_in_flight(tmp_path):
         await regenerate_frame(req, "vc_p2r", 1, RegenerateFrameRequest(mode="visual_only"))
 
     assert ei.value.status_code == 409 and PREVIEW_IN_FLIGHT in ei.value.detail
-    assert ("vc_p2r", 1) not in _regen_inflight, "409 不得留下占位"
-    assert ("vc_p2r", 1) not in _visual()
+    assert _k("vc_p2r", task_dir, 1) not in _regen_inflight, "409 不得留下占位"
+    assert _k("vc_p2r", task_dir, 1) not in _visual()
     assert regen_p.calls == []
     preview_p.release.set()
-    await _drain(_preview_inflight, ("vc_p2r", 1))
+    await _drain(_preview_inflight, _k("vc_p2r", task_dir, 1))
 
 
 @pytest.mark.asyncio
@@ -186,11 +196,11 @@ async def test_frame_preview_rejected_while_visual_regen_in_flight(tmp_path):
         await preview_frame_visual(req, "vc_r2p", 1)
 
     assert ei.value.status_code == 409 and VISUAL_IN_FLIGHT in ei.value.detail
-    assert ("vc_r2p", 1) not in _preview_inflight
+    assert _k("vc_r2p", task_dir, 1) not in _preview_inflight
     assert preview_p.calls == [], "被拒的预览不得调用 Provider"
     regen_p.release.set()
-    await _drain(_regen_inflight, ("vc_r2p", 1))
-    assert ("vc_r2p", 1) not in _visual(), "重生收尾须摘除画面在途登记"
+    await _drain(_regen_inflight, _k("vc_r2p", task_dir, 1))
+    assert _k("vc_r2p", task_dir, 1) not in _visual(), "重生收尾须摘除画面在途登记"
     assert _frame(task_dir, 1)["regen_state"] == "done"
 
 
@@ -217,7 +227,7 @@ async def test_preview_all_rejected_when_pending_frame_has_visual_regen_in_fligh
     assert preview_p.calls == []
     regen_p.release.set()
     for i in blocked:
-        await _drain(_regen_inflight, ("vc_bulk", i))
+        await _drain(_regen_inflight, _k("vc_bulk", task_dir, i))
 
 
 @pytest.mark.asyncio
@@ -233,7 +243,7 @@ async def test_preview_entries_start_normally_when_only_audio_regen_in_flight(tm
 
     # 批量配音在途：regenerate_all_audio 入口把全部帧登记进 _regen_inflight（不进画面集合）
     for i in (0, 1):
-        _regen_inflight[("vc_audio", i)] = asyncio.current_task()
+        _regen_inflight[_k("vc_audio", task_dir, i)] = inflight_op(task_dir, i)
     try:
         r = await preview_all_frames(req, "vc_audio")
         assert r == {"status": "started", "count": 2}, "配音重生在途不得挡批量预览"
@@ -241,7 +251,7 @@ async def test_preview_entries_start_normally_when_only_audio_regen_in_flight(tm
         assert sorted(preview_p.calls) == ["p0", "p1"]
     finally:
         for i in (0, 1):
-            _regen_inflight.pop(("vc_audio", i), None)
+            _regen_inflight.pop(_k("vc_audio", task_dir, i), None)
 
     # audio_only 重生在途：真实路由派发，TTS 挂起
     tts = _GateTTS()
@@ -249,12 +259,12 @@ async def test_preview_entries_start_normally_when_only_audio_regen_in_flight(tm
     monkeypatch.setattr("app.gateway.video_gen.service.run_ffmpeg", AsyncMock())
     assert (await regenerate_frame(req, "vc_audio", 1, RegenerateFrameRequest(mode="audio_only")))["status"] == "started"
     await asyncio.wait_for(tts.entered.wait(), _WAIT)
-    assert ("vc_audio", 1) not in _visual(), "audio_only 不登记画面在途集合"
+    assert _k("vc_audio", task_dir, 1) not in _visual(), "audio_only 不登记画面在途集合"
 
     assert (await preview_frame_visual(req, "vc_audio", 1))["status"] == "started", "配音重生在途不得挡同帧预览"
-    await _drain(_preview_inflight, ("vc_audio", 1))
+    await _drain(_preview_inflight, _k("vc_audio", task_dir, 1))
     tts.release.set()
-    await _drain(_regen_inflight, ("vc_audio", 1))
+    await _drain(_regen_inflight, _k("vc_audio", task_dir, 1))
 
 
 # ── Step 2：派发前重查 + 并发/去重对照 ──────────────────────────────────────
@@ -273,13 +283,13 @@ async def test_preview_all_one_skips_frame_whose_visual_regen_started_after_entr
     assert await preview_all_frames(req, "vc_race") == {"status": "started", "count": 2}
     bg = _preview_all_running["vc_race"]
     # bg 已创建但尚未运行（无 await 让出）→ 此刻登记帧 1 的画面重生，模拟路由在入口检查之后、派发之前启动
-    _regen_visual_inflight.add(("vc_race", 1))
-    _regen_inflight[("vc_race", 1)] = asyncio.current_task()
+    _regen_visual_inflight.add(_k("vc_race", task_dir, 1))
+    _regen_inflight[_k("vc_race", task_dir, 1)] = inflight_op(task_dir, 1)
     try:
         await asyncio.wait_for(bg, _WAIT)
     finally:
-        _regen_inflight.pop(("vc_race", 1), None)
-        _regen_visual_inflight.discard(("vc_race", 1))
+        _regen_inflight.pop(_k("vc_race", task_dir, 1), None)
+        _regen_visual_inflight.discard(_k("vc_race", task_dir, 1))
 
     assert preview_p.calls == ["p0"], "画面在途帧不得调用 Provider"
     f0, f1 = _frame(task_dir, 0), _frame(task_dir, 1)
@@ -306,10 +316,10 @@ async def test_different_frames_preview_concurrently_and_same_frame_dedupes(tmp_
     r1 = await regenerate_frame(req, "vc_conc", 3, RegenerateFrameRequest(mode="visual_only"))
     r2 = await regenerate_frame(req, "vc_conc", 3, RegenerateFrameRequest(mode="visual_only"))
     assert r1["status"] == "started" and r2 == {"status": "already_running", "started_at": r1["started_at"]}
-    assert _visual() == {("vc_conc", 3)}
+    assert _visual() == {_k("vc_conc", task_dir, 3)}
 
     counting.release.set()
     regen_p.release.set()
-    for key in (("vc_conc", 0), ("vc_conc", 1)):
+    for key in (_k("vc_conc", task_dir, 0), _k("vc_conc", task_dir, 1)):
         await _drain(_preview_inflight, key)
-    await _drain(_regen_inflight, ("vc_conc", 3))
+    await _drain(_regen_inflight, _k("vc_conc", task_dir, 3))

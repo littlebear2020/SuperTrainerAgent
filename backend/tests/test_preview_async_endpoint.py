@@ -10,17 +10,21 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from _regen_helpers import frame_id
 from fastapi import HTTPException
+
+from app.gateway.video_gen.service import VideoGenService
+from app.gateway.video_gen.storyboard import ensure_frame_ids
 
 _PREVIEW_TS = "2026-12-04T00:00:00.000000+00:00"
 
 
-def _write_preview_state(storage_dir, task_id, frame_index, state):
-    """桩版 _set_preview_state：落盘 preview_state/preview_state_at 并返回时间戳（与真实现同契约）。"""
+def _write_preview_state(storage_dir, task_id, fid, state):
+    """桩版 _set_preview_state：落盘 preview_state/preview_state_at 并返回时间戳（与真实现同契约；按帧 id 定位）。"""
     p = Path(storage_dir) / "test-user-autouse" / "tasks" / task_id / "storyboard.json"
     data = json.loads(p.read_text(encoding="utf-8"))
     for f in data["frames"]:
-        if f["index"] == frame_index:
+        if f.get("id") == fid:
             f["preview_state"] = state
             f["preview_state_at"] = _PREVIEW_TS
     p.write_text(json.dumps(data), encoding="utf-8")
@@ -44,6 +48,7 @@ def _write_storyboard(tmp_path, task_id="vg_a", frames=None):
         "config": {"video_type": "ai_image", "width": 1080, "height": 1920},
         "frames": frames if frames is not None else [{"index": 0, "narration": "n0", "image_prompt": "p0"}],
     }
+    ensure_frame_ids(sb)  # 帧身份计划 PR1b：受理按帧 id，夹具落盘即带 id（= 真实盘面首次写入后的形态）
     (task_dir / "storyboard.json").write_text(json.dumps(sb), encoding="utf-8")
     return task_dir
 
@@ -74,6 +79,7 @@ async def test_preview_returns_started_immediately(tmp_path, monkeypatch):
     class _Svc:
         _storage_dir = str(tmp_path)
         _active_tasks: dict = {}  # 任务级 × 预览互斥反方向预检读取（D11）：无在途管线
+        _frame_ids_ready = VideoGenService._frame_ids_ready  # 夹具已带帧 id → 真实现只读盘、不取写锁
 
         async def get_task(self, task_id, user_id):
             return _Task()
@@ -81,8 +87,8 @@ async def test_preview_returns_started_immediately(tmp_path, monkeypatch):
         async def _expire_stale_running_state(self, *a, **kw):  # 条目 35：POST 入口失效重置（no-op）
             return None
 
-        async def _set_preview_state(self, task_id, frame_index, user_id, state, error=None):
-            return _write_preview_state(self._storage_dir, task_id, frame_index, state)
+        async def _set_preview_state(self, task_id, fid, user_id, state, error=None, *, op_id):
+            return _write_preview_state(self._storage_dir, task_id, fid, state)
 
     spawned = {"n": 0}
 
@@ -106,6 +112,7 @@ async def test_preview_validation_still_synchronous_400(tmp_path):
     class _Svc:
         _storage_dir = str(tmp_path)
         _active_tasks: dict = {}  # 任务级 × 预览互斥反方向预检读取（D11）：无在途管线
+        _frame_ids_ready = VideoGenService._frame_ids_ready  # 夹具已带帧 id → 真实现只读盘、不取写锁
 
         async def get_task(self, task_id, user_id):
             return _Task()
@@ -113,8 +120,8 @@ async def test_preview_validation_still_synchronous_400(tmp_path):
         async def _expire_stale_running_state(self, *a, **kw):  # 条目 35：POST 入口失效重置（no-op）
             return None
 
-        async def _set_preview_state(self, task_id, frame_index, user_id, state, error=None):
-            return _write_preview_state(self._storage_dir, task_id, frame_index, state)
+        async def _set_preview_state(self, task_id, fid, user_id, state, error=None, *, op_id):
+            return _write_preview_state(self._storage_dir, task_id, fid, state)
 
     with pytest.raises(HTTPException) as exc:
         await vg.preview_frame_visual(_make_request(_Svc()), "vg_noprompt", 0)
@@ -131,6 +138,7 @@ async def test_preview_inflight_dedup(tmp_path, monkeypatch):
     class _Svc:
         _storage_dir = str(tmp_path)
         _active_tasks: dict = {}  # 任务级 × 预览互斥反方向预检读取（D11）：无在途管线
+        _frame_ids_ready = VideoGenService._frame_ids_ready  # 夹具已带帧 id → 真实现只读盘、不取写锁
 
         async def get_task(self, task_id, user_id):
             return _Task()
@@ -138,8 +146,8 @@ async def test_preview_inflight_dedup(tmp_path, monkeypatch):
         async def _expire_stale_running_state(self, *a, **kw):  # 条目 35：POST 入口失效重置（no-op）
             return None
 
-        async def _set_preview_state(self, task_id, frame_index, user_id, state, error=None):
-            return _write_preview_state(self._storage_dir, task_id, frame_index, state)
+        async def _set_preview_state(self, task_id, fid, user_id, state, error=None, *, op_id):
+            return _write_preview_state(self._storage_dir, task_id, fid, state)
 
     gate = asyncio.Event()
 
@@ -167,15 +175,15 @@ async def test_preview_bg_failure_writes_preview_error(tmp_path):
     svc._storage_dir = str(tmp_path)
     svc._sb_write_lock = asyncio.Lock()
 
-    async def _boom(task_id, frame_index, user_id):
+    async def _boom(task_id, fid, user_id, *, op_id):
         raise RuntimeError("ark boom")
 
     svc._generate_frame_preview = _boom
-    await vg._preview_frame_bg(svc, "vg_err", 0, "test-user-autouse")
+    await vg._preview_frame_bg(svc, "vg_err", frame_id(task_dir, 0), "test-user-autouse")
 
     data = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
     assert "RuntimeError" in data["frames"][0]["preview_error"]
-    assert ("vg_err", 0) not in vg._preview_inflight
+    assert ("vg_err", frame_id(task_dir, 0)) not in vg._preview_inflight
 
 
 @pytest.mark.asyncio
@@ -223,7 +231,7 @@ async def test_generate_frame_preview_success_clears_preview_error(tmp_path, mon
 
     monkeypatch.setattr(ai_image_mod, "_localize_image", _localize_ok)
 
-    url = await svc._generate_frame_preview("vg_clr", 0, "test-user-autouse")
+    url = await svc._generate_frame_preview("vg_clr", frame_id(task_dir, 0), "test-user-autouse", op_id="op-clr")
     assert url == "http://x/p.png"
     data = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
     assert data["frames"][0]["visual_url"] == "http://x/p.png"

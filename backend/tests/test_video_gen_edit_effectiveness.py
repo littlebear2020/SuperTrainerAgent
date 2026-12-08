@@ -13,8 +13,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from _regen_helpers import frame_id
 from fastapi import HTTPException
 
+from app.gateway.routers.video_gen import InflightOp
 from app.gateway.video_gen.config import VideoGenConfig
 from app.gateway.video_gen.providers.registry import ProviderRegistry
 from app.gateway.video_gen.service import VideoGenService
@@ -682,6 +684,11 @@ def _seed_regen_task(tmp_path, voice="doubao:zh_male_m191_uranus_bigtts", pendin
     return task_dir, sb
 
 
+def _op_ids(task_dir, sb) -> dict[str, str]:
+    """帧 id → 本轮 op id（帧身份计划 PR1b：批量配音的逐帧写回按帧 id；旧夹具无 id 时就地补齐）。"""
+    return {frame_id(task_dir, f["index"]): f"op-{f['index']}" for f in sb["frames"]}
+
+
 def _regen_service(tmp_path, payload='{"audio_ready": true}', task_type="ai_image"):
     svc = _make_service(tmp_path)
     svc.repo.get = AsyncMock(return_value=SimpleNamespace(id="vg_edit", status="ready", task_type=task_type, payload=payload))
@@ -706,7 +713,7 @@ async def test_t6a_regenerate_all_audio_full_chain(tmp_path, monkeypatch):
     old_paths = [f["audio_path"] for f in sb["frames"]]
 
     svc = _regen_service(tmp_path)
-    result = await svc.regenerate_all_audio("vg_edit", USER)
+    result = await svc.regenerate_all_audio("vg_edit", USER, _op_ids(task_dir, sb))
 
     assert result == {"failed_frames": [], "regenerated": 2}
     disk = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
@@ -739,7 +746,7 @@ async def test_t6b_single_frame_failure_not_connected(tmp_path, monkeypatch):
     old_frame1_audio = sb["frames"][1]["audio_path"]
 
     svc = _regen_service(tmp_path)
-    result = await svc.regenerate_all_audio("vg_edit", USER)
+    result = await svc.regenerate_all_audio("vg_edit", USER, _op_ids(task_dir, sb))
 
     assert result["failed_frames"] == [1]
     assert result["regenerated"] == 1
@@ -765,7 +772,7 @@ async def test_t6c_locked_task_clears_lock_and_recuts(tmp_path, monkeypatch):
     (task_dir / "subtitle.srt").write_text("1" + NL + "00:00:00,000 --> 00:00:02,000" + NL + "用户手改的旧字幕", encoding="utf-8")
 
     svc = _regen_service(tmp_path)
-    await svc.regenerate_all_audio("vg_edit", USER)
+    await svc.regenerate_all_audio("vg_edit", USER, _op_ids(task_dir, sb))
 
     disk = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
     assert disk.get("subtitle_locked") is False, "决策 1：清锁按新配音重切"
@@ -797,8 +804,8 @@ async def test_t6d_endpoint_mutual_exclusion_and_registration(tmp_path, monkeypa
     assert ei.value.status_code == 409
     svc._active_tasks.clear()
 
-    # ② 单帧重生在跑（帧级键前缀）
-    vg._regen_inflight[("vg_edit", 0)] = _aio.get_running_loop().create_future()
+    # ② 单帧重生在跑（任务级前缀；登记值是 InflightOp，帧身份计划 PR1b）
+    vg._regen_inflight[("vg_edit", "f0")] = InflightOp(frame_id="f0", frame_index=0, op_id="0" * 32, task=_aio.get_running_loop().create_future())
     with pytest.raises(HTTPException) as ei:
         await vg.regenerate_all_audio(req, "vg_edit")
     assert ei.value.status_code == 409
@@ -815,13 +822,13 @@ async def test_t6d_endpoint_mutual_exclusion_and_registration(tmp_path, monkeypa
     resp = await vg.regenerate_all_audio(req, "vg_edit")
     assert resp["status"] == "started"
     assert set(resp["frames"]) == {0, 1}
-    assert ("vg_edit", 0) in vg._regen_inflight and ("vg_edit", 1) in vg._regen_inflight, "入口一次性登记全部帧键"
-    bg = vg._regen_inflight[("vg_edit", 0)]
-    await bg
-    assert ("vg_edit", 0) not in vg._regen_inflight and ("vg_edit", 1) not in vg._regen_inflight, "结束后摘除"
+    k0, k1 = ("vg_edit", frame_id(task_dir, 0)), ("vg_edit", frame_id(task_dir, 1))  # 登记键 = (task_id, frame_id)
+    assert k0 in vg._regen_inflight and k1 in vg._regen_inflight, "入口一次性登记全部帧键"
+    await vg._regen_inflight[k0].task
+    assert k0 not in vg._regen_inflight and k1 not in vg._regen_inflight, "结束后摘除"
 
     # ⑤ 反向互斥：批量登记期间 recompose/re-render/单帧重生 409（前缀/精确键皆命中）
-    vg._regen_inflight[("vg_edit", 0)] = _aio.get_running_loop().create_future()
+    vg._regen_inflight[("vg_edit", "f0")] = InflightOp(frame_id="f0", frame_index=0, op_id="0" * 32, task=_aio.get_running_loop().create_future())
     svc2 = _regen_service(tmp_path)
     svc2.get_task = AsyncMock(return_value=SimpleNamespace(status="ready", task_type="ai_image", payload="{}"))
     with pytest.raises(HTTPException) as ei:
@@ -843,7 +850,7 @@ async def test_t6e_full_recompose_teardown_and_ttl_safety(tmp_path, monkeypatch)
     (task_dir / "manifest.json").write_text("{}", encoding="utf-8")
 
     svc = _regen_service(tmp_path)
-    await svc.regenerate_all_audio("vg_edit", USER)
+    await svc.regenerate_all_audio("vg_edit", USER, _op_ids(task_dir, sb))
 
     assert not (task_dir / "segments").exists(), "segments 缓存须删除（强制下次全量）"
     assert not (task_dir / "manifest.json").exists()
@@ -866,7 +873,7 @@ async def test_t6e_remotion_course_skips_ass_and_segments(tmp_path, monkeypatch)
     stale_srt.write_text("STALE SRT", encoding="utf-8")
 
     svc = _regen_service(tmp_path, task_type="remotion_course")
-    result = await svc.regenerate_all_audio("vg_edit", USER)
+    result = await svc.regenerate_all_audio("vg_edit", USER, _op_ids(task_dir, sb))
 
     assert result["regenerated"] == 2
     assert stale_srt.read_text(encoding="utf-8") == "STALE SRT", "remotion 不消费整片 srt/ass——保持不动"
