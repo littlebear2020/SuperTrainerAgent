@@ -196,6 +196,9 @@ def validate(channel: dict[str, Any], binding: dict[str, Any] | None, secret: Re
         raise InvalidInput("credential_missing", "该渠道没有可用凭据：请先添加一条凭据，或把鉴权方式设为 none。")
     if binding is None and tier == TIER_GENERATE:
         raise InvalidInput("tier_needs_binding", "真实生成档要指定一条绑定（渠道级探针只做连通 / 鉴权）。")
+    if family == OPENAI_CHAT:
+        # 渠道与绑定都没填端点是要管理员改的输入错误：在这里（冷却校验之前）就拒，不占冷却额度、不落探活结论
+        _llm_base_url(ProbeTarget(channel, binding, secret, tier))
 
 
 async def run(session_factory, *, channel: dict[str, Any], binding: dict[str, Any] | None, secret: ResolvedSecret | None, tier: str = TIER_CONNECT) -> ProbeOutcome:

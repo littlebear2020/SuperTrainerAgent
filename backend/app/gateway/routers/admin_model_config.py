@@ -174,7 +174,10 @@ async def _run_probe(store: ModelConfigStore, *, channel_id: str | None, binding
     started = time.monotonic()
     try:
         outcome = await probe.run(store.session_factory, channel=channel, binding=binding, secret=secret, tier=tier)
-    except Exception as exc:  # 探针自身出错也算一次失败结论，不给管理员甩 500
+    except ModelConfigError:
+        # 业务拒绝（输入不合法）要带 code 回给调用方，不能记成一次「探活未通过」
+        raise
+    except Exception as exc:  # 探针自身出错才算一次失败结论，不给管理员甩 500
         logger.exception("model-config probe crashed")
         outcome = probe.ProbeOutcome(False, None, int((time.monotonic() - started) * 1000), endpoint=channel.get("base_url"), error=f"探针执行失败：{redact_error(exc, known)}")
     row = await store.record_probe(
