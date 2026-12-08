@@ -13,9 +13,9 @@ from collections import OrderedDict
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Body, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Body, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -33,13 +33,15 @@ from app.gateway.video_gen.schemas import (
 from app.gateway.video_gen.service import (
     STALE_PREVIEW_RESET_MESSAGE,
     STALE_REGEN_RESET_MESSAGE,
+    FrameGoneError,
     _frame_state_is_stale,
+    _locate_frame,
     assert_frame_previewable_not_upload,
     fold_stale_running_states,
     frame_has_user_visual,
     validate_frame_previewable,
 )
-from app.gateway.video_gen.storyboard import REMOTION_LAYOUTS, Storyboard, frame_ids_missing
+from app.gateway.video_gen.storyboard import REMOTION_LAYOUTS, Storyboard, find_frame_by_id, frame_ids_missing
 from app.gateway.video_gen.visual_availability import frame_unresolved_regen_stage
 from app.gateway.works.service import media_kind_for_path
 from deerflow.config.paths import get_paths
@@ -48,6 +50,12 @@ from deerflow.runtime.user_context import get_effective_user_id
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/video", tags=["Video Gen"])
+
+# 帧稳定身份（2026-12-08 帧身份计划 D3）：单帧接口带 X-Frame-Id 而盘上找不到该帧的固定 409 文案。
+_FRAME_GONE_DETAIL = "该镜已被删除或位置已变化，请刷新后重试"
+# D4 的加固：同任务有重生在途时增删 / 重排分镜的 409 文案。
+_STRUCTURAL_EDIT_BLOCKED_DETAIL = "有帧正在重新生成，请等待完成后再增删或重排分镜"
+
 
 # 在途单帧预览（(task_id, frame_index) → asyncio.Task）。双重职责：
 # 1) 去重门——手动点击与 preview-all 不重复生成同一帧；
@@ -91,6 +99,36 @@ class _RegenStarting(asyncio.Future):
 # 单帧预览的同款占位（2026-12-04 预览按轮次结案计划 D2）：先到的 /preview 请求正在写 running。
 # 类型标记区分「占位（尚未写 running）」与真实 bg 任务 / 批量 _one 登记的当前任务。
 _PreviewStarting = _RegenStarting
+
+
+def resolve_frame(data: dict, frame_index: int, frame_id: str | None) -> dict:
+    """单帧接口的帧定位（帧身份计划 D3）：带 ``X-Frame-Id`` → 按 id 定位，找不到 409（文案固定——过期页面上
+    的编辑 / 删除 / 上传不再落到别的帧上）；不带头 → 按路径 index（旧客户端），越界 400。
+    返回 storyboard.json 原始帧 dict（``index`` 是盘面当前值）。"""
+    if frame_id:
+        frame = find_frame_by_id(data, frame_id)
+        if frame is None:
+            raise HTTPException(status_code=409, detail=_FRAME_GONE_DETAIL)
+        return frame
+    frames = data.get("frames", [])
+    if not 0 <= frame_index < len(frames):
+        raise HTTPException(status_code=400, detail=f"frame_index {frame_index} out of range (0-{len(frames) - 1})")
+    return _locate_frame(data, frame_index, None) or frames[frame_index]
+
+
+def _target_in(data: dict, frame_id: str | None, frame_index: int) -> dict | None:
+    """updater 内定位要写的帧：带 id 按 id（找不到 → None，调用方不写）；不带头按列表下标（与基准一致）。"""
+    if frame_id:
+        return find_frame_by_id(data, frame_id)
+    fs = data.get("frames", [])
+    return fs[frame_index] if 0 <= frame_index < len(fs) else None
+
+
+def _structural_edit_blocked(task_id: str) -> bool:
+    """增删 / 重排帧的结构编辑：同任务有重生在途（含批量配音）→ 拒绝（帧身份计划 D4 的加固，不依赖状态推理）。
+    重生后台的内部逻辑按 index 写回（音频拼接、pending_regen_frames、dirty_frames、文件名），前提是帧表在
+    重生期间不变；增删 / 重排只在 draft、单帧重生只在 ready / failed，本不该同现——这里把它钉死。"""
+    return any(k[0] == task_id for k in _regen_inflight)
 
 
 def _regen_error_text(frame_index: int, stage: str | None, exc: BaseException | str) -> str:
@@ -1916,8 +1954,14 @@ async def update_storyboard_frame(
     task_id: str,
     frame_index: int,
     body: UpdateFrameRequest,
+    x_frame_id: Annotated[str | None, Header(alias="X-Frame-Id")] = None,
 ):
-    """Update a single frame's fields in the storyboard."""
+    """Update a single frame's fields in the storyboard.
+
+    帧稳定身份（2026-12-08 帧身份计划 D3）：带 ``X-Frame-Id`` 按 id 定位（过期页面的编辑不再落到别的帧上，
+    找不到 409）；不带头按路径 index（旧客户端，行为不变）。参数写成 ``Annotated[…, Header] = None``：默认值是真正的 ``None``，
+    直接调用路由函数（既有单测大量这么做）不会被 ``Header(default=None)`` 的哨兵对象当成「带了帧 id」。
+    """
     svc = _get_service(request)
     user_id = get_effective_user_id()
     task = await svc.get_task(task_id, user_id)
@@ -1935,10 +1979,11 @@ async def update_storyboard_frame(
 
     data = json.loads(storyboard_path.read_text(encoding="utf-8"))
     frames = data.get("frames", [])
-    if frame_index < 0 or frame_index >= len(frames):
+    if x_frame_id is None and (frame_index < 0 or frame_index >= len(frames)):
         raise HTTPException(status_code=400, detail=f"frame_index {frame_index} out of range (0-{len(frames) - 1})")
 
-    frame = frames[frame_index]
+    frame = resolve_frame(data, frame_index, x_frame_id)
+    _frame_id = frame.get("id")
     response_data = {"updated": {}}
 
     # T-E3（R17，2026-09-09 feedback-round1）：layout 显式 null = 切回自动——
@@ -1996,7 +2041,6 @@ async def update_storyboard_frame(
     # Persist via the unified read-merge-write writer so concurrent writes (background
     # TTS audio_path, SSE visual_url) are not clobbered by a full overwrite.
     task_dir = Path(svc._storage_dir) / user_id / "tasks" / task_id
-    _frame_index = frame_index
     # M1: ready/failed 态改旁白 → 显式 pending 态（recompose/re-render 守卫据此 409）。
     # 仅 narration——image_prompt 走 re-render 路径（重跑全视觉本就会拾取新 prompt）。
     # draft 不标（首渲重 TTS 重建 audio.mp3）。
@@ -2007,27 +2051,30 @@ async def update_storyboard_frame(
     _draft_audio_invalidate = task.status == DRAFT and "narration" in edits
 
     def _frame_edit_updater(data: dict) -> None:
-        fs = data.get("frames", [])
-        if 0 <= _frame_index < len(fs):
+        # 按 id 找目标帧（帧身份计划 D3）：读盘与写入之间前面的帧被删，写回仍落在同一帧上；帧已不在则什么都不写。
+        target = _target_in(data, _frame_id, frame_index)
+        if target is not None:
             for k, v in edits.items():
-                fs[_frame_index][k] = v
+                target[k] = v
             # Phase 1（2026-08-17 方言层）：手改 image_prompt -> 清 visual_ir，
             # 该帧回退 legacy 透传（P0-5：翻译器不得无视用户手改）。
             if "image_prompt" in edits:
-                fs[_frame_index]["visual_ir"] = None
+                target["visual_ir"] = None
             if _draft_audio_invalidate:
                 # 清旧代音频引用（防试听/时间戳残留）；duration 保留（v3 收窄——
                 # draft 帧时长来自上次 TTS 实测，清掉分镜页时长显示塌陷）。
                 for k in ("audio_path", "srt", "speech_duration"):
-                    fs[_frame_index].pop(k, None)
+                    target.pop(k, None)
         if "narration" in edits:
             # 清锁点①（2026-07-27 字幕编辑）：旁白变更 → 用户手改字幕失效，
             # SRT 按新旁白重新生成（与 _mark_pending 同源条件）。
             data["subtitle_locked"] = False
         if _mark_pending:
             pending = data.setdefault("pending_regen_frames", [])
-            if _frame_index not in pending:
-                pending.append(_frame_index)
+            # pending_regen_frames 按 index 记（任务级守卫的同款口径）——用 updater 内取到的当前 index
+            _cur = target.get("index", frame_index) if target is not None else frame_index
+            if _cur not in pending:
+                pending.append(_cur)
 
     await svc._update_storyboard(task_dir, _frame_edit_updater)
     if _draft_audio_invalidate:
@@ -2137,6 +2184,8 @@ async def add_storyboard_frame(
             status_code=409,
             detail=_frame_edit_reject_detail(task.task_type),
         )
+    if _structural_edit_blocked(task_id):
+        raise HTTPException(status_code=409, detail=_STRUCTURAL_EDIT_BLOCKED_DETAIL)
     await svc._add_frame(task_id, user_id, body.model_dump(exclude_unset=True), body.index)
     await svc.touch_task(task_id)  # P1-7: 纯磁盘 mutation——刷 updated_at 防 reaper 误杀
     return {"status": "added"}
@@ -2147,8 +2196,13 @@ async def delete_storyboard_frame(
     request: Request,
     task_id: str,
     frame_index: int,
+    x_frame_id: Annotated[str | None, Header(alias="X-Frame-Id")] = None,
 ):
-    """M-UX: delete a storyboard frame + reindex 0..N continuous. draft only (见 add)。"""
+    """M-UX: delete a storyboard frame + reindex 0..N continuous. draft only (见 add)。
+
+    帧稳定身份（2026-12-08 帧身份计划 D3）：带 ``X-Frame-Id`` 按 id 删——过期页面（另一个标签页删过帧）
+    的 index 已指向别的帧；该 id 已不在盘上 → 409、不删任何帧。不带头按位置删（旧客户端，行为不变）。
+    """
     svc = _get_service(request)
     user_id = get_effective_user_id()
     task = await svc.get_task(task_id, user_id)
@@ -2159,8 +2213,14 @@ async def delete_storyboard_frame(
             status_code=409,
             detail=_frame_edit_reject_detail(task.task_type),
         )
+    if _structural_edit_blocked(task_id):
+        raise HTTPException(status_code=409, detail=_STRUCTURAL_EDIT_BLOCKED_DETAIL)
     try:
-        await svc._delete_frame(task_id, user_id, frame_index)
+        await svc._delete_frame(task_id, user_id, frame_index, frame_id=x_frame_id)
+    except FrameGoneError:
+        # 过期页面重复删除 / 帧已被别处删掉：不泄露细节，固定文案 + invalidate
+        logger.info("frame delete rejected: frame id %s gone (task=%s)", x_frame_id, task_id)
+        raise HTTPException(status_code=409, detail=_FRAME_GONE_DETAIL) from None
     except ValueError as e:
         # T2（2026-09-01 拆帧计划）：越界不再 200 假成功（400）。
         # SEC-M12（批次 2 项 2.10）：detail 不再透传异常原文（帧数等细节进日志）。
@@ -2175,8 +2235,13 @@ async def regenerate_frame_prompt(
     request: Request,
     task_id: str,
     frame_index: int,
+    x_frame_id: Annotated[str | None, Header(alias="X-Frame-Id")] = None,
 ):
-    """Regenerate image_prompt/search_term for a single frame via LLM."""
+    """Regenerate image_prompt/search_term for a single frame via LLM.
+
+    帧稳定身份（2026-12-08 帧身份计划 D3）：带 ``X-Frame-Id`` 按 id 定位并写回（找不到 409）；不带头按路径
+    index（旧客户端，行为不变）。
+    """
     svc = _get_service(request)
     user_id = get_effective_user_id()
     task = await svc.get_task(task_id, user_id)
@@ -2194,13 +2259,17 @@ async def regenerate_frame_prompt(
     raw_storyboard = json.loads(storyboard_path.read_text(encoding="utf-8"))
     storyboard = Storyboard.from_dict(raw_storyboard)
 
-    if frame_index < 0 or frame_index >= len(storyboard.frames):
+    if x_frame_id is None and (frame_index < 0 or frame_index >= len(storyboard.frames)):
         raise HTTPException(status_code=400, detail=f"frame_index {frame_index} out of range")
 
     from app.gateway.video_gen.orchestration import storyboard_planner as planner_mod
     from app.gateway.video_gen.service import create_script_llm
 
-    frame = storyboard.frames[frame_index]
+    _raw_frame = resolve_frame(raw_storyboard, frame_index, x_frame_id)
+    _frame_id = _raw_frame.get("id")
+    # 目标帧的当前 index：带 id 时是盘面现值（过期页面的 index 可能已指向别的帧）
+    frame_index = int(_raw_frame.get("index") or frame_index) if x_frame_id else frame_index
+    frame = next((f for f in storyboard.frames if f.id == _frame_id), None) if x_frame_id else storyboard.frames[frame_index]
     video_type = storyboard.config.video_type
 
     # P2（评审反馈）：regen 端点须传 title + 相邻旁白 context + 补质量后缀，
@@ -2299,13 +2368,11 @@ async def regenerate_frame_prompt(
     # by a full overwrite from this stale in-memory Storyboard.
     if field_updates:
         _updates = field_updates
-        _frame_index = frame_index
 
         def _prompt_updater(data: dict) -> None:
-            for f in data.get("frames", []):
-                if f.get("index") == _frame_index:
-                    f.update(_updates)
-                    break
+            target = _target_in(data, _frame_id, frame_index)
+            if target is not None:
+                target.update(_updates)
 
         task_dir = Path(svc._storage_dir) / user_id / "tasks" / task_id
         await svc._update_storyboard(task_dir, _prompt_updater)
@@ -3247,8 +3314,11 @@ def _regen_entry_block_message(frame_index: int, stage: str) -> str:
 
 
 @router.post("/tasks/{task_id}/frames/{frame_index}/regenerate/dismiss")
-async def dismiss_frame_regen(request: Request, task_id: str, frame_index: int):
+async def dismiss_frame_regen(request: Request, task_id: str, frame_index: int, x_frame_id: Annotated[str | None, Header(alias="X-Frame-Id")] = None):
     """放弃本次重生、沿用旧画面（2026-11-29 R-1）——regen error 帧的唯一显式出口。
+
+    帧稳定身份（2026-12-08 帧身份计划 D3）：带 ``X-Frame-Id`` 按 id 定位并写回（找不到 409）；不带头按
+    路径 index（旧客户端，行为不变）。dismiss 不动帧上的 op_id / round。
 
     修后 Provider 持续失败 = 帧永久 regen_state=error → recompose 持续 409，后端此前没有任何
     清除路径。仅 ``regen_state=="error"`` 且 ``regen_failed_stage=="visual"`` 且
@@ -3270,15 +3340,19 @@ async def dismiss_frame_regen(request: Request, task_id: str, frame_index: int):
     if not sb_path.exists():
         raise HTTPException(status_code=404, detail="Storyboard not found for this task")
     try:
-        _sb = json.loads(sb_path.read_text(encoding="utf-8"))
+        _sb = await svc._frame_ids_ready(task_dir)  # 在途登记按帧 id 键：旧分镜先补齐 id
     except (OSError, json.JSONDecodeError):
+        _sb = None
+    if _sb is None:
         raise HTTPException(status_code=404, detail="Storyboard not found for this task") from None
     _frames = _sb.get("frames", [])
-    if frame_index < 0 or frame_index >= len(_frames):
+    if x_frame_id is None and (frame_index < 0 or frame_index >= len(_frames)):
         raise HTTPException(status_code=400, detail=f"frame_index {frame_index} out of range (0-{len(_frames) - 1})")
-    _frame = _frames[frame_index]
-    if (task_id, frame_index) in _regen_inflight:
-        raise HTTPException(status_code=409, detail=_regen_inflight_detail(task, task_id, frame_index))
+    _frame = resolve_frame(_sb, frame_index, x_frame_id)
+    _fid = _frame.get("id")
+    _cur = int(_frame.get("index") or frame_index)
+    if (task_id, _cur) in _regen_inflight:  # 在途登记改按帧 id 键之前，先按当前 index 查
+        raise HTTPException(status_code=409, detail=_regen_inflight_detail(task, task_id, _cur))
     existing = svc._active_tasks.get(task_id)
     if existing is not None and not existing.done():
         raise HTTPException(status_code=409, detail="任务正在合成中，请等待完成后再操作")
@@ -3293,15 +3367,16 @@ async def dismiss_frame_regen(request: Request, task_id: str, frame_index: int):
         # 锁内复核：上面的校验基于函数开头读出的快照，校验与写入之间有 await——期间同帧可能被
         # /regenerate 启动（error+visual 恰好允许入口）。状态已变则不动，调用方据此返回 409；
         # 否则清掉 running 后 bg 仍继续跑，随后清理孤儿会删掉 render 刚本地化、尚未写回的文件。
-        for f in data.get("frames", []):
-            if f.get("index") == frame_index:
-                if f.get("regen_state") != "error" or f.get("regen_failed_stage") != "visual" or f.get("visual_committed") is not False:
-                    dismissed[0] = False
-                    return
-                for k in ("regen_state", "regen_error", "regen_failed_stage", "regen_state_at", "visual_committed"):
-                    f.pop(k, None)
-                dismissed[0] = True
-                return
+        f = _target_in(data, _fid, frame_index)
+        if f is None:
+            dismissed[0] = False
+            return
+        if f.get("regen_state") != "error" or f.get("regen_failed_stage") != "visual" or f.get("visual_committed") is not False:
+            dismissed[0] = False
+            return
+        for k in ("regen_state", "regen_error", "regen_failed_stage", "regen_state_at", "visual_committed"):
+            f.pop(k, None)
+        dismissed[0] = True
 
     dismissed = [None]
     await svc._update_storyboard(task_dir, _dismiss)
@@ -3309,9 +3384,9 @@ async def dismiss_frame_regen(request: Request, task_id: str, frame_index: int):
         raise HTTPException(status_code=409, detail="该镜状态已变化，请刷新后重试")
     # 紧跟 updater 同步执行（中间不得 await）：updater 释放锁后事件循环才会轮到并发请求的
     # bg 去本地化新文件，这里先清掉旧孤儿不会误删在途素材。
-    removed = svc._cleanup_regen_orphans(task_dir, frame_index)
-    logger.info("frame regen dismissed (task %s frame %d): %d orphan(s) removed", task_id, frame_index, len(removed))
-    return {"status": "dismissed", "frame_index": frame_index}
+    removed = svc._cleanup_regen_orphans(task_dir, _cur)
+    logger.info("frame regen dismissed (task %s frame %s): %d orphan(s) removed", task_id, _fid, len(removed))
+    return {"status": "dismissed", "frame_index": _cur}
 
 
 async def _regenerate_frame_bg(svc, task_id: str, frame_index: int, user_id: str, mode: str = "all") -> None:
@@ -3413,8 +3488,13 @@ async def upload_frame_visual(
     task_id: str,
     frame_index: int,
     file: UploadFile = File(...),
+    x_frame_id: Annotated[str | None, Header(alias="X-Frame-Id")] = None,
 ):
-    """Upload a local image/video to replace a frame's visual source."""
+    """Upload a local image/video to replace a frame's visual source.
+
+    帧稳定身份（2026-12-08 帧身份计划 D3）：带 ``X-Frame-Id`` 按 id 定位、按 id 提交——读文件 / 写临时文件
+    期间前面的帧被删，上传结果仍落在目标帧上，不会落到挪过来的邻帧（修前按列表下标提交）。找不到 409。
+    """
     svc = _get_service(request)
     user_id = get_effective_user_id()
     task = await svc.get_task(task_id, user_id)
@@ -3431,11 +3511,15 @@ async def upload_frame_visual(
         raise HTTPException(status_code=404, detail="Storyboard not found for this task")
     _sb = json.loads(storyboard_path.read_text(encoding="utf-8"))
     _n_frames = len(_sb.get("frames", []))
-    if frame_index < 0 or frame_index >= _n_frames:
+    if x_frame_id is None and (frame_index < 0 or frame_index >= _n_frames):
         raise HTTPException(status_code=404, detail=f"Frame {frame_index} not found (0-{_n_frames - 1})")
+    _frame = resolve_frame(_sb, frame_index, x_frame_id)
+    _fid = _frame.get("id")
+    # 文件名里的镜号用盘面当前 index（过期页面的路径 index 可能已指向别的帧）
+    frame_index = int(_frame.get("index") or frame_index)
     # 2026-11-30：在途重生的帧不接受上传替换——重生后置验收失败时 _restore_frame_visual 的回滚
     # 会把上传引用覆盖回重生前画面（与 dismiss 端点同口径同步 409，前端上传按钮同步禁用）
-    if (task_id, frame_index) in _regen_inflight:
+    if (task_id, frame_index) in _regen_inflight:  # 在途登记改按帧 id 键之前，先按当前 index 查
         raise HTTPException(status_code=409, detail=_regen_inflight_detail(task, task_id, frame_index))
 
     # Validate file type
@@ -3473,35 +3557,37 @@ async def upload_frame_visual(
     # writer so concurrent writes are not clobbered by a full overwrite.
     _local_path = f"visuals/{_filename}"
     _visual_type = "image" if file.content_type.startswith("image/") else "video"
-    _frame_index = frame_index
 
     # None=未执行 updater（分镜/帧已不存在）；"running"=在途；"applied"=已写入
     applied: list[str | None] = [None]
+    applied_index: list[int] = [frame_index]
 
     def _visual_updater(data: dict) -> None:
-        frames = data.get("frames", [])
-        if 0 <= _frame_index < len(frames):
-            # 2026-11-30 锁内复核（与 dismiss 同口径）：函数开头的在途校验基于快照，校验与写入之间有
-            # await（读文件、写盘）——期间同帧可能被 /regenerate 启动并写 running。此时不得改
-            # （否则覆盖其路径、pop 掉刚写入的 running，重生跟踪失真且 bg 回滚会覆盖上传引用），
-            # 调用方据此 409 并删掉刚落盘的上传文件。盘上状态也覆盖多进程部署下他进程发起的重生。
-            _f = frames[_frame_index]
-            # 失效的 running（进程重启后 bg 丢失、>10min，GET 侧已折算 error 展示）视同非在途：
-            # 上传替换是这类帧的免费出口，不能把它也堵成「请等待完成」
-            if _f.get("regen_state") == "running" and not _frame_state_is_stale(_f, "regen_state", "regen_state_at"):
-                applied[0] = "running"
-                return
-            frames[_frame_index]["local_visual_path"] = _local_path
-            frames[_frame_index]["visual_type"] = _visual_type
-            # Clear remote URL so Worker uses the local file
-            frames[_frame_index]["visual_url"] = None
-            # P0: 清 regen_state/regen_error/preview_error -- 上传是有效修复，
-            # 不清则 D1 预检 frames_in_regen_error 命中 -> 409 假阳性
-            # （且文案「沿用失败前的旧画面」也是错的，实际会用新上传的图）。
-            frames[_frame_index].pop("regen_state", None)
-            frames[_frame_index].pop("regen_error", None)
-            frames[_frame_index].pop("preview_error", None)
-            applied[0] = "applied"
+        # 按帧 id 找目标帧（帧身份计划 D3）：读文件 / 写临时文件期间前面的帧被删，提交仍落在目标帧上。
+        _f = _target_in(data, _fid, frame_index)
+        if _f is None:
+            return
+        # 2026-11-30 锁内复核（与 dismiss 同口径）：函数开头的在途校验基于快照，校验与写入之间有
+        # await（读文件、写盘）——期间同帧可能被 /regenerate 启动并写 running。此时不得改
+        # （否则覆盖其路径、pop 掉刚写入的 running，重生跟踪失真且 bg 回滚会覆盖上传引用），
+        # 调用方据此 409 并删掉刚落盘的上传文件。盘上状态也覆盖多进程部署下他进程发起的重生。
+        # 失效的 running（进程重启后 bg 丢失、>10min，GET 侧已折算 error 展示）视同非在途：
+        # 上传替换是这类帧的免费出口，不能把它也堵成「请等待完成」
+        if _f.get("regen_state") == "running" and not _frame_state_is_stale(_f, "regen_state", "regen_state_at"):
+            applied[0] = "running"
+            return
+        applied_index[0] = int(_f.get("index") or frame_index)
+        _f["local_visual_path"] = _local_path
+        _f["visual_type"] = _visual_type
+        # Clear remote URL so Worker uses the local file
+        _f["visual_url"] = None
+        # P0: 清 regen_state/regen_error/preview_error -- 上传是有效修复，
+        # 不清则 D1 预检 frames_in_regen_error 命中 -> 409 假阳性
+        # （且文案「沿用失败前的旧画面」也是错的，实际会用新上传的图）。
+        _f.pop("regen_state", None)
+        _f.pop("regen_error", None)
+        _f.pop("preview_error", None)
+        applied[0] = "applied"
 
     try:
         # D13：临时文件先 rename 到 UUID 正式名，再锁内提交分镜——沿用「先提交后 rename」时，
@@ -3523,8 +3609,8 @@ async def upload_frame_visual(
     finally:
         tmp_dest.unlink(missing_ok=True)
 
-    # B2: track this frame as dirty (pending recompose)
-    await svc.repo.add_dirty_frame(task_id, frame_index)
+    # B2: track this frame as dirty (pending recompose)——dirty 按 index 记，用 updater 内取到的当前 index
+    await svc.repo.add_dirty_frame(task_id, applied_index[0])
     # P1-7: 刷 updated_at 防 reaper 误杀（brief 显式列出；add_dirty_frame 本已刷，此为显式不变量）
     await svc.touch_task(task_id)
 
@@ -3651,12 +3737,16 @@ async def reorder_frames(
     request: Request,
     task_id: str,
     body: ReorderRequest,
+    x_frame_id: Annotated[str | None, Header(alias="X-Frame-Id")] = None,
 ):
     """Reorder frames in the storyboard (drag-and-drop).
 
     Frames stay in their original scene_groups — only global array position changes.
     scene_groups[].frame_indices are remapped via _adjust_index.
     Audio files use CAS naming so no file renaming is needed.
+
+    帧稳定身份（2026-12-08 帧身份计划 D3）：``X-Frame-Id`` = 被移动的那帧，带头时按 id 找它的当前位置
+    （过期页面的 from_index 可能已指向别的帧；找不到 409）；不带头按 from_index（旧客户端，行为不变）。
     """
     svc = _get_service(request)
     user_id = get_effective_user_id()
@@ -3673,22 +3763,30 @@ async def reorder_frames(
             detail="重排仅草稿态可用：已生成任务重排会使音频/字幕与画面错位（重新合成不重配音频）",
         )
 
+    if _structural_edit_blocked(task_id):
+        raise HTTPException(status_code=409, detail=_STRUCTURAL_EDIT_BLOCKED_DETAIL)
     task_dir = Path(svc._storage_dir) / user_id / "tasks" / task_id
     frm, to = body.from_index, body.to_index
 
-    # Validate bounds against current storyboard before mutation
+    # Validate bounds against current storyboard before mutation（带帧 id 时被移动的帧由 id 决定，不查 from_index）
     sb_path = task_dir / "storyboard.json"
     if sb_path.exists():
         sb_data = json.loads(sb_path.read_text(encoding="utf-8"))
         n_frames = len(sb_data.get("frames", []))
-        if n_frames > 0 and (frm >= n_frames or to > n_frames):
+        if n_frames > 0 and ((x_frame_id is None and frm >= n_frames) or to > n_frames):
             raise HTTPException(status_code=400, detail=f"Index out of range (0-{n_frames})")
 
     def _reorder_updater(data: dict) -> None:
         frames = data.get("frames", [])
-        # Move frame from `frm` to `to`
-        frame = frames.pop(frm)
-        insert_pos = to if to < frm else to - 1
+        cur = frm
+        if x_frame_id:
+            # 锁内按 id 找被移动帧的当前位置；已不在盘上 → 409、不写盘
+            cur = next((i for i, f in enumerate(frames) if isinstance(f, dict) and f.get("id") == x_frame_id), None)
+            if cur is None:
+                raise HTTPException(status_code=409, detail=_FRAME_GONE_DETAIL)
+        # Move frame from `cur` to `to`
+        frame = frames.pop(cur)
+        insert_pos = to if to < cur else to - 1
         if insert_pos < 0:
             insert_pos = 0
         frames.insert(insert_pos, frame)

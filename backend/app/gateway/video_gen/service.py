@@ -49,7 +49,7 @@ from .frame_ops import frames_to_regenerate, remap_shot_table_after_delete, rema
 from .orchestration.visual_routing import _OFF_VALUES  # C5: off 值口径单一来源（勿统一旧开关 == "1" 形态）
 from .pipeline_result import PipelineCompleted, PipelineDraft, PipelineGatewayDone
 from .providers.registry import I2I_CAPABLE_IMAGE_PROVIDERS, ProviderRegistry
-from .storyboard import Storyboard, ensure_frame_ids, frame_ids_missing, remap_scene_groups_after_delete, remap_scene_groups_after_insert, write_storyboard_file
+from .storyboard import Storyboard, ensure_frame_ids, find_frame_by_id, frame_ids_missing, remap_scene_groups_after_delete, remap_scene_groups_after_insert, write_storyboard_file
 from .style_presets import STYLE_PREFIXES, resolve_style_key, style_prefix_for  # noqa: F401  (re-export: 风格查表单一来源)
 from .subtitle_filter import should_burn_subtitles  # noqa: F401  (re-export: ViMax 烧录决策入口)
 from .visual_availability import frame_unresolved_regen_stage
@@ -501,6 +501,13 @@ def _read_course_project_character_sheets(storage_dir: str | Path, project_id: s
         return []
 
 
+def _locate_frame(data: dict, frame_index: int, frame_id: str | None) -> dict | None:
+    """原始帧 dict 定位：带 ``frame_id`` 按 id（帧稳定身份，2026-12-08 帧身份计划 D3），否则按 ``index`` 键。"""
+    if frame_id:
+        return find_frame_by_id(data, frame_id)
+    return next((f for f in data.get("frames", []) if isinstance(f, dict) and f.get("index") == frame_index), None)
+
+
 def validate_frame_previewable(task_dir: Path, frame_index: int) -> None:
     """同步校验单帧可预览（400 语义）：storyboard 存在、帧存在、有 image_prompt。
 
@@ -529,6 +536,10 @@ PREVIEW_SUPERSEDED_VISUAL_MESSAGE = "画面已被其他操作更新，本次预�
 
 def _preview_commit_fingerprint(frame_dict: dict) -> tuple[str, ...]:
     return tuple(json.dumps(frame_dict.get(k), sort_keys=True, ensure_ascii=False, default=str) for k in _PREVIEW_FINGERPRINT_INPUT_KEYS + _PREVIEW_FINGERPRINT_VISUAL_KEYS)
+
+
+class FrameGoneError(LookupError):
+    """按帧 id 定位时该帧已不在盘上（在途期间被删 / 过期页面上的操作）。"""
 
 
 class PreviewSupersededError(RuntimeError):
@@ -2076,33 +2087,48 @@ class VideoGenService(BaseTaskService):
             await self._generate_inserted_shot_row(task_id, user_id, task_dir, _insert_at_cell[0])
         await self._invalidate_audio_artifacts(task_id, task_dir, user_id)
 
-    async def _delete_frame(self, task_id: str, user_id: str, index: int) -> None:
+    async def _delete_frame(self, task_id: str, user_id: str, index: int, *, frame_id: str | None = None) -> None:
         """M-UX: remove a frame + reindex 0..N continuous.
 
         T2（2026-09-01 拆帧计划）：越界抛 ValueError——修前静默 no-op 但端点返回
         200 假成功，用户操作与帧数状态有出入时无感知（vg_22ee06b39d19 同次
         编辑中 PUT 帧 85 返回过 400，坐实该场景真实存在）。端点转 400。
+
+        帧稳定身份（2026-12-08 帧身份计划 D3）：带 ``frame_id`` 时按 id 删——过期页面（另一个标签页
+        删过帧）的 index 已指向别的帧；找不到抛 ``FrameGoneError``（端点 409），不删任何帧。
+        不带时按位置删（旧客户端），语义不变。
         """
         task_dir = Path(self._storage_dir) / user_id / "tasks" / task_id
+        _gone: list[bool] = [False]
 
         def _updater(data: dict) -> None:
             frames = data.get("frames", [])
-            if not 0 <= index < len(frames):
-                # 写盘前抛出：_update_storyboard 的 tmp+rename 原子写不会触碰
-                # 原文件，锁随 async with 正常释放。
-                raise ValueError(f"分镜 {index + 1} 不存在（当前共 {len(frames)} 镜）")
-            del frames[index]
+            if frame_id:
+                pos = next((i for i, f in enumerate(frames) if isinstance(f, dict) and f.get("id") == frame_id), None)
+                if pos is None:
+                    _gone[0] = True
+                    return
+                at = pos
+            else:
+                at = index
+                if not 0 <= at < len(frames):
+                    # 写盘前抛出：_update_storyboard 的 tmp+rename 原子写不会触碰
+                    # 原文件，锁随 async with 正常释放。
+                    raise ValueError(f"分镜 {index + 1} 不存在（当前共 {len(frames)} 镜）")
+            del frames[at]
             for i, f in enumerate(frames):
                 f["index"] = i
             data["frames"] = frames
             # P0：删帧同步分组序号——否则后续帧序号整体前移、分组指向错帧（渲染错内容）。
             if data.get("scene_groups"):
-                data["scene_groups"] = remap_scene_groups_after_delete(data["scene_groups"], index)
+                data["scene_groups"] = remap_scene_groups_after_delete(data["scene_groups"], at)
             # S1（2026-08-26 调度表计划）：删帧同步调度表行（移除该行 + 后续行 -1）。
             if data.get("shot_table"):
-                data["shot_table"] = remap_shot_table_after_delete(data["shot_table"], index)
+                data["shot_table"] = remap_shot_table_after_delete(data["shot_table"], at)
 
         await self._update_storyboard(task_dir, _updater)
+        if _gone[0]:
+            raise FrameGoneError(f"frame {frame_id} not found")
         await self._invalidate_audio_artifacts(task_id, task_dir, user_id)
 
     async def _generate_inserted_shot_row(self, task_id: str, user_id: str, task_dir: Path, insert_at: int) -> None:
