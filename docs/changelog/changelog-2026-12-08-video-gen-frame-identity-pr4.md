@@ -15,7 +15,7 @@
 
 **`usePreviewTracker.ts`**：改成泛型 `usePreviewTracker<K extends string | number = number>()`；分镜页用帧 id 做键，重生页在 PR5 之前仍用帧序号。
 
-**`video-gen-storyboard.tsx`**：`previewOpsRef: Map<string, TrackedOp>` 取代锚点 / 闸门 / 基线 / 帧快照 / 确认定时器 / 补读 / 旧后端指纹腿共 10 个跟踪 ref。点击即登记（`onMutate`），202 到达后改盯服务端给的那一轮；结案 effect 先接回（D11）、再对每个跟踪项跑 `decideOpStep`；轮询条件改为 thunk（在途 / 批量 / 有可接回的 running 帧）。帧缺 id 时提示「分镜正在更新，请稍后再试」并重新拉取分镜，不发请求。帧卡的两个预览入口改为调父级的 `onPreview(frame)`，pending 以帧 id 判断。5 秒预览时钟与批量的墙钟停滞兜底原样保留。
+**`video-gen-storyboard.tsx`**：`previewOpsRef: Map<string, TrackedOp>` 取代锚点 / 闸门 / 基线 / 帧快照 / 确认定时器 / 补读 / 旧后端指纹腿共 10 个跟踪 ref。点击即登记（`onMutate`），202 到达后改盯服务端给的那一轮；同步 4xx 与重试用尽只收口发出该请求的那一轮（先比 op id）；结案 effect 先接回（D11，起算点用墙钟）、再对每个跟踪项跑 `decideOpStep`；轮询条件改为 thunk（在途 / 批量 / 有可接回的 running 帧）。帧缺 id 时提示「分镜正在更新，请稍后再试」并重新拉取分镜，不发请求。帧卡的两个预览入口改为调父级的 `onPreview(frame)`，pending 以帧 id 判断。5 秒预览时钟与批量的墙钟停滞兜底原样保留。
 
 **E2E mock**：加单帧预览路由（与后端 `preview_frame_visual` 同序的最小实现：状态门 → key 校验 → 按帧 id 定位 → 在途登记 `replayed` / `already_running` → 开轮写 running + op），终态由用例按帧 id 排队、轮询时落到帧上。
 
@@ -75,12 +75,12 @@ PR #102（帧身份计划 PR3）的 AI 评审第 1 轮有 4 条 `medium`、无 `
 | 范围 | 命令 | 结果 |
 |---|---|---|
 | Step 2 | `pnpm exec vitest run tests/unit/core/video-gen/frameOps.test.ts` | `Tests 31 passed (31)`（验收 2 条迁入后 33 条） |
-| Step 3–4 | `pnpm exec vitest run tests/unit/components/workspace/video-gen/preview-op-protocol.dom.test.tsx` | `Tests 22 passed (22)`：hook 级 5 条 + 页面级 17 条 |
-| 两个受影响目录 | `pnpm exec vitest run tests/unit/core/video-gen tests/unit/components/workspace/video-gen` | `Test Files 94 passed (94)` / `Tests 837 passed (837)` |
+| Step 3–4 | `pnpm exec vitest run tests/unit/components/workspace/video-gen/preview-op-protocol.dom.test.tsx` | `Tests 24 passed (24)`：hook 级 5 条 + 页面级 19 条（评审第 1 轮修复时新增 2 条，首推时是 22 条） |
+| 两个受影响目录 | `pnpm exec vitest run tests/unit/core/video-gen tests/unit/components/workspace/video-gen` | `Test Files 94 passed (94)` / `Tests 839 passed (839)` |
 | Step 5 | `E2E_PORT=3257 pnpm exec playwright test tests/e2e/video-gen-frame-identity.spec.ts` | `3 passed (15.1s)` |
-| 全量 vitest | `cd frontend && pnpm test` | `Test Files  335 passed (335)` / `Tests  2802 passed (2802)` |
+| 全量 vitest | `cd frontend && pnpm test` | `Test Files  335 passed (335)` / `Tests  2804 passed (2804)` |
 | 静态门禁 | `cd frontend && pnpm check` | exit 0：`✖ 120 problems (0 errors, 120 warnings)`（与改动前相同）、`All matched files use Prettier code style!` |
-| E2E 全量 | `E2E_PORT=3257 pnpm test:e2e` | 第 1 遍 `252 passed` / `3 skipped` / `1 failed (3.2m)`，失败的是 backlog 已登记的用例侧偶发（见「验收记录」）；第 2 遍 `253 passed` / `3 skipped (2.4m)` |
+| E2E 全量 | `E2E_PORT=3257 pnpm test:e2e` | 第 1 遍 `252 passed` / `3 skipped` / `1 failed (3.2m)`，失败的是 backlog 已登记的用例侧偶发（见「验收记录」）；第 2 遍 `253 passed` / `3 skipped (2.4m)`；评审第 1 轮修复后第 3 遍 `253 passed` / `3 skipped (2.1m)` |
 | 根门禁 | `make check` | exit 0：ruff、eslint / tsc / prettier、knip、i18n、docs convention 全过 |
 
 ## 既有用例迁移
@@ -109,6 +109,8 @@ PR #102（帧身份计划 PR3）的 AI 评审第 1 轮有 4 条 `medium`、无 `
 
 本批不改后端，backend 套件未受影响（收尾批次在最新 main 上跑终态门禁）。
 
+**第 1 次推送前（head `8b0995eb`）**
+
 | 命令 | 实际输出关键行 |
 |---|---|
 | `cd frontend && pnpm exec vitest run tests/unit/core/video-gen/frameOps.test.ts tests/unit/components/workspace/video-gen/preview-op-protocol.dom.test.tsx` | `✓ tests/unit/core/video-gen/frameOps.test.ts (33 tests)`、`✓ …/preview-op-protocol.dom.test.tsx (22 tests)` → `Test Files  2 passed (2)`、`Tests  55 passed (55)` |
@@ -124,7 +126,19 @@ PR #102（帧身份计划 PR3）的 AI 评审第 1 轮有 4 条 `medium`、无 `
 
 **第 1 遍的那条失败不是本批引入的。** 它是 `docs/findings-backlog.md` 里 2026-12-07 已登记的用例侧偶发：`clickFrame` 用 `item.click({ force: true })` 点帧条后只等「重生画面」可见，不确认面板已切到目标帧；负载下点击落点被布局 / 滚动错开，重生发给了别的帧，随后等目标帧的「画面已更新」15 秒超时。这次的失败现场与登记的签名一致——快照里操作面板停在上一轮的「帧 13」、并显示「该镜正在重新生成」，而不是本轮点的第 15 镜。本批没有动重生页、这条 spec 和 mock 的重生路由；计划 Task 5 Step 5 也写明这条 spec「不改」，所以这里不修，修法留在 backlog 原条目里。PR 的 CI 是单 worker + 重试 2 次，这条在那里很少触发。
 
-**行为级断言**（本批是行为变更批）：`preview-op-protocol.dom.test.tsx` 的页面级 17 条直接驱动分镜页，断言 toast 的次数与文案、转圈状态；E2E `video-gen-frame-identity.spec.ts` 3 条在真实浏览器里走完整链路（删帧后结果落原帧并提示、响应丢失后同 key 重发命中 `replayed`、过期页面上传替换回 409 固定文案）。
+**行为级断言**（本批是行为变更批）：`preview-op-protocol.dom.test.tsx` 的页面级 19 条直接驱动分镜页，断言 toast 的次数与文案、转圈状态；E2E `video-gen-frame-identity.spec.ts` 3 条在真实浏览器里走完整链路（删帧后结果落原帧并提示、响应丢失后同 key 重发命中 `replayed`、过期页面上传替换回 409 固定文案）。
+
+**评审第 1 轮修复后（第 2 次推送前）**
+
+| 命令 | 实际输出关键行 |
+|---|---|
+| `cd frontend && pnpm exec vitest run tests/unit/core/video-gen/frameOps.test.ts tests/unit/components/workspace/video-gen/preview-op-protocol.dom.test.tsx` | `✓ tests/unit/core/video-gen/frameOps.test.ts (33 tests)`、`✓ …/preview-op-protocol.dom.test.tsx (24 tests)` → `Test Files  2 passed (2)`、`Tests  57 passed (57)` |
+| `cd frontend && pnpm exec vitest run tests/unit/core/video-gen tests/unit/components/workspace/video-gen` | `Test Files  94 passed (94)`、`Tests  839 passed (839)` |
+| `cd frontend && pnpm check` | `✖ 120 problems (0 errors, 120 warnings)` → `All matched files use Prettier code style!`，`CHECK_EXIT=0` |
+| `cd frontend && pnpm test` | `Test Files  335 passed (335)`、`Tests  2804 passed (2804)`，`TEST_EXIT=0` |
+| `make check`（仓库根） | `All checks passed!` → `✖ 120 problems (0 errors, 120 warnings)` → `All matched files use Prettier code style!` → knip 只有存量的 `Configuration hints (1) .css knip.json` → `i18n key 存活检测通过：829 个叶子全活。` → `OK 仓库治理约定全过（…）`，`MAKE_CHECK_EXIT=0` |
+| `cd frontend && E2E_PORT=3257 pnpm test:e2e`（第 3 遍） | `3 skipped`、`253 passed (2.1m)`，`E2E_EXIT=0` |
+| `python3 scripts/check_docs_convention.py` | `OK 仓库治理约定全过（…）` |
 
 ## 可感知变更
 
@@ -146,4 +160,35 @@ PR #102（帧身份计划 PR3）的 AI 评审第 1 轮有 4 条 `medium`、无 `
 
 ## 评审处置
 
-随评审回填。
+PR #103（分支 `video-gen-frame-identity-pr4`）。
+
+### 第 1 轮（head `8b0995eb`）
+
+CI 六项全绿（`e2e-tests` 10m5s / `frontend-unit-tests` 1m55s / `lint-frontend` 2m14s / `perf-budgets` 1m3s / `quick-checks` 30s / `review` 3m42s），PR 状态 CLEAN。`OpenCodeReview` 报 13 条：1 条 `high`、2 条 `medium`、10 条 `low`。有 `high` 不能合，三条非 low 的全部在本批修掉（一次推送），10 条 `low` 登记 backlog（收尾批次）。
+
+| # | 级别 | 位置 | 发现 | 处置 |
+|---|---|---|---|---|
+| 1 | high | `video-gen-storyboard.tsx` 结案 effect 的接回 | 接回时 `since` 取 `previewClock`（state）。该时钟只在「有在途预览 / 批量进行中」时每 5 秒推进，而接回恰恰发生在本地没有在途预览的时候——页面闲置 10 分钟后切回标签页读到他人起的 running 帧，`since` 是挂载时刻，下一拍时钟跳到真实时间就判「已超 5 分钟」：误报超时、这一轮被记进 `previewAbandonedRef` 永不接回、转圈停掉 | **已修**：起算点改用墙钟 `Date.now()`（与点击路径一致）。新增 S11b（闲置 10 分钟后接回 → 不误报、跟到终态并提示） |
+| 2 | medium | `video-gen-storyboard.tsx` `settleTrackedVars` | 只按帧 id 收口、不比 op id。旧 op 的失败回调可能晚于「超时收口 → 用户重新点击」才到达，会把同帧新一轮的跟踪项一并删掉 | **已修**：先比 `opId`，不是同一轮就返回 `false`（不收口、不弹提示）。新增用例「旧 op 的迟到失败回调不收口同帧的新 op」 |
+| 3 | medium | `mock-video-api.ts` 单帧预览的在途键 | 三处键生成口径不一（受理处回退 `idx:${frame.index}`、删帧清理处回退 `idx:${URL frameIndex}`、`queuePreviewOutcome` 由用例传入） | **已修**：抽 `previewOpKey(taskId, frame)`，受理登记、删帧清理共用；`queuePreviewOutcome` 的 JSDoc 写明 `frameId` 须是帧上的 `id`。mock 的帧经 `upsertStoryboard` 一律有 id，原先的 `idx:` 回退是死分支，改成缺 id 直接抛错 |
+| 4 | low | `mock-video-api.ts` reorder | 只校验 `to_index > n`，未校验整数与非负，与后端 Pydantic `int` + `ge=0` 不一致 | 登记 backlog（收尾批次） |
+| 5 | low | `mock-video-api.ts` preview 路由的 drop 分支 | 响应被丢弃前已把 202 push 进 `framePreviewResponses`，留一条客户端从未收到的记录 | 登记 backlog（收尾批次） |
+| 6 | low | `mock-video-api.ts` preview 路由 | 注释「key 不合法 → 400（不读盘、不登记）」与实际顺序（先登记请求、先读 storyboard）矛盾 | 登记 backlog（收尾批次） |
+| 7 | low | `mock-video-api.ts` GET storyboard | `regenQueue` 与 `previewQueue` 两段「clone → 找帧 → 递减 → 写回」几乎逐行重复 | 登记 backlog（收尾批次）；PR5 改重生路由时一并评估 |
+| 8 | low | `frameOps.ts` `TrackedOp.awaiting` | 分镜页里只被写成 `true`，`decideOpStep` 的 `op.awaiting &&` 恒真，字段与注释不符 | **不改**：PR5 的重生页在超时提示后把它置 `false`（继续跟到终态、不再重复超时），判定靠它区分两页；分镜页恒 `true` 是有意的（超时即释放） |
+| 9 | low | `video-gen-storyboard.tsx` adopt 分支 | 原地改 `op.round`，与登记 / 接回 / 受理的整体替换风格不一 | 登记 backlog（收尾批次） |
+| 10 | low | `video-gen-storyboard.tsx` `previewAbandonedRef` | 只增不删，同帧反复超时或帧被删后条目留在 Set 里 | 登记 backlog（收尾批次）；条目只在页面存活期间累积、量级 = 超时次数，不影响判定 |
+| 11 | low | `mock-video-api.ts` PUT 帧 | `!located` 同时覆盖「storyboard 不存在」，回 400 `out of range (0-0)`，与后端的 404 两条路径不同 | 登记 backlog（收尾批次） |
+| 12 | low | `mock-video-api.ts` preview 路由 | `!frame` 是死分支；不带头且 index 越界时回「Frame is not previewable」而不是 400 `out of range` | 登记 backlog（收尾批次） |
+| 13 | low | `mock-video-api.ts` 已结束轮次的 `replayed` | 返回的 `started_at` 是 `preview_state_at`，落终态时已被覆写成完成时间 | 登记 backlog（收尾批次）；新前端的判定不读 `started_at` |
+
+### 第 1 轮修复的证据
+
+两条新用例先在未修的页面上跑红（把 `video-gen-storyboard.tsx` 临时还原到 `8b0995eb` 再跑），再恢复修复跑绿：
+
+| 用例 | 未修（head `8b0995eb` 的页面） | 修复后 |
+|---|---|---|
+| S11b 页面闲置超过 5 分钟后才接回他处发起的预览 | `AssertionError: expected "vi.fn()" to not be called with arguments: [ '分镜 1 预览超时，请重试' ]` | 通过 |
+| 旧 op 的迟到失败回调不收口同帧的新 op | `AssertionError: expected false to be true`（旧 op 的失败回调到达后，新一轮的转圈没了） | 通过 |
+
+第一遍写这条用例时只推进了 301 秒，没到 5 分钟之后的下一个 5 秒时钟拍，超时根本没触发——它在未修的代码上也红，但红在错误的地方。修正推进量（310 秒）后，未修时的失败才落到「新一轮被收口」这条断言上。
