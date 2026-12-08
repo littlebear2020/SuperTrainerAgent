@@ -171,7 +171,10 @@ export interface MockVideoAPI {
     op_id: string;
     round: number | null;
   }[];
-  /** 排队一次单帧预览终态（按帧 id：在途期间前面的帧被删也不串）。 */
+  /**
+   * 排队一次单帧预览终态（按帧 id：在途期间前面的帧被删也不串）。
+   * `frameId` 须是帧上的 `id`（与受理登记、删帧清理用的 `previewOpKey` 同一口径），否则这一期不会被消费。
+   */
   queuePreviewOutcome(
     taskId: string,
     frameId: string,
@@ -339,6 +342,16 @@ function parseBody(route: Route): unknown {
   } catch {
     return text;
   }
+}
+
+/**
+ * 单帧预览的在途登记 / 排队终态的键：taskId + 帧 id。受理登记、删帧清理、排队终态三处共用这一份口径——
+ * 各写各的键会让条目对不上、留下脏在途登记。
+ */
+function previewOpKey(taskId: string, frame: MockStoryboardFrame): string {
+  // upsertStoryboard 已给每帧补 id；真缺 id 说明绕过了它，直接报错而不是静默落空
+  if (!frame.id) throw new Error("mock 帧缺 id：upsertStoryboard 应已补齐");
+  return `${taskId}:${frame.id}`;
 }
 
 /** 与后端入口规则同口径（R-11）：各 mode 覆盖哪些失败阶段（RegenerateFrameRequest.mode 的 Literal 集）。 */
@@ -925,10 +938,8 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
             .filter((frame) => frame !== target)
             .map((frame, index) => ({ ...frame, index }));
           // 帧在途中被删：它的在途登记与排队终态一并作废（后端同口径：不写任何状态，删除本轮产物）
-          previewInflight.delete(
-            `${taskId}:${target.id ?? `idx:${frameIndex}`}`,
-          );
-          previewQueue.delete(`${taskId}:${target.id ?? `idx:${frameIndex}`}`);
+          previewInflight.delete(previewOpKey(taskId, target));
+          previewQueue.delete(previewOpKey(taskId, target));
         }
         return json(route, 200, { status: "deleted" });
       }
@@ -1084,7 +1095,7 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         if (!frame || !(frame.image_prompt ?? "").trim()) {
           return json(route, 400, { detail: "Frame is not previewable" });
         }
-        const inflightKey = `${taskId}:${frame.id ?? `idx:${frame.index}`}`;
+        const inflightKey = previewOpKey(taskId, frame);
         const entry = previewInflight.get(inflightKey);
         if (entry) {
           const accepted = (status: "replayed" | "already_running") => {
