@@ -19,6 +19,11 @@ METHOD_TO_MEDIA_TYPE: dict[str, str] = {
     # enable_subtitle=True），531e2945e 引入时漏登记 → fail-loud 守卫红。
     "synthesize_sse_with_timestamps": "tts",
     "voice_clone_upload": "tts",
+    # model-config 批次 2：工具类能力（搜索 / 抓取 / 语音识别 / 文档识别）的分发在网关进程内直接打点
+    "web_search": "search",
+    "web_fetch": "fetch",
+    "transcribe": "asr",
+    "recognize": "ocr",
 }
 
 #: Free operations: excluded from cost estimation and ``unpriced_calls``

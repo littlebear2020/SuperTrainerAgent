@@ -1,0 +1,236 @@
+"""model-config 批次 2：能力分发（``dispatch.py``）。
+
+对应计划「回退与可见性」：同能力内按 ``priority`` 顺序最多尝试 2 条；429 / 5xx / 超时降级，4xx 不降级；
+降级写 run 事件 + ``external_api_calls``。以及「成本与打点」：新 adapter 在网关进程内直接走
+``record_external_api_call``，方法名 ``web_search`` / ``web_fetch`` / ``transcribe`` / ``recognize``。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from app.gateway.model_config import adapters, dispatch
+from app.gateway.model_config.adapters.base import Adapter, AdapterError, DocumentInput, FetchResult, OcrResult, SearchResult, Speech, Transcript
+from app.gateway.model_config.materialize import DispatchTarget
+
+
+class _Fake(Adapter):
+    """按剧本回放：``fail`` 是 (状态, 可否降级)，否则回一个该能力的空结果。每次调用记进 ``calls``。"""
+
+    fail: tuple[int, bool] | None = None
+    calls: list[tuple[str, str]] = []
+
+    async def search(self, query: str, *, max_results: int = 5) -> SearchResult:
+        return await self._act("search", SearchResult(query=query))
+
+    async def fetch(self, url: str) -> FetchResult:
+        return await self._act("fetch", FetchResult(text="正文"))
+
+    async def transcribe(self, audio) -> Transcript:
+        return await self._act("transcribe", Transcript(text="转写", duration_ms=4200))
+
+    async def recognize(self, document) -> OcrResult:
+        return await self._act("recognize", OcrResult(text="文字", pages=3))
+
+    async def synthesize(self, text: str, *, speed: float = 1.0, output_format: str = "mp3", section_id=None, emotion=None) -> Speech:
+        return await self._act("synthesize", Speech(audio=b"x", audio_format=output_format))
+
+    async def _act(self, method: str, ok: Any) -> Any:
+        _Fake.calls.append((self.target.name, method))
+        if _Fake.fail is not None:
+            status, retryable = _Fake.fail
+            raise AdapterError(f"upstream {status}", status_code=status, retryable=retryable)
+        return ok
+
+
+class _Backup(Adapter):
+    """第二条绑定：总是成功。"""
+
+    async def search(self, query: str, *, max_results: int = 5) -> SearchResult:
+        _Fake.calls.append((self.target.name, "search"))
+        return SearchResult(query=query)
+
+
+def _target(name: str, *, family: str = "json_search", pricing_provider: str | None = "qihu_search", capability: str = "search") -> DispatchTarget:
+    return DispatchTarget(
+        binding_id=f"id-{name}",
+        name=name,
+        capability=capability,
+        channel_id="c",
+        channel_name="360",
+        protocol_family=family,
+        preset="qihu" if family != "ddg_search" else "ddg",
+        base_url=None,
+        api_key=None,
+        upstream_model="aiso-pro",
+        params={},
+        pricing_provider=pricing_provider,
+    )
+
+
+@pytest.fixture()
+def targets(monkeypatch: pytest.MonkeyPatch):
+    """把分发段换成测试给的绑定序列，adapter 换成按剧本回放的桩。"""
+
+    def install(*targets: DispatchTarget, capability: str = "search") -> tuple[DispatchTarget, ...]:
+        given = targets
+        monkeypatch.setattr(dispatch, "capability_targets", lambda wanted: given if wanted == capability else ())
+        return given
+
+    monkeypatch.setitem(adapters.ADAPTERS, ("json_search", "qihu"), _Fake)
+    monkeypatch.setitem(adapters.ADAPTERS, ("ddg_search", "ddg"), _Backup)
+    _Fake.calls = []
+    _Fake.fail = None
+    return install
+
+
+@pytest.fixture()
+def ledger(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    rows: list[dict] = []
+
+    async def record(**row) -> None:
+        rows.append(row)
+
+    monkeypatch.setattr(dispatch, "record_external_api_call", record)
+    return rows
+
+
+@pytest.fixture()
+def events(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    """拿到 run 的 stream writer：记下分发层发的事件。"""
+    import langgraph.config
+
+    written: list[dict] = []
+    monkeypatch.setattr(langgraph.config, "get_stream_writer", lambda: written.append)
+    return written
+
+
+@pytest.mark.asyncio
+async def test_the_first_binding_answers_and_one_ledger_row_is_written(targets, ledger, events) -> None:
+    targets(_target("360 智搜"), _target("DuckDuckGo 搜索", family="ddg_search", pricing_provider=None))
+
+    result = await dispatch.run("search", lambda adapter: adapter.search("车厘子"))
+
+    assert result.query == "车厘子" and _Fake.calls == [("360 智搜", "search")], "第一条通了就不碰第二条"
+    assert [(row["provider"], row["method"], row["status"]) for row in ledger] == [("qihu_search", "web_search", "success")]
+    extra = ledger[0]["extra"]
+    assert (extra["binding"], extra["model"], extra["capability"]) == ("360 智搜", "aiso-pro", "search")
+    assert isinstance(ledger[0]["elapsed_ms"], int) and events == [], "没有降级就不发事件"
+
+
+@pytest.mark.asyncio
+async def test_a_retryable_failure_moves_to_the_next_binding_which_answers(targets, ledger, events) -> None:
+    targets(_target("360 智搜"), _target("DuckDuckGo 搜索", family="ddg_search", pricing_provider=None))
+    _Fake.fail = (429, True)
+
+    result = await dispatch.run("search", lambda adapter: adapter.search("q"))
+
+    assert result.query == "q" and [name for name, _ in _Fake.calls] == ["360 智搜", "DuckDuckGo 搜索"], "429：换下一条绑定再试"
+    assert [(row["status"], row["extra"]["binding"]) for row in ledger] == [("error", "360 智搜")], "DuckDuckGo 不进账本"
+    assert (ledger[0]["extra"]["error"], ledger[0]["extra"]["status_code"]) == ("upstream 429", 429)
+    assert [(event["type"], event["capability"], event["failed_binding"], event["next_binding"]) for event in events] == [("capability_fallback", "search", "360 智搜", "DuckDuckGo 搜索")], "降级要写 run 事件"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "retryable"), [(429, True), (500, True), (503, True), (502, True), (504, True)])
+async def test_only_infrastructure_failures_degrade(targets, ledger, events, status: int, retryable: bool) -> None:
+    targets(_target("360 智搜"), _target("二"))
+    _Fake.fail = (status, retryable)
+
+    with pytest.raises(dispatch.CapabilityUnavailable):
+        await dispatch.run("search", lambda adapter: adapter.search("q"))
+
+    assert [name for name, _ in _Fake.calls] == ["360 智搜", "二"] and len(events) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 422])
+async def test_other_client_errors_stop_right_there(targets, ledger, events, status: int) -> None:
+    targets(_target("360 智搜"), _target("二"))
+    _Fake.fail = (status, False)
+
+    with pytest.raises(AdapterError) as exc:
+        await dispatch.run("search", lambda adapter: adapter.search("q"))
+
+    assert exc.value.status_code == status
+    assert [name for name, _ in _Fake.calls] == ["360 智搜"], "鉴权 / 参数问题是配置或请求本身的事：换一条绑定也不会好"
+    assert [row["status"] for row in ledger] == ["error"] and events == []
+
+
+@pytest.mark.asyncio
+async def test_at_most_two_bindings_are_tried(targets, ledger, events) -> None:
+    targets(_target("一"), _target("二"), _target("三"))
+    _Fake.fail = (503, True)
+
+    with pytest.raises(dispatch.CapabilityUnavailable) as exc:
+        await dispatch.run("search", lambda adapter: adapter.search("q"))
+
+    assert [name for name, _ in _Fake.calls] == ["一", "二"], "最多 2 条"
+    assert [(name, error.status_code) for name, error in exc.value.failures] == [("一", 503), ("二", 503)], "两条各自为什么失败要带出来"
+    assert len(ledger) == 2 and len(events) == 1, "第三条没被试到，也就不为它发降级事件"
+
+
+@pytest.mark.asyncio
+async def test_without_any_enabled_binding_it_says_so(targets, ledger) -> None:
+    targets()
+
+    with pytest.raises(dispatch.CapabilityUnavailable, match="没有启用"):
+        await dispatch.run("search", lambda adapter: adapter.search("q"))
+
+    assert _Fake.calls == [] and ledger == []
+
+
+@pytest.mark.asyncio
+async def test_an_unmetered_binding_writes_no_ledger_row(targets, ledger) -> None:
+    targets(_target("DuckDuckGo 搜索", pricing_provider=None))
+
+    await dispatch.run("search", lambda adapter: adapter.search("q"))
+
+    assert ledger == [], "无密钥的免费实现不进成本账本"
+
+
+@pytest.mark.asyncio
+async def test_a_missing_stream_writer_does_not_break_the_fallback(targets, ledger, monkeypatch: pytest.MonkeyPatch) -> None:
+    import langgraph.config
+
+    def no_writer():
+        raise RuntimeError("no stream context")
+
+    monkeypatch.setattr(langgraph.config, "get_stream_writer", no_writer)
+    targets(_target("360 智搜"), _target("二"))
+    _Fake.fail = (503, True)
+
+    with pytest.raises(dispatch.CapabilityUnavailable):
+        await dispatch.run("search", lambda adapter: adapter.search("q"))
+
+    assert [name for name, _ in _Fake.calls] == ["360 智搜", "二"], "发不出 run 事件不妨碍换下一条绑定"
+
+
+@pytest.mark.parametrize(
+    ("capability", "call", "method", "quantity"),
+    [
+        ("search", lambda adapter: adapter.search("q"), "web_search", None),
+        ("fetch", lambda adapter: adapter.fetch("https://a.example"), "web_fetch", ("page", 1)),
+        ("asr", lambda adapter: adapter.transcribe(DocumentInput(data=b"x")), "transcribe", ("duration", 4.2)),
+        ("ocr", lambda adapter: adapter.recognize(DocumentInput(data=b"x")), "recognize", ("page", 3)),
+    ],
+)
+@pytest.mark.asyncio
+async def test_every_capability_writes_its_own_ledger_method_and_quantity(targets, ledger, capability: str, call, method: str, quantity) -> None:
+    """``per_page`` / ``per_second`` 价目按 metadata 里的 page / duration 计。"""
+    targets(_target("绑定-甲", capability=capability), capability=capability)
+
+    await dispatch.run(capability, call)
+
+    (row,) = ledger
+    assert (row["provider"], row["method"], row["status"]) == ("qihu_search", method, "success")
+    if quantity is not None:
+        assert row["extra"][quantity[0]] == quantity[1]
+
+
+def test_the_ledger_methods_are_the_ones_the_media_types_know() -> None:
+    from app.gateway._shared.media_constants import METHOD_TO_MEDIA_TYPE
+
+    assert {capability: METHOD_TO_MEDIA_TYPE[method] for capability, method in dispatch.LEDGER_METHODS.items()} == {"search": "search", "fetch": "fetch", "asr": "asr", "ocr": "ocr"}

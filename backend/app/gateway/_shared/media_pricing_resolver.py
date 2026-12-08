@@ -217,4 +217,13 @@ def _estimate_call_cost(metadata: dict | None, method: str, pricing_entry: dict 
         if char_count is not None:
             return (char_count / 1000.0) * price
         return None  # can't estimate without char count
+    if unit == "per_request":
+        # 搜索 / 抓取 / 识别按次计费：一次调用就是一次
+        return price
+    if unit == "per_page":
+        # 按页计费（抓取 / 文档识别）：页数由调用方记在 metadata.page，缺失或不可读就不猜
+        pages = _finite_number(md.get("page"))
+        if pages is not None:
+            return pages * price
+        return None
     return None

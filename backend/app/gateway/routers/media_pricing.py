@@ -36,8 +36,10 @@ from deerflow.persistence.model_pricing.model import ModelPricingRow
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(require_admin)])
 
-VALID_UNITS = {"per_image", "per_kilo_token", "per_second", "per_kilo_char"}
-VALID_MEDIA_TYPES = {"image", "video", "tts"}
+# 单位与媒体类型必须与 ``_shared/media_constants.METHOD_TO_MEDIA_TYPE`` 的取值对齐：
+# 这里少一个，那种能力就永远建不了价、成本全部落 unpriced（``tests/test_model_config_media_types.py`` 钉住）
+VALID_UNITS = {"per_image", "per_kilo_token", "per_second", "per_kilo_char", "per_page", "per_request"}
+VALID_MEDIA_TYPES = {"image", "video", "tts", "search", "fetch", "ocr", "asr"}
 
 
 class MediaPricingInput(BaseModel):
@@ -45,7 +47,7 @@ class MediaPricingInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    unit: str = Field(..., description="Billing unit: per_image / per_kilo_token / per_second / per_kilo_char")
+    unit: str = Field(..., description="Billing unit: per_image / per_kilo_token / per_second / per_kilo_char / per_page / per_request")
     unit_price: float = Field(..., ge=0, description="Price per unit")
     currency: str = Field(default="CNY", max_length=8)
 

@@ -85,6 +85,22 @@ class Transcript:
 
 
 @dataclass(frozen=True)
+class DocumentInput:
+    """送去识别的文档：一段字节（本地文件读出来的）或一个上游能访问的 URL。"""
+
+    data: bytes | None = None
+    url: str | None = None
+    suffix: str = ".pdf"
+
+
+@dataclass(frozen=True)
+class OcrResult:
+    text: str
+    #: 识别了几页：``per_page`` 价目按它计
+    pages: int = 1
+
+
+@dataclass(frozen=True)
 class Speech:
     """一次合成的音频。``words`` 的形状与字节 SSE 的字级时间戳相同（``word`` / ``startTime`` /
     ``endTime`` / ``confidence``，秒），字幕生成可以复用同一段代码。"""
@@ -138,6 +154,9 @@ class Adapter:
 
     async def synthesize(self, text: str, *, speed: float = 1.0, output_format: str = "mp3", section_id: str | None = None, emotion: str | None = None) -> Speech:
         raise self._unsupported("语音合成")
+
+    async def recognize(self, document: DocumentInput) -> OcrResult:
+        raise self._unsupported("文档识别")
 
     def _unsupported(self, what: str) -> AdapterError:
         return AdapterError(f"绑定 {self.target.name} 的协议族 {self.target.protocol_family} 不支持{what}。")
@@ -246,7 +265,9 @@ __all__ = [
     "Adapter",
     "AdapterError",
     "AudioInput",
+    "DocumentInput",
     "FetchResult",
+    "OcrResult",
     "SearchItem",
     "SearchResult",
     "Speech",
