@@ -9,10 +9,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { useConsoleStats } from "@/core/console/hooks";
+import { useConsoleStats, useIsConsoleAdmin } from "@/core/console/hooks";
+import type { ModelConfigCapability } from "@/core/console/model-config/types";
 import type { ConsoleRunSortKey, SortDirection } from "@/core/console/types";
 import { useI18n } from "@/core/i18n/hooks";
 
+import { ConsoleCapabilitiesPanel } from "./console-capabilities-panel";
+import { ConsoleChannelsPanel } from "./console-channels-panel";
 import { ConsoleCostPanel } from "./console-cost-panel";
 import { ConsoleOverviewPanel } from "./console-overview-panel";
 import { ConsolePricingPanel } from "./console-pricing-panel";
@@ -21,15 +24,22 @@ import { ALL_USERS_VALUE, ConsoleUserPicker } from "./console-user-picker";
 
 const WINDOW_OPTIONS = [7, 14, 30, 90];
 
-type ConsoleTab = "overview" | "runs" | "cost" | "pricing";
+type ConsoleTab =
+  | "overview"
+  | "runs"
+  | "cost"
+  | "pricing"
+  | "channels"
+  | "capabilities";
 type PricingSection = "model" | "media";
 
 /**
  * Admin operations console.
  *
  * Route-level gating lives in `ConsoleRolePage`; this component only renders
- * for admins and organizes platform data into four modules:
- * overview / runs / cost / pricing. Query ownership lives inside each module
+ * for admins and organizes platform data into four modules (overview / runs /
+ * cost / pricing) plus two model-config tabs that are admin-only on their own
+ * (model channels / capabilities). Query ownership lives inside each module
  * panel so unmounted modules do not fire network requests.
  */
 export function ConsolePage() {
@@ -44,9 +54,16 @@ export function ConsolePage() {
   const [sortDir, setSortDir] = useState<SortDirection>("desc");
   const [offset, setOffset] = useState(0);
   const [pricingSection, setPricingSection] = useState<PricingSection>("model");
+  const [capability, setCapability] = useState<ModelConfigCapability>("llm");
+
+  // 模型渠道 / 能力配置只对管理员可见。本组件已由 ConsoleRolePage 做角色门控，
+  // 这里再判一次是为了让页签清单自己成立，不依赖外层调用方。
+  const isAdmin = useIsConsoleAdmin();
+  const isModelConfigTab =
+    activeTab === "channels" || activeTab === "capabilities";
 
   const userId = selectedUser !== ALL_USERS_VALUE ? selectedUser : undefined;
-  const showUserPicker = activeTab !== "pricing";
+  const showUserPicker = activeTab !== "pricing" && !isModelConfigTab;
   const showWindowPicker = activeTab === "overview" || activeTab === "cost";
 
   // Currency for the runs cost column. /console/runs has no currency field, so
@@ -55,7 +72,7 @@ export function ConsolePage() {
   // switching tabs never re-subscribes, and pricing (which needs no currency)
   // disables the subscription entirely.
   const currencyQuery = useConsoleStats(userId, days, {
-    enabled: activeTab !== "pricing",
+    enabled: activeTab !== "pricing" && !isModelConfigTab,
   });
   const currency = currencyQuery.data?.currency ?? null;
 
@@ -108,6 +125,16 @@ export function ConsolePage() {
     { key: "runs", label: c.tabRuns },
     { key: "cost", label: c.tabCost },
     { key: "pricing", label: c.tabPricing },
+    // 模型配置两个页签紧邻「定价」，仅管理员可见
+    ...(isAdmin
+      ? [
+          { key: "channels" as ConsoleTab, label: c.tabChannels },
+          {
+            key: "capabilities" as ConsoleTab,
+            label: c.tabCapabilities,
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -201,6 +228,19 @@ export function ConsolePage() {
           enabled={true}
           section={pricingSection}
           onSectionChange={setPricingSection}
+        />
+      )}
+      {activeTab === "channels" && (
+        <ConsoleChannelsPanel
+          enabled={isAdmin}
+          onOpenCapabilities={() => setActiveTab("capabilities")}
+        />
+      )}
+      {activeTab === "capabilities" && (
+        <ConsoleCapabilitiesPanel
+          enabled={isAdmin}
+          capability={capability}
+          onCapabilityChange={setCapability}
         />
       )}
     </div>
