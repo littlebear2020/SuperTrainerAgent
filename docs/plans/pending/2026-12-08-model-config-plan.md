@@ -11,7 +11,7 @@
 | 批次 | 分支 | 进度 |
 |---|---|---|
 | 1a 底座 | `model-config-1a-foundation` | **已合入**（2026-12-09，PR #105 rebase 合入，合入后 head `71f46c1b`）——本地评审与正式评审第 1–3 轮已处置（三轮合计 15 条成立已修、3 条不改并说明、1 条登记 backlog），推送后的第 4 轮另修 6 条、婉拒 2 条（其中标 `critical` 的迁移一条实证不成立），CI 全绿后合入；记录见 changelog「批次 1a」 |
-| 1b 物化层 | `model-config-1b-materialize`（从 1a 分支开出，已 rebase 到 main `71f46c1b`） | 已实现（2026-12-09），全量门禁通过，PR 待开——改动清单 8 项全勾；验证清单里「管理员加一条 LLM → 实际 run」只完成了假上游的端到端，付费 live 未执行（本机无密钥，用例 opt-in）；记录见 changelog「批次 1b」 |
+| 1b 物化层 | `model-config-1b-materialize`（从 1a 分支开出，已 rebase 到 main `71f46c1b`） | 已实现（2026-12-09），全量门禁通过，PR #106 评审中（正式评审三轮已处置）——改动清单 8 项全勾；验证清单里「管理员加一条 LLM → 实际 run」只完成了假上游的端到端，付费 live 未执行（本机无密钥，用例 opt-in）；记录见 changelog「批次 1b」 |
 | 2 360 adapter + 音色目录 + 媒体类型 | 待开 | 未开始 |
 | 3 DeepSeek adapter | 待开 | 未开始 |
 | 4 豆包 adapter + 收尾 | 待开 | 未开始 |
