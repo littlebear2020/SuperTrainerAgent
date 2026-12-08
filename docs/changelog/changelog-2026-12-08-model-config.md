@@ -487,6 +487,21 @@ CI 7 项全绿（`review / e2e-tests / frontend-unit-tests / lint-frontend / qui
 
 **这一轮的教训**：把「service 层的方法能处理」当成了「这条用户路径通了」。渠道音色在视频链是过了 HTTP 路由验的，在工坊只验了 service——差别就是这三条 404。以后凡是「某个入口开始接受新的 id 形态」，用例要从路由打进去。
 
+### 正式评审第 2 轮处置（PR #107，2026-12-09）
+
+6 条意见（1 条行内 `high` + 5 条汇总 `low`）。逐条核实：4 条成立并改，2 条婉拒并留痕。这一轮的 CI 七项全绿——`high` 是评审质量层抓到的，CI 拦不住。
+
+| 意见 | 位置 | 核实 | 处置 |
+|---|---|---|---|
+| **[high]** 重试环只兜 `AdapterError`，火山 openspeech 走的 legacy adapter 不翻译客户端异常：`volcengine:` 渠道音色 429 / 5xx / 超时不重试，错误也不被包成 `TTSChannelError` | `adapters/legacy.py`、`tts_bridge.py` | **成立**。目录外的 speaker 以渠道音色上架后走桥，而 `DoubaoTTSHTTPError` / `RuntimeError` / 传输层异常原样穿出；原豆包路径有 tenacity 3 次（`_is_retryable_doubao_error`），这条路径一次都没有 | 在 legacy adapter 里翻成 `AdapterError`，重试口径与原路径一致：429 / 5xx / 传输层 / 超时值得再试，其余 4xx 与上游在 SSE 里报的错不试；客户端冒出来的其余异常也归一。先补 11 条翻译用例与 1 条桥层用例（`volcengine:` 音色 429 → 超时 → 成功，共 3 次）复现红（`6b9c77ec`） |
+| `mediaTypeLabel` 每次调用重建 labels 对象，列表逐行渲染时反复分配 | `core/console/media-types.ts` | 成立 | 改成 `switch` 按需取值（`f81ad935`） |
+| `data_url` 在字节与 URL 都为空时生成一个空音频的 `data:` URL 发给上游 | `adapters/base.py` | 成立 | 空输入当场抛 `AdapterError`，不发请求（先补用例，`f81ad935`） |
+| `tts_360` 的 `speed=0.0` 被当成默认值静默丢弃 | `adapters/tts_360.py` | 成立（入口的 `tts_speed` 已限 0.5–2.0，HTTP 进不来；adapter 自己的契约上仍是坑） | 只有 `None` / 1.0 不下发，其余原样交给上游报参数错误（先补 4 条参数化用例，`f81ad935`） |
+| 桥经模块属性访问 `orchestration.tts` 的私有成员 `_get_audio_duration` / `_words_to_srt` | `tts_bridge.py` | 成立；但 `video_gen/orchestration/tts.py` 不在本计划的 allow 内，不能在那边公开 | **婉拒**：记 backlog（把这两个函数公开），allow 外不顺手改 |
+| `channel_voice_as_dict` 的 gender 对未知值默认 Female | `tts_bridge.py` | 不成立：性别取自绑定参数，写入时由 `TTSVoiceParams.gender: Literal["male", "female"]` 校验，未知值进不了库；渠道音色是本计划新增的形态，没有校验之前的存量 | **婉拒**（加中性值要连带改选择器的分组契约） |
+
+**这一轮的教训**：包一个「既有客户端」的 adapter 也要守「adapter 只抛 `AdapterError`」——只验证了成功路径的参数透传，没验证它的失败形态能不能被上层的重试环接住。以后给既有实现写包裹层，失败路径按「上游的每一种异常类型各一条」补齐。
+
 ## 验收记录
 
 定向套件（`cd backend && CI=true PYTHONPATH=. uv run --no-sync pytest <文件> -q -p no:cacheprovider`）：
@@ -620,6 +635,17 @@ CI 7 项全绿（`review / e2e-tests / frontend-unit-tests / lint-frontend / qui
 - 首个 head `6f621511` 的 PR 侧 CI（处置前）→ `backend-unit-tests / e2e-tests / frontend-unit-tests / lint-frontend / perf-budgets / review` 六项 pass（`quick-checks` skipping）——这些是评审质量层的发现，CI 拦不住
 - 路径审计 → 58 个文件全部在 allow 内（工坊侧三个后端文件与两个前端文件还原到 main 的版本后退出 diff）
 - 顺序相关的一条失败（与本批无关）：100 个相关文件合跑时 `tests/test_aio_sandbox_local_backend.py::test_empty_environment_does_not_warn` 失败 1 次（`1 failed, 1905 passed, 3 skipped`）——Apple Container 探测的 warning 懒触发、落进了那条用例的 caplog 窗口；单跑 36 条全过，main `6ee147d2` 上单跑同样全过。记 backlog
+- 第二个 head `fe1773d9` 的 PR 侧 CI（第 2 轮处置前）→ `review / quick-checks / perf-budgets / e2e-tests / frontend-unit-tests / lint-frontend / backend-unit-tests` 七项全 pass——下面这一轮的 `high` 同样是评审质量层的发现
+
+**PR #107 正式评审第 2 轮处置之后重跑**（2026-12-09）
+
+- 第 2 轮新增的 17 条用例先红：翻译那 11 条各自红在原始异常穿出（`DoubaoTTSHTTPError: doubao TTS HTTP 429: rate limited`、`httpx.ReadTimeout: slow`、`TimeoutError`、`RuntimeError: doubao TTS session failed …`）；桥层那条红在 `TTSChannelError: 语音合成失败：连接超时`（当时的桩脚本排了 3 次失败，超出 3 次的预算——用例自己的错，改成 2 次）；空输入那条红在 `Failed: 不该发请求`；语速那条红在 `assert None == 0.0`。改完转绿
+- 后端定向 → `test_model_config_adapters_360.py` `69 passed`、`test_model_config_voices.py` `27 passed`；连分发 / 探活 / 工具五个文件合跑 `171 passed`
+- 后端全量 `cd backend && make test` → `11761 passed, 106 skipped, 633 warnings in 80.88s`，退出码 0（比第 1 轮多 17 条 passed = 本轮新增的用例数）
+- `cd frontend && pnpm check` → `✖ 120 problems (0 errors, 120 warnings)` + `All matched files use Prettier code style!`
+- 前端全量 `cd frontend && pnpm exec vitest run` → `Test Files 336 passed (336)` / `Tests 2840 passed (2840)`
+- `node scripts/check_i18n_keys.mjs` → `i18n key 存活检测通过：937 个叶子全活。`；`pnpm check:dead`（knip）→ 无未用导出（只有既有的 1 条 `.css knip.json` 配置提示）
+- 根 `make check` → 退出码 0：`All checks passed!` + `1434 files already formatted`、eslint `✖ 120 problems (0 errors, 120 warnings)`、prettier clean、knip 无未用导出、`i18n key 存活检测通过：937 个叶子全活。`、`OK 仓库治理约定全过`
 
 付费调用 → 0 笔（1a、1b、2 都是）
 
