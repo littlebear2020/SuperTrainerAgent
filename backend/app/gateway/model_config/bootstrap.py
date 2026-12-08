@@ -15,14 +15,17 @@ logger = logging.getLogger(__name__)
 
 #: 运行时名册来源三态（计划「运行时物化」）：db = 库快照；yaml = 部署方显式回滚（非故障）；
 #: yaml-degraded = 库快照构建失败的降级态。取值与 ``routers/models.py`` 的 ``registry_source`` 一致。
+#: ``REGISTRY_SOURCE_DEGRADED`` 由 ``registry_clock`` 在判断三态时引用。
 REGISTRY_SOURCE_DB = "db"
 REGISTRY_SOURCE_YAML = "yaml"
 REGISTRY_SOURCE_DEGRADED = "yaml-degraded"
 
 
 def registry_source() -> str:
-    """运行时名册此刻读的是哪里。批次 1a 没有物化层，恒为 yaml；批次 1b 接到快照状态上。"""
-    return REGISTRY_SOURCE_YAML
+    """运行时名册此刻读的是哪里。状态由名册时钟（批次 1b 的 ``registry_clock``）持有；时钟没起过时是 yaml——那不是故障。"""
+    from app.gateway.model_config.registry_clock import registry_source as live_registry_source
+
+    return live_registry_source()
 
 
 async def seed_on_startup(config: AppConfig | None) -> SeedReport | None:

@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.gateway.deps import get_config
+from app.gateway.model_config.bootstrap import registry_source
 from deerflow.config.app_config import AppConfig
 
 router = APIRouter(prefix="/api", tags=["models"])
@@ -34,6 +35,8 @@ class ModelsListResponse(BaseModel):
     # D3（2026-09-23 批 2）：thread 累计 tokens 告警线（任务类型 → tokens；
     # "default" 兜底）。前端 Tokens 徽章据它变红——只提示不阻断。
     token_budget_warn_tokens: dict[str, int] = Field(default_factory=dict)
+    # model-config（批次 1b）：运行时名册此刻读的是哪里——db / yaml（部署方显式回滚）/ yaml-degraded（库快照构建失败）
+    registry_source: str = Field(default_factory=registry_source)
 
 
 @router.get(
