@@ -19,10 +19,33 @@ there is no matching entity directory.
 from deerflow.persistence.feedback.model import FeedbackRow
 from deerflow.persistence.invite.model import InviteConfigRow
 from deerflow.persistence.media_pricing.model import MediaPricingRow
+from deerflow.persistence.model_channel.model import (
+    CapabilityBindingRow,
+    ModelChannelCredentialRow,
+    ModelChannelRow,
+    ModelConfigAuditRow,
+    ModelRegistryBaselineRow,
+    ModelRegistryMetaRow,
+)
 from deerflow.persistence.model_pricing.model import ModelPricingRow
 from deerflow.persistence.models.run_event import RunEventRow
 from deerflow.persistence.run.model import RunRow
 from deerflow.persistence.thread_meta.model import ThreadMetaRow
 from deerflow.persistence.user.model import UserRow
 
-__all__ = ["FeedbackRow", "InviteConfigRow", "MediaPricingRow", "ModelPricingRow", "RunEventRow", "RunRow", "ThreadMetaRow", "UserRow"]
+__all__ = [
+    "CapabilityBindingRow",
+    "FeedbackRow",
+    "InviteConfigRow",
+    "MediaPricingRow",
+    "ModelChannelCredentialRow",
+    "ModelChannelRow",
+    "ModelConfigAuditRow",
+    "ModelPricingRow",
+    "ModelRegistryBaselineRow",
+    "ModelRegistryMetaRow",
+    "RunEventRow",
+    "RunRow",
+    "ThreadMetaRow",
+    "UserRow",
+]
