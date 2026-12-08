@@ -302,7 +302,7 @@ export const FRAME_OP_RETRY_DELAYS_MS: readonly [1000, 2000, 4000];
 - [x] **Step 2 课程分镜页**：改用 `decideOpStep` 与 `frameOpView`；用 `regen_mode` 替代 `tracked.mode` / `committedAtStart`，toast 文案不变；删除 `isRegenRoundFresh` 分支。dom 用例：点击即跟踪；5xx 时用同一个 key 重试；对他人的 running 接回。
 - [x] **Step 3 删除旧机制**：删除 `roundSettle.ts`；从 `regenTrack.ts` 删 `AcceptGate`、`ACCEPT_CONFIRM_*`、`confirmDeadlineVerdict`、`shouldNudgeConfirmRead`、`isAcceptedAfterBaseline`、`isTerminalOfRound`、`isRegenResolved`、`isRegenRoundFresh`、`REGEN_SERVER_FOLD_MS`；从 `previewAll.ts` 删 `isPreviewResolved`、`hasFrameDrifted`、`snapshotFrame`、`frameIdentity`、`FrameSnapshot`、`FrameIdentityInput`、`isLegacyBackendPreviewUpdate`、`frameVisualFingerprint`。最后以 knip（`pnpm check` 内含）没有死导出为准：某个符号若仍有活引用就保留，并在 changelog 说明。
 - [x] **Step 4 静态核对**：`grep -rnE "AcceptGate|decideRoundStep|isAcceptedAfterBaseline|hasFrameDrifted|ACCEPT_CONFIRM|nudgeConfirmRead|nudgeRegenConfirmRead" frontend/src` 无输出。
-- [ ] **Step 5 E2E**：`video-gen-frame-regen.spec.ts` 随 mock 更新后通过；`video-gen-frame-visual-isolation.spec.ts` 不改，照常通过。
+- [x] **Step 5 E2E**：`video-gen-frame-regen.spec.ts` 随 mock 更新后通过；`video-gen-frame-visual-isolation.spec.ts` 不改，照常通过。
 - [ ] **Step 6 变异**：D12 判据去掉 `regen_mode` 条件 → S10「配音已更新」用例红；接回时不跳过「无 op_id」→ S11 的「不接回」断言红。
 - [ ] **Step 7 门禁 + PR**：同 Task 4 Step 7；`FRONTEND_MODULE_NOTES.md` 写一节「单帧操作跟踪」（只写协议与判定入口，指向本计划）；PR5 changelog；draft → ready → 评审 → 合入。
 
