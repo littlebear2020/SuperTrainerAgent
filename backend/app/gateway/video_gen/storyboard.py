@@ -317,14 +317,14 @@ def find_frame_by_id(data: dict, frame_id: str) -> dict | None:
 def write_storyboard_file(path: Path, storyboard: Storyboard) -> None:
     """整文件写盘 storyboard.json（``to_dict`` → 补帧 id → 写入）。
 
-    补出的 id 同步回内存对象：同一条管线里 ``Storyboard`` 常被写盘两次（草稿期早写 +
-    解析后终写），不同步会让两次写出的 id 不同，期间拿到 id 的页面全部失效。
+    盘上那份（``data``）是帧 id 的真源，无条件同步回内存对象：同一条管线里 ``Storyboard`` 常被写盘
+    两次（草稿期早写 + 解析后终写），只回填空 id 的话，内存里带重复 id 的帧每次写盘都会被重新分配
+    （PR #99 AI 评审第 1 轮），两次写出的 id 不同，期间拿到 id 的页面全部失效。
     """
     data = storyboard.to_dict()
     ensure_frame_ids(data)
     for frame, raw in zip(storyboard.frames, data["frames"], strict=False):
-        if not frame.id:
-            frame.id = raw["id"]
+        frame.id = raw["id"]
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 

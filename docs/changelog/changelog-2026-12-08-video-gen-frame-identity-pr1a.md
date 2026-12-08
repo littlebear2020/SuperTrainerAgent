@@ -92,22 +92,41 @@
 - 漂移复核 `git diff 5522128e --stat -- <计划路径>` → 空输出
 - RED（Slice 1a）`PYTHONPATH=. uv run pytest tests/test_frame_identity.py -q` → `ImportError: cannot import name 'ensure_frame_ids'` / `Interrupted: 1 error during collection`
 - RED（Slice 1b 回放）`… -k get_storyboard` → `1 failed, 3 passed`，`KeyError: 'id'`
-- GREEN `PYTHONPATH=. uv run pytest tests/test_frame_identity.py -q` → `13 passed`；xdist 下 `-n auto` → `13 passed`
+- GREEN `PYTHONPATH=. uv run pytest tests/test_frame_identity.py -q` → `11 passed`（补两条守卫后 `13 passed`；评审第 1 轮后再补一条 → `14 passed`）；xdist 下 `-n auto` → `13 passed`
 - 变异 9 点 → 8 KILLED + M8 等价变异（见「变异记录」）；还原后 `git status --short` 为空
 - 后端全量第一次（夹具订正前，后台）`cd backend && make test` → `3 failed, 11188 passed, 108 skipped, 567 warnings in 145.95s`——3 条都是本批新字段影响的既有用例，见「与计划的偏差」⑤
 - 后端全量终态（后台）`cd backend && make test` → `11193 passed, 108 skipped, 564 warnings in 106.42s (0:01:46)`，exit 0（基线 11180 + 本批 13）
 - 静态 `uv run ruff check app tests` → `All checks passed!`；`uv run ruff format --check app tests` → `1041 files already formatted`
 - 根 `make check`（后台）→ exit 0（eslint `✖ 120 problems (0 errors, 120 warnings)`，均为存量；`All matched files use Prettier code style!`；knip 只有既有的 `Configuration hints (1)`；`i18n key 存活检测通过：829 个叶子全活。`）
 - `python3 scripts/check_docs_convention.py` → `OK 仓库治理约定全过（docs 命名/位置/月度归档/根目录白名单/CLAUDE 指针/测试落位/plan 状态头/backend/docs 形态/二进制禁区门禁/禁区规则镜像一致性）`
-- 前端零改动 `git diff --stat db5c1dce HEAD -- frontend` → 空输出（旧前端兼容的证据在本 PR 的 CI：前端 dom 与 E2E 都在未改的前端上跑）
+- 前端零改动 `git diff --stat db5c1dce HEAD -- frontend` → 空输出；`git rev-parse 5522128e:frontend HEAD:frontend` → 两次都是 `b06784d21de462c3fcb688249d20f0a1810a247f`（与基准逐哈希相同）
+- 评审第 1 轮守卫 `PYTHONPATH=. uv run pytest tests/test_frame_identity.py -q -k resyncs_duplicate`（对修前的助手）→ `AssertionError: 重复 id 的内存对象二次落盘 id 漂移：['a', 'f00b…'] → ['a', '0977…']`；修复后 `14 passed`
+- 旧前端 `cd frontend && pnpm test` → `Test Files 332 passed (332)` / `Tests 2736 passed (2736)`；`pnpm test:e2e` 独跑 → `250 passed, 3 skipped (4.3m)`，exit 0（第一遍有 3 条已登记的偶发，见「旧前端套件」）
+- 评审第 1 轮修复后的后端全量（独跑）`cd backend && make test` → `11194 passed, 108 skipped, 564 warnings in 164.42s (0:02:44)`，exit 0
+- PR #99 CI，首次推送（head `3176da55`）→ 3 项全部 pass（`backend-unit-tests` 4m39s / `quick-checks` 25s / `review` 1m52s）；**前端任务未触发**（本 PR 不改前端，workflow 按 paths 过滤）
+
+## 旧前端套件（兼容判据）
+
+后端 PR 不改前端；CI 对这类 PR 不触发前端任务，所以在分支上本地跑。前端目录与基准逐哈希相同（`git rev-parse 5522128e:frontend HEAD:frontend` → 都是 `b06784d21de462c3fcb688249d20f0a1810a247f`），跑的就是基准 `5522128e` 的旧前端。
+
+- `cd frontend && pnpm test` → `Test Files 332 passed (332)` / `Tests 2736 passed (2736)`，exit 0
+- `pnpm test:e2e` 第一遍（与另一个 worktree 的后端 pytest 并行，机器有负载）→ `247 passed / 3 skipped / 3 failed (5.0m)`。3 条失败都是 backlog 里已登记的负载敏感偶发，与本批无关：`chat-thread-recovery.spec.ts:811` 与 `:961`（2026-11-28 登记的滚动锚定超时）、`video-gen-frame-visual-isolation.spec.ts:243`（2026-12-07 登记的测试侧竞态）
+- `pnpm test:e2e` 第二遍（独跑、无并行负载，head `59213391`）→ `250 passed, 3 skipped (4.3m)`，exit 0
 
 ## 评审处置
 
-（评审后填写）
+规则：第 1 轮的发现处置；第 2 轮起仅 `high` 必修，`medium` 顺手修或登记 backlog，`low` 登记；处置全部留痕（PR 评论或 backlog）。
+
+**第 1 轮**（head `3176da55`，CI 三项全部 SUCCESS：`backend-unit-tests` / `quick-checks` / `review`；本 PR 不改前端，CI 的前端 dom / E2E 任务按 paths 过滤未触发）：`OpenCodeReview found 3 issue(s)`，无 `high` / `medium`，3 条 `low`。
+
+- **发现 1**（`storyboard.py` L328，整文件写盘助手未走 tmp+rename、不持 `_sb_write_lock`）——**不修，PR 评论留痕 + Task 6 登记 backlog**。这 6 处写盘在基准上就是直写，本 PR 的口径是「与现状相同的 `json.dumps` 写入」、零行为变更；改成原子替换 / 持锁属于计划外的加固。GET 那句「原子写、读安全」在基准上也只对 `_update_storyboard` 成立，不是本 PR 引入的落差。与发现 3 是同一议题，合并成一条 backlog。
+- **发现 2**（L325–L327，回填内存 id 只处理空 id）——**已修**。内存对象带重复 id（从脏数据读入）时，`ensure_frame_ids` 给靠后的重复帧换了新 id 写进 `data`，内存却仍留着旧（重复）id，下次写盘再换一次——正是回填要避免的漂移。改为 `frame.id = raw["id"]` 无条件同步（盘上那份是真源）。守卫 `test_write_storyboard_file_resyncs_duplicate_memory_ids` 先红（修前：二次落盘 `['a', 'f00b…'] → ['a', '0977…']`）后绿。
+- **发现 3**（`routers/video_gen.py` L1469，GET 懒迁移的 check-then-act 窗口）——**不修，同发现 1 登记**。窗口 = 「`_task_level_pipeline_active` 判空闲」到「`_frame_ids_ready` 拿到写锁」之间，任务级管线启动并用 `write_storyboard_file` 直写。前提是发现 1 说的直写形态，合并处理。
 
 ## 未验证边界
 
 - **未部署、未调用付费 API、未跑 live**。「零行为变更」的证据 = 全量后端测试 + 变异 9 点 + 前端零改动；没有在真实后端上手工点过。
+- **旧前端兼容的证据形态与计划不同**：计划写「这三个 PR 的 CI 中前端 dom 与 E2E 全绿」，但 CI 对不改前端的 PR 不触发前端任务。改为在后端分支上本地跑前端套件（前端树与基准逐哈希相同），结果见「旧前端套件」一节；前端套件 mock 了全部后端 API，证明的是「前端一行不改照常自洽」，协议层面的兼容由后端测试钉住的响应契约（仍带 `started_at`、仍写 `*_state_at`）承担。
 - ** composing 期被打开的旧分镜（无 id）**：GET 原样返回，页面不崩；点单帧操作按钮时的「分镜正在更新，请稍后再试」提示属于 PR3（Task 4 的 dom「帧缺 id」用例），本 PR 只保证数据层不写盘。
 - **worker 侧与其他非网关整文件写盘**不在本 PR 范围：它们走原始 JSON 读改写、保留未知键，不会抹掉 `id`；真正会丢键的只有网关内经 `Storyboard.to_dict()` 的整文件写盘，已全部改走 `write_storyboard_file`。
 - **M8 是等价变异**，没有为路由层的读盘预判单独立用例。
