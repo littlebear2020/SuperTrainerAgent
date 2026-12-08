@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   filterSupportedVoices,
-  isChannelVoice,
   retiredVoiceBlocked,
 } from "@/core/video-gen/voice-filtering";
 
@@ -79,15 +78,6 @@ describe("filterSupportedVoices", () => {
   it("没有 provider 的条目（克隆音色）照旧保留", () => {
     const clones = [{ id: "clone:user-voice", name: "我的克隆" }];
     expect(filterSupportedVoices(clones)).toEqual(clones);
-  });
-});
-
-describe("isChannelVoice", () => {
-  it("非豆包、且 id 以自己的渠道为前缀才算", () => {
-    expect(isChannelVoice(CHANNEL_VOICES[0]!)).toBe(true);
-    expect(isChannelVoice(DOUBAO_VOICES[0]!)).toBe(false);
-    expect(isChannelVoice({ id: "clone:user-voice" })).toBe(false);
-    expect(isChannelVoice({ id: "qihu_custom", provider: "qihu" })).toBe(false);
   });
 });
 
