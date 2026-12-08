@@ -42,7 +42,6 @@ import {
   dismissFrameRegen,
   isFrameGoneError,
   type RegenAccepted,
-  type PreviewAccepted,
   regenerateAllAudio,
   recomposeTask,
   reRenderTask,
@@ -64,6 +63,11 @@ import {
   uploadBGM,
   uploadFrameVisual,
 } from "./api";
+import {
+  FRAME_OP_RETRY_DELAYS_MS,
+  type FrameOpAccepted,
+  type FrameOpVars,
+} from "./frameOps";
 import {
   clearFramePreviewError,
   pendingPreviewFrames,
@@ -671,67 +675,59 @@ export function useDismissFrameRegen(taskId: string) {
   });
 }
 
+/** 同步校验错误（4xx）：服务端明确拒绝、没有启动——不重试、调用方立即释放。 */
+function isSyncReject(err: unknown): boolean {
+  return err instanceof VideoApiError && err.status >= 400 && err.status < 500;
+}
+
 export function usePreviewFrame(
   taskId: string,
   opts?: {
-    onMutate?: (i: number) => void;
-    /** 同步校验错误（400/404/409）：立即释放 pending——不会有 storyboard 变化到来
-     *  （2026-12-03 分镜画面隔离；与 useRegenerateFrame.onSyncError 同构）。
-     *  onSyncError / onUnconfirmed 可返回 `false` 表示「父组件已不再跟踪该帧」→ hook 跳过该次 toast，
-     *  invalidate 照常（2026-12-07 加固批）。 */
-    onSyncError?: TrackedCallback<[frameIndex: number]>;
-    /** 202 受理回调（2026-12-04 D2）：started / already_running 都带本轮服务端 started_at
-     *  （= 帧上 running 的 preview_state_at；旧后端/批量占位读不到时为空），父组件据此按轮次判终态。
+    /** POST 发出之前（点击即跟踪）：父组件登记本次 op、转圈、乐观清掉旧状态。 */
+    onMutate?: (vars: FrameOpVars) => void;
+    /** 同步校验错误（400/404/409）：立即释放——不会有 storyboard 变化到来（2026-12-03 分镜画面隔离；与
+     *  useRegenerateFrame.onSyncError 同构）。onSyncError / onUnconfirmed 可返回 `false` 表示「父组件已不再跟踪
+     *  该帧」→ hook 跳过该次 toast，invalidate 照常（2026-12-07 加固批）。 */
+    onSyncError?: TrackedCallback<[vars: FrameOpVars]>;
+    /** 202 受理回调：accepted.op_id / round 是要盯的那一轮（already_running 时是他人在途的 op，D8），父组件改盯它。
      *  返回值仅为与 useRegenerateFrame 对称而允许 boolean——预览的 202 本就不弹提示，hook 不读它。 */
     onAccepted?: TrackedCallback<
-      [frameIndex: number, accepted: PreviewAccepted]
+      [vars: FrameOpVars, accepted: FrameOpAccepted]
     >;
-    /** 非 4xx 失败（网络层 / 5xx，2026-12-04 D3）：服务端可能已受理——不释放，交父组件的受理确认窗。
-     *  确认期限自本回调起算（2026-12-07 加固批）：「点击 → 202」的在途窗口由父组件的受理闸门覆盖，不计入期限。 */
-    onUnconfirmed?: TrackedCallback<[frameIndex: number]>;
+    /** 非 4xx 失败且自动重试（D9）全部用尽。服务端可能已受理、也可能没有——「是否已受理」由服务端按
+     *  Idempotency-Key 去重回答，前端不再猜（原先的受理确认窗随机制删除）：父组件在这里释放；
+     *  服务端其实已受理时，下一次回读看到该帧 running 会按 D11 接回。返回 false = 父组件已不再跟踪 → 跳过提示。 */
+    onUnconfirmed?: TrackedCallback<[vars: FrameOpVars]>;
   },
 ) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (frameIndex: number) => previewFrame(taskId, frameIndex),
-    onMutate: (i) => opts?.onMutate?.(i),
-    onSuccess: (accepted, i) => {
-      opts?.onAccepted?.(i, accepted);
+    mutationFn: (vars: FrameOpVars) => previewFrame(taskId, vars),
+    // D9：非 4xx 失败用同一个 Idempotency-Key 重发（服务端命中 replayed：不开新轮、不重复派发）。
+    // TanStack 的 retry 收到的 failureCount 从 0 起、在递增之前判定 → `n < 3` = 首次 + 3 次重试；
+    // retryDelay 的 n 与 FRAME_OP_RETRY_DELAYS_MS 的下标一一对应（1s / 2s / 4s）。
+    retry: (failureCount, err) =>
+      !isSyncReject(err) && failureCount < FRAME_OP_RETRY_DELAYS_MS.length,
+    retryDelay: (failureCount) =>
+      FRAME_OP_RETRY_DELAYS_MS[failureCount] ?? FRAME_OP_RETRY_DELAYS_MS[2],
+    onMutate: (vars) => opts?.onMutate?.(vars),
+    onSuccess: (accepted, vars) => {
+      opts?.onAccepted?.(vars, accepted);
       void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
     },
-    // 异步化后此处只剩入口校验错误（生成失败改走帧上 preview_error 字段）与网络层失败
-    onError: (err, i) => {
-      // 2026-12-03 分镜画面隔离：同步 4xx（如同帧画面重生在途的 409）——服务端确未启动预览，
-      // onMutate 已把帧记进 pending 并乐观清掉 preview 状态、不会有 storyboard 变化到来 → 立即释放，
-      // 不等 5 分钟超时兜底。
-      const status = err instanceof VideoApiError ? err.status : undefined;
-      const isSyncReject =
-        status !== undefined && status >= 400 && status < 500;
-      if (isSyncReject) {
-        const tracked = opts?.onSyncError?.(i) !== false;
-        if (tracked) {
+    // 异步化后此处只剩入口校验错误与网络层失败（生成失败走帧上 preview_error 字段）。
+    // onError 只在重试用尽之后到达一次：同步 4xx 不重试；非 4xx 重试 3 次仍失败才到这里。
+    onError: (err, vars) => {
+      if (isSyncReject(err)) {
+        if (opts?.onSyncError?.(vars) !== false) {
           toast.error(
             `预览图生成失败：${err instanceof Error ? err.message : "未知错误"}`,
           );
         }
-      } else if (opts?.onUnconfirmed) {
-        // 2026-12-04 D3：网络层失败 / 5xx——POST 可能已到服务端并已受理（路由同步写 running）；不凭一次回读
-        // 下结论，交受理确认窗：10 秒内回读到 running 或更晚终态即已受理，否则判未送达并释放。
-        // 父组件已不再跟踪该帧 → 不弹「正在确认」。
-        if (opts.onUnconfirmed(i) !== false) {
-          toast.error(
-            status === undefined
-              ? "网络异常，正在确认预览是否已受理…"
-              : `服务异常（${status}），正在确认预览是否已受理…`,
-          );
-        }
-      } else {
-        // 未接确认窗的调用方：维持修前行为——非 4xx 不释放（服务端可能已启动），交后续轮询结案 / 5 分钟超时兜底
-        toast.error(
-          `预览图生成失败：${err instanceof Error ? err.message : "未知错误"}`,
-        );
+      } else if (opts?.onUnconfirmed?.(vars) !== false) {
+        toast.error("网络异常，未能确认是否已提交");
       }
-      // 回读服务端真值：同步错误时恢复被乐观清掉的状态；非 4xx 时供确认窗判定（refetch 失败由确认窗到期兜底）
+      // 回读服务端真值：同步错误时恢复被乐观清掉的状态；非 4xx 时服务端若已受理，回读看到 running 即接回（D11）
       void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
     },
   });
@@ -761,12 +757,15 @@ export function usePreviewAll(
       const current = qc.getQueryData<StoryboardData>([STORYBOARD_KEY, taskId]);
       const stale: PreviewErrorSnapshot = new Map();
       if (current?.frames) {
+        // 帧身份计划 PR4：快照以帧 id 为键——批量在途期间前面的帧被删，兜底清错仍跟到原来那一帧
         for (const idx of pendingPreviewFrames(current.frames)) {
           const f = current.frames.find((fr) => fr.index === idx);
-          stale.set(idx, {
-            error: f?.preview_error ?? null,
-            at: f?.preview_state_at ?? null,
-          });
+          if (f?.id) {
+            stale.set(f.id, {
+              error: f.preview_error ?? null,
+              at: f.preview_state_at ?? null,
+            });
+          }
         }
       }
       qc.setQueryData<StoryboardData>([STORYBOARD_KEY, taskId], (old) => {

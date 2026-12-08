@@ -531,7 +531,7 @@ describe("1c 合并判据的等价", () => {
   });
 });
 
-describe("验收：判定只有一个定义——两页结案 effect 只 import 输入投影与 decideRoundStep（按「谁负责判定」划线）", () => {
+describe("验收：判定只有一个定义——重生页结案 effect 只 import 输入投影与 decideRoundStep（按「谁负责判定」划线）", () => {
   // 源码级守卫，同 previewAll.test.ts 的 bulk stall watchdog wiring：行为断言验不出「判定写在哪」。
   const DECISION_HELPERS = [
     "isAcceptedAfterBaseline",
@@ -549,10 +549,9 @@ describe("验收：判定只有一个定义——两页结案 effect 只 import 
     const m = pattern.exec(src);
     return m ? m[1] : "";
   };
-  for (const page of [
-    "video-gen-storyboard.tsx",
-    "video-gen-detail.tsx",
-  ] as const) {
+  // 帧身份计划 PR4：分镜页（预览）的判定改用 decideOpStep，对应的验收迁到 frameOps.test.ts；
+  // 这里只剩重生页（PR5 把重生页也迁到 decideOpStep 后，本文件随 roundSettle.ts 一起删除）。
+  for (const page of ["video-gen-detail.tsx"] as const) {
     it(`${page} 不再 import 判定 helper`, () => {
       const src = readFileSync(
         resolve(

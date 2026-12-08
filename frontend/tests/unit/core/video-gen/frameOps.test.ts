@@ -3,6 +3,9 @@
  * 每一行判定一个用例（表驱动），外加命中顺序（上一行优先于下一行）与边界。
  */
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import {
@@ -325,5 +328,53 @@ describe("newFrameOpVars", () => {
 describe("FRAME_OP_RETRY_DELAYS_MS", () => {
   it("1s / 2s / 4s（D9）", () => {
     expect(FRAME_OP_RETRY_DELAYS_MS).toEqual([1000, 2000, 4000]);
+  });
+});
+
+describe("验收：分镜页的判定只来自 decideOpStep（按「谁负责判定」划线）", () => {
+  // 源码级守卫，同 roundSettle.test.ts 的同名验收：行为断言验不出「判定写在哪」。
+  // 帧身份计划 PR4 把分镜页的判定从 decideRoundStep 换成 decideOpStep，旧机制的时间戳 / 基线 / 闸门 helper 不得回潮。
+  const page = resolve(
+    __dirname,
+    "../../../..",
+    "src/components/workspace/video-gen/video-gen-storyboard.tsx",
+  );
+  const src = readFileSync(page, "utf-8");
+  const LEGACY_DECISION_HELPERS = [
+    "decideRoundStep",
+    "isAcceptedAfterBaseline",
+    "confirmDeadlineVerdict",
+    "shouldNudgeConfirmRead",
+    "isPreviewResolved",
+    "isRegenResolved",
+    "isRegenTimedOut",
+    "isTerminalOfRound",
+    "isLegacyBackendPreviewUpdate",
+    "frameVisualFingerprint",
+    "hasFrameDrifted",
+  ];
+
+  it("分镜页不再 import 旧机制的判定 helper，只 import decideOpStep", () => {
+    const imported = ["regenTrack", "previewAll", "roundSettle", "frameOps"]
+      .map((moduleName) => {
+        const m = new RegExp(
+          String.raw`import\s*\{([^}]*)\}\s*from\s*"@/core/video-gen/${moduleName}"`,
+        ).exec(src);
+        return m ? m[1] : "";
+      })
+      .join(",");
+    for (const helper of LEGACY_DECISION_HELPERS) {
+      expect(imported, `分镜页仍 import ${helper}`).not.toMatch(
+        new RegExp(`\\b${helper}\\b`),
+      );
+    }
+    expect(imported).toMatch(/\bdecideOpStep\b/);
+  });
+
+  it("分镜页的 action 分支带编译期穷举检查", () => {
+    // OpStep 是封闭联合类型：decideOpStep 将来新增 action 而页面没接时 tsc 报错，不会静默等下一拍。
+    expect(src).toMatch(
+      /const _exhaustive: never = step;\s*return _exhaustive;/,
+    );
   });
 });

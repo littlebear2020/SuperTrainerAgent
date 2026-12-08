@@ -15,8 +15,9 @@ export type FrameLite = {
  * 页面据此在批量进行中持续兜底清错（只清「两条都未变」的旧错误；本轮新写的错误保留）。
  */
 export type PreviewErrorSig = { error: string | null; at: string | null };
-/** 帧 index → 旧错误快照。`usePreviewAll.onStarted` 传给页面。 */
-export type PreviewErrorSnapshot = Map<number, PreviewErrorSig>;
+/** 帧 id → 旧错误快照。`usePreviewAll.onStarted` 传给页面（帧身份计划 PR4：以帧 id 为键——批量在途期间
+ *  前面的帧被删，兜底清错仍跟到原来那一帧，不会串到挪过来的邻帧）。 */
+export type PreviewErrorSnapshot = Map<string, PreviewErrorSig>;
 
 /**
  * 用户上传/替换的画面（visuals/frame_ 前缀，与后端 frame_has_user_visual 同判据）。

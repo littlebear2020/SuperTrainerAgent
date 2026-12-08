@@ -42,11 +42,19 @@ import {
   useConfirm,
 } from "@/components/workspace/dialog-provider";
 import { RecomposeConfirmDialog } from "@/components/workspace/video-gen/video-gen-recompose-dialog";
-import type { PreviewAccepted } from "@/core/video-gen/api";
 import {
   formatCostEstimate,
   shouldRequestCostEstimate,
 } from "@/core/video-gen/cost-estimate";
+import {
+  adoptableRunning,
+  decideOpStep,
+  frameOpView,
+  newFrameOpVars,
+  type FrameOpAccepted,
+  type FrameOpVars,
+  type TrackedOp,
+} from "@/core/video-gen/frameOps";
 import {
   useCourseProject,
   usePreviewFrame,
@@ -71,21 +79,11 @@ import {
   clearFramePreviewError,
   clearFramePreviewState,
   failedPreviewCount,
-  frameVisualFingerprint,
-  hasFrameDrifted,
-  isLegacyBackendPreviewUpdate,
   isPreviewTimedOut,
   pendingPreviewFrames,
-  snapshotFrame,
   unresolvedPreviewCount,
-  type FrameSnapshot,
   type PreviewErrorSnapshot,
 } from "@/core/video-gen/previewAll";
-import {
-  ACCEPT_CONFIRM_WINDOW_MS,
-  type AcceptGate,
-} from "@/core/video-gen/regenTrack";
-import { decideRoundStep } from "@/core/video-gen/roundSettle";
 import { deriveDisplayGroups } from "@/core/video-gen/scene-groups";
 import type {
   ShotDirectionData,
@@ -103,6 +101,9 @@ import { SceneGroupCard } from "./scene-group-card";
 import { SceneGroupProgress } from "./scene-group-progress";
 import { StillPreview } from "./still-preview";
 import { VisualSourceSwitcher } from "./visual-source-switcher";
+
+/** 帧身份计划（2026-12-08 Review Focus 1）：帧缺 id（composing 期打开的旧分镜）时点单帧操作的提示。 */
+const FRAME_UPDATING_TEXT = "分镜正在更新，请稍后再试";
 
 /** 新增/插入帧的占位旁白——hasPlaceholderNarration 的占位检测匹配同一字符串，抽成单一来源。 */
 const NEW_FRAME_NARRATION = "（新分镜，请编辑旁白）";
@@ -209,13 +210,21 @@ function shotDirectionLine(row: ShotDirectionData): string {
 const SHOT_TABLE_REGEN_NOTE =
   "景别与机位由调度表决定，不随重生变化（如需调整请整表重算）";
 
+/** 该帧是否有在途预览——pending 以帧 id 为键；帧缺 id 时不可能被跟踪。 */
+function isPreviewPending(
+  pending: Set<string>,
+  frame: StoryboardFrameData,
+): boolean {
+  return !!frame.id && pending.has(frame.id);
+}
+
 function FrameCardInner({
   frame,
   videoType,
   taskVideoType,
   taskId,
   referenceImage,
-  previewMut,
+  onPreview,
   regenPromptMut,
   pending,
   onDelete,
@@ -239,9 +248,10 @@ function FrameCardInner({
   taskVideoType?: string;
   taskId: string;
   referenceImage?: string;
-  previewMut: ReturnType<typeof usePreviewFrame>;
+  /** 点击预览（帧缺 id 时由父级提示并重新拉取，不发请求）。 */
+  onPreview: (frame: StoryboardFrameData) => void;
   regenPromptMut: ReturnType<typeof useRegenerateFramePrompt>;
-  pending: Set<number>;
+  pending: Set<string>;
   onDelete?: (index: number) => void;
   /** 「在 N 镜后插入」：点击调 addFrame(index=N+1)；draft 态才由父级传入。 */
   onInsertAfter?: (index: number) => void;
@@ -263,6 +273,7 @@ function FrameCardInner({
   // （img_NNNN_<tag>，2026-12-03 分镜画面隔离），Provider 返回相同 URL 时本地路径仍必变；
   // 上传路径（固定文件名）不产生新 URL/路径，用 uploadTick bump。
   const [uploadTick, setUploadTick] = useState(0);
+  const previewPending = isPreviewPending(pending, frame);
   const visualVersion = visualUrlVersion(
     frame.visual_url,
     uploadTick,
@@ -384,15 +395,15 @@ function FrameCardInner({
           variant="ghost"
           size="sm"
           className="h-7 text-xs"
-          onClick={() => previewMut.mutate(frame.index)}
+          onClick={() => onPreview(frame)}
           disabled={
-            pending.has(frame.index) ||
+            previewPending ||
             (!frame.visual_url && !!frame.local_visual_path) ||
             !(frame.image_prompt ?? "").trim()
           }
           title={regenTitle}
         >
-          {pending.has(frame.index) ? (
+          {previewPending ? (
             <Loader2 className="h-3 w-3 animate-spin" />
           ) : (
             <RefreshCw className="h-3 w-3" />
@@ -562,10 +573,9 @@ function FrameCardInner({
                   variant="ghost"
                   size="sm"
                   className="text-xs"
-                  onClick={() => previewMut.mutate(frame.index)}
+                  onClick={() => onPreview(frame)}
                   disabled={
-                    pending.has(frame.index) ||
-                    !(frame.image_prompt ?? "").trim()
+                    previewPending || !(frame.image_prompt ?? "").trim()
                   }
                   title={
                     !(frame.image_prompt ?? "").trim()
@@ -573,14 +583,14 @@ function FrameCardInner({
                       : undefined
                   }
                 >
-                  {pending.has(frame.index) ? (
+                  {previewPending ? (
                     <Loader2 className="mr-1 h-3 w-3 animate-spin" />
                   ) : (
                     <Sparkles className="mr-1 h-3 w-3" />
                   )}
                   生成预览图
                 </Button>
-                {frame.preview_error && !pending.has(frame.index) && (
+                {frame.preview_error && !previewPending && (
                   <span className="px-2 text-center text-[10px] text-red-500">
                     {frame.preview_error}
                   </span>
@@ -781,95 +791,47 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
   // E2: 共享 preview mutation（一个实例供所有 FrameCard 复用）。
   // M1-3: 配 per-frame pending tracker 驱动各帧 spinner——RQv5 共享实例只跟踪最新
   // mutate()，连点 #1/#2 会让 #1 spinner 假消失；tracker 的 Set 各帧独立转圈。
-  // 预览异步化：release 改由 storyboard 数据驱动（visual_url/preview_error 出现或超时）。
+  // 帧身份计划 PR4（2026-12-08）：跟踪以帧 id 为键，一次点击 = 一个 op——客户端生成 op id、经 Idempotency-Key 发出，
+  // 服务端把它和轮次号写在帧上（preview_op_id / preview_round）。「这一轮到了没有」只由 decideOpStep 比帧上的 op_id 回答。
   const {
     pending: previewPending,
     track: trackPreviewRaw,
     release: releasePreview,
-  } = usePreviewTracker();
+  } = usePreviewTracker<string>();
   const qc = useQueryClient();
-  // 本地时钟起点（毫秒）——只用于 5 分钟超时兜底；判代锚点另存服务端时间戳（previewAnchorRef），两者从不比较。
-  const previewStartedAtRef = useRef(new Map<number, number>());
-  // 2026-12-04（预览按轮次结案 D2）：本轮受理锚点 = 202 的 started_at（服务端时钟）——只认 preview_state_at ≥ 它的终态，
-  // 上一轮的 done/error 不再提前结案或弹成功提示。undefined = 尚未拿到锚点；null = 闸门按读到的 running 解除时帧上
-  // 没有时间戳（批量占位 / 旧后端）→ 退回「任一终态」旧语义（既有退化路径）。
-  // 2026-12-07 加固批：锚点不再由「202 但无 started_at」写成 null——那等于退回旧语义，点击时还在的上一轮终态会直接结案。
-  const previewAnchorRef = useRef(new Map<number, string | null | undefined>());
-  // 受理闸门（2026-12-07 加固批 D2/D3/D7，由原「受理确认窗」升级）：**点击即武装、无期限**——同时覆盖「点击 → 202」
-  // 的 POST 在途窗口（修前这段窗口没有锚点，一次落地的旧终态回读就会结案并弹成功）与「响应丢失」两种窗口。
-  // 10 秒确认期限只在 POST 非 4xx 失败后才补在条目上。
-  const previewGateRef = useRef(new Map<number, AcceptGate>());
-  // 点击时的帧数 + 身份快照（D4）：帧数变化后据此判「该 index 是否还是点击时的那一帧」。
-  const previewFrameSnapRef = useRef(new Map<number, FrameSnapshot>());
-  const previewClickBaselineRef = useRef(
-    new Map<number, string | null | undefined>(),
-  );
-  // D14（2026-12-04）：本地时钟状态（声明在此——确认窗回调要推进它；5s 定时器 effect 在批量状态声明之后）。
-  const [previewClock, setPreviewClock] = useState(() => Date.now());
-  // 确认期限的精确唤醒：previewClock 每 5s 一拍、相位与点击无关，只靠它「未送达」要到 10~15s 之间才提示；
-  // 开窗时预约一次性定时器在期限那一刻推进时钟（结案 / 卸载时清掉）。
-  const previewConfirmTimersRef = useRef(
-    new Map<number, ReturnType<typeof setTimeout>>(),
-  );
-  const dropPreviewGate = useCallback((i: number) => {
-    previewGateRef.current.delete(i);
-    clearTimeout(previewConfirmTimersRef.current.get(i));
-    previewConfirmTimersRef.current.delete(i);
-  }, []);
-  // 条目 34（2026-09-12 缺陷批）：旧后端（无 preview_state 状态机）探测——
-  // track 时记画面指纹基线，轮询中指纹变化且 preview_state 持续缺席 →
-  // 旧后端已写回新图，按画面已更新结案（提示页面级一次）。
-  const previewBaselineRef = useRef(new Map<number, string>());
-  const legacyBackendHintShownRef = useRef(false);
-  const trackPreview = useCallback(
-    (i: number) => {
-      previewStartedAtRef.current.set(i, Date.now());
-      previewAnchorRef.current.delete(i);
-      dropPreviewGate(i);
-      {
-        const cached = qc
-          .getQueryData<StoryboardData>([STORYBOARD_KEY, taskId])
-          ?.frames?.find((fr) => fr.index === i);
-        const cachedFrames = qc.getQueryData<StoryboardData>([
-          STORYBOARD_KEY,
-          taskId,
-        ])?.frames;
-        previewBaselineRef.current.set(i, frameVisualFingerprint(cached));
-        // D3：点击时的时间戳基线——下面的乐观清空会抹掉它，须先记；POST 响应丢失时受理确认窗据此判「更晚终态」。
-        // 它只用于确认窗的严格大于，不传给 isPreviewResolved（其 ≥ 会把上一轮终态当本轮）。
-        previewClickBaselineRef.current.set(i, cached?.preview_state_at);
-        // D4：帧数 + 身份快照——在途删帧导致重排时判「该 index 是否还是点击时的那一帧」
-        previewFrameSnapRef.current.set(i, snapshotFrame(cachedFrames, i));
-        // D2：闸门自点击即武装（无期限）——POST 在途窗口内只认帧 running 或严格晚于点击基线的终态
-        previewGateRef.current.set(i, { baselineAt: cached?.preview_state_at });
-      }
-      // 重试/重生时乐观双清缓存中该帧旧 preview_error + preview_state（2026-09-07）——
-      // 否则 release effect 用缓存旧数据判 isPreviewResolved 立即 true → spinner 秒停
-      // 并弹出上一次陈旧结果 toast（重生旧图帧时旧 visual_url 生成期间不清，结案只认
-      // preview_state 终态）。双清后由后端 running→done/error 随 3s 轮询到达再正常结案。
-      qc.setQueryData<StoryboardData>([STORYBOARD_KEY, taskId], (old) =>
-        clearFramePreviewState(clearFramePreviewError(old, i), i),
-      );
-      trackPreviewRaw(i);
-    },
-    [trackPreviewRaw, qc, taskId, dropPreviewGate],
-  );
-  // 预览结案的统一收口：删起始时间 / 锚点 / 闸门 / 帧快照 / 指纹基线 + 释放 pending——release effect 内各处与同步 4xx 的
-  // onSyncError 共用（给结案路径补清理时只改这一处）。返回收口前是否仍在跟踪：同步 4xx 据此告诉 hook 该不该弹 toast。
+  // 在途的预览操作：帧 id → 跟踪项。点击即登记（POST 发出之前）；202 到达后改盯服务端给的那一轮（D8）。
+  const previewOpsRef = useRef(new Map<string, TrackedOp>());
+  // 超时收口过的 op（帧 id + op id）：不再接回——帧上仍是这一轮的 running，不排除的话「5 分钟释放」会被
+  // 下面的接回立刻撤销，变成每 5 分钟一次的超时提示。
+  const previewAbandonedRef = useRef(new Set<string>());
+  // 预览结案的统一收口：删跟踪项 + 释放 pending——结案 effect、同步 4xx 的 onSyncError、重试用尽的 onUnconfirmed 共用
+  // （给结案路径补清理时只改这一处）。返回收口前是否仍在跟踪：同步 4xx 据此告诉 hook 该不该弹 toast。
   const settlePreview = useCallback(
-    (i: number): boolean => {
-      const tracked = previewStartedAtRef.current.has(i);
-      previewStartedAtRef.current.delete(i);
-      previewAnchorRef.current.delete(i);
-      dropPreviewGate(i);
-      previewClickBaselineRef.current.delete(i);
-      previewFrameSnapRef.current.delete(i);
-      previewBaselineRef.current.delete(i);
-      releasePreview(i);
+    (frameId: string): boolean => {
+      const tracked = previewOpsRef.current.delete(frameId);
+      releasePreview(frameId);
       return tracked;
     },
-    [releasePreview, dropPreviewGate],
+    [releasePreview],
   );
+  // 可接回的 running 帧（D11）：帧在 running、带 op_id、本地未跟踪，且不是本地已超时放弃的那一轮——刷新后丢的跟踪、
+  // 「重试全部失败但服务端其实已受理」的那一轮靠它接回来。结案 effect 先接回再判定，轮询条件据此保持 3s 轮询。
+  // 没有 op_id 的 running（部署前旧后端遗留）不接回，由服务端 10 分钟折算收口。
+  const adoptablePreviews = useCallback(
+    (frames: StoryboardFrameData[] | undefined): StoryboardFrameData[] =>
+      adoptableRunning(
+        frames,
+        "preview",
+        new Set(previewOpsRef.current.keys()),
+      ).filter(
+        (f) => !previewAbandonedRef.current.has(`${f.id}:${f.preview_op_id}`),
+      ),
+    [],
+  );
+  // D14（2026-12-04）：本地时钟状态。5 分钟超时要「时间推进」才判定——服务端数据长期不变（后台丢失）时
+  // 结案 effect 不会重跑，在途预览或批量进行中每 5s 推进一次本地时钟（与详情页 regenClock 同款）。
+  const [previewClock, setPreviewClock] = useState(() => Date.now());
+
   // M1-2: 一键批量生成全部未预览帧（Task 21: 已移除「草稿加载自动触发一次」）。
   // 批量激活态：在途期间保持 storyboard 3s 轮询（帧逐一出图），全部结案后停。
   // 停滞兜底：记录最近一次 pending 数下降的时间，5min 无进展即停轮询
@@ -883,108 +845,102 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
   // 回读可能抢在写盘前把旧错误带回来——批量进行中每次数据更新按快照持续兜底清错（见结案 effect）。
   // 时间窗（OCR R3）：兜底只覆盖「写盘尚未落地」的短窗口；窗外不再反复抹掉服务端刻意保留的旧错误
   // （如画面重生在途被 _one 跳过的帧——重生失败不写 preview 错误，无差别清会让它长期「无图无错」）。
+  // 帧身份计划 PR4：快照以帧 id 为键——在途期间前面的帧被删也不串帧。
   const bulkStaleErrorsRef = useRef<PreviewErrorSnapshot>(new Map());
   const bulkStaleUntilRef = useRef(0);
   const BULK_STALE_CLEAR_WINDOW_MS = 30_000;
-  // D14（2026-12-04）：结案 effect 的 5 分钟兜底与受理确认期限都要「时间推进」才判定——服务端数据长期不变
-  // （后台丢失）时 effect 不会重跑。在途预览或批量进行中每 5s 推进一次本地时钟（与详情页 regenClock 同款）。
   const hasPreviewWork = previewPending.size > 0 || bulkPreviewActive;
   useEffect(() => {
     if (!hasPreviewWork) return;
     const timer = setInterval(() => setPreviewClock(Date.now()), 5_000);
     return () => clearInterval(timer);
   }, [hasPreviewWork]); // 布尔依赖：登记/释放帧时不重建定时器
-  useEffect(
-    () => () => {
-      for (const t of previewConfirmTimersRef.current.values()) clearTimeout(t);
-      previewConfirmTimersRef.current.clear();
-    },
-    [],
-  );
 
   // W2（2026-08-17）：任务级一键关闭图文卡（计数在 storyboardQuery 定义后派生）。
   const bulkGraphicMut = useBulkDisableGraphic(taskId);
 
   // 先建 storyboard 查询（interval 读 taskFailed 判 B2 是否停轮询；
-  // 第 4 参：在途预览/批量预览期间保持 3s 轮询取 visual_url/preview_error）
+  // 第 4 参：在途预览 / 批量预览 / 有可接回的 running 帧期间保持 3s 轮询取 visual_url / preview_error）。
+  // thunk 在 refetchInterval 回调里惰性求值：读 ref 与查询缓存都不发生在渲染期（react-hooks/refs）。
+  const keepPreviewPolling = useCallback(() => {
+    if (previewPending.size > 0 || bulkPreviewActive) return true;
+    return (
+      adoptablePreviews(
+        qc.getQueryData<StoryboardData>([STORYBOARD_KEY, taskId])?.frames,
+      ).length > 0
+    );
+  }, [previewPending, bulkPreviewActive, adoptablePreviews, qc, taskId]);
   const storyboardQuery = useStoryboardWithAudioPolling(
     taskId,
     audioGenerating,
     taskFailed,
-    previewPending.size > 0 || bulkPreviewActive,
+    keepPreviewPolling,
   );
-  // refetch 是稳定引用（TanStack 在构造时 bind）：nudgeConfirmRead 以它为依赖，不随每次渲染的 result 对象变身份
-  const { refetch: refetchStoryboard } = storyboardQuery;
-  // 2026-12-07 加固批 D2：202 受理。started_at 非空 → 写本轮锚点、解除闸门；为 null（already_running 读不到
-  // running 时间戳——批量占位 / 旧后端的 started）→ **保留闸门、不写锚点、不设期限**，继续按点击基线等
-  // （批量完成会写新终态，基线比较即命中），由 5 分钟兜底释放。
-  // 父组件已不再跟踪该帧（帧在 POST 在途期间被删 / 已收口）→ 返回 false，hook 据此跳过该次 toast。
-  const handlePreviewAccepted = useCallback(
-    (i: number, accepted: PreviewAccepted): boolean => {
-      if (!previewStartedAtRef.current.has(i)) return false;
-      if (accepted.started_at) {
-        previewAnchorRef.current.set(i, accepted.started_at);
-        dropPreviewGate(i);
-      }
-      return true;
+  // 点击即跟踪（hook 的 onMutate，POST 发出之前）：登记本次 op 并转圈；乐观清掉缓存里该帧的旧 preview_error + preview_state
+  // （2026-09-07）——不清的话旧图 / 旧错会一直显示到回读。乐观清空只为显示，不参与判定（判定只比 op_id）。
+  const trackPreview = useCallback(
+    (vars: FrameOpVars) => {
+      previewOpsRef.current.set(vars.frameId, {
+        frameId: vars.frameId,
+        opId: vars.opId,
+        round: null,
+        since: Date.now(),
+        awaiting: true,
+      });
+      qc.setQueryData<StoryboardData>([STORYBOARD_KEY, taskId], (old) =>
+        clearFramePreviewState(
+          clearFramePreviewError(old, vars.frameIndex),
+          vars.frameIndex,
+        ),
+      );
+      trackPreviewRaw(vars.frameId);
     },
-    [dropPreviewGate],
+    [trackPreviewRaw, qc, taskId],
   );
-  // D3 / D7：由闸门显式发起一次回读，并只在其**成功完成**时记到条目上——结案 effect 的到期判定只认「到期后由闸门
-  // 发起、真打到服务端并拿到响应」的回读（dataUpdatedAt 会被本地 setQueryData 刷新，拿它当「已回读」恒真）。
-  // 开窗那次回读只为尽快刷新数据，**不计入** readDoneAt：它的完成时刻紧挨起算点，若计入，到期复核时 ⓐ 恒成立，
-  // 不会再读一次新数据就判「未送达」——服务端若在到期前最后一次轮询之后才写 running，已受理的轮次会被误判。
-  // hook 紧接着的 invalidateQueries 可能取消这次 refetch：被静默取消的那次 promise 会链到取代它的新请求上，
-  // 仍在「新请求完成」时落定。
-  const nudgeConfirmRead = useCallback(
-    (i: number, gate: AcceptGate, forVerdict: boolean) => {
-      void refetchStoryboard().then((result) => {
-        // 期限已被重置 / 帧已收口：这次回读不属于当前条目；回读失败不算「成功回读」
-        if (previewGateRef.current.get(i) !== gate || result.isError) return;
-        if (forVerdict) gate.readDoneAt = Date.now();
-        // 数据未变（深度相等、引用不变）时也要让结案 effect 立即复核。时钟单调递增：这次回读多半是在时钟
-        // 刚 tick 完的同一毫秒内发起的，原样写 Date.now() 会与当前 state 相同 → React 直接 bail out、
-        // effect 不复核，判定被拖到下一拍（最多 5 秒）。
-        setPreviewClock((prev) => Math.max(Date.now(), prev + 1));
+  // 202 受理：改盯服务端给的那一轮——already_running 时是他人在途的 op（D8），replayed 时是本 key 的那一轮。
+  // 点击后已收口（帧被删 / 被更新的一轮取代 / 回读已读到本轮终态）→ 不再登记。
+  const handlePreviewAccepted = useCallback(
+    (vars: FrameOpVars, accepted: FrameOpAccepted) => {
+      const tracked = previewOpsRef.current.get(vars.frameId);
+      if (tracked?.opId !== vars.opId) return;
+      previewOpsRef.current.set(vars.frameId, {
+        ...tracked,
+        opId: accepted.op_id,
+        round: accepted.round,
       });
     },
-    [refetchStoryboard],
+    [],
   );
-  // D3：POST 非 4xx 失败（网络失败 / 5xx）——不释放，在已有闸门条目上补 10 秒确认期限；期限**自此刻起算**，
-  // 不自点击起算（否则「POST 在途超过 10 秒但服务端已受理」会被判未送达）。
-  const handlePreviewUnconfirmed = useCallback(
-    (i: number): boolean => {
-      if (!previewStartedAtRef.current.has(i)) return false;
-      // 同帧重复开窗（mutation 重试 / 父组件重复触发）：先清掉旧期限的定时器，
-      // 否则旧句柄被覆盖后无人清理，到期会在已结案后白推进一次时钟。
-      dropPreviewGate(i);
-      const deadlineFrom = Date.now();
-      const gate: AcceptGate = {
-        baselineAt: previewClickBaselineRef.current.get(i),
-        deadlineFrom,
-        deadline: deadlineFrom + ACCEPT_CONFIRM_WINDOW_MS,
-      };
-      previewGateRef.current.set(i, gate);
-      // 期限那一刻精确唤醒时钟，不靠 5s tick 的相位
-      previewConfirmTimersRef.current.set(
-        i,
-        setTimeout(() => setPreviewClock(Date.now()), ACCEPT_CONFIRM_WINDOW_MS),
-      );
-      nudgeConfirmRead(i, gate, false);
-      return true;
-    },
-    [dropPreviewGate, nudgeConfirmRead],
+  // 同步 4xx 与重试用尽共用：收口，并告诉 hook 是否仍在跟踪（false → 跳过该次 toast）。
+  const settleTrackedVars = useCallback(
+    (vars: FrameOpVars) => settlePreview(vars.frameId),
+    [settlePreview],
   );
   // 2026-12-03 分镜画面隔离：POST 同步 4xx（如同帧画面重生在途的 409）时立即解除跟踪——服务端确未启动、
-  // onMutate 已记 pending 并乐观清掉 preview_state/preview_error，不会有 storyboard 变化到来。回读服务端
-  // 真值由 usePreviewFrame.onError 统一 invalidate（与 useRegenerateFrame.onSyncError 同构），此处不重复。
-  // already_running（202）语义、数据驱动释放、批量计数与轮询、5 分钟超时兜底都不变；不新增自动重试。
+  // onMutate 已记 pending 并乐观清掉 preview_state / preview_error，不会有 storyboard 变化到来。
+  // 非 4xx 失败（网络 / 5xx）由 hook 用同一个 Idempotency-Key 自动重试 3 次（D9）；全部失败才走到 onUnconfirmed——
+  // 释放并提示「网络异常，未能确认是否已提交」。「是否已受理」由服务端去重回答，前端不再猜：原先的受理闸门、
+  // 10 秒确认期限、补读、点击基线一并删除；服务端其实已受理时，下一次回读读到 running 会按 D11 接回。
   const sharedPreviewMut = usePreviewFrame(taskId, {
     onMutate: trackPreview,
-    onSyncError: settlePreview,
+    onSyncError: settleTrackedVars,
     onAccepted: handlePreviewAccepted,
-    onUnconfirmed: handlePreviewUnconfirmed,
+    onUnconfirmed: settleTrackedVars,
   });
+  const { mutate: mutatePreview } = sharedPreviewMut;
+  // 点击预览：帧缺 id（composing 期打开的旧分镜）→ 提示并重新拉取分镜，不发请求。
+  const startPreview = useCallback(
+    (frame: StoryboardFrameData) => {
+      const vars = newFrameOpVars(frame);
+      if (!vars) {
+        toast.error(FRAME_UPDATING_TEXT);
+        void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
+        return;
+      }
+      mutatePreview(vars);
+    },
+    [mutatePreview, qc, taskId],
+  );
 
   // PR-1 purity 修复：onStarted hoist 成 useCallback——内联传给 hook 的函数体里
   // ref 写 + Date.now() 会被 react-hooks/purity 保守判为渲染期不纯（hook 参数可能
@@ -1095,102 +1051,71 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
   // 预览异步化：release 由 storyboard 数据驱动（visual_url/preview_error 出现），
   // 超时兜底防后台任务随进程重启蒸发后永远转圈。
   useEffect(() => {
-    // 以时钟 state 为「现在」：previewClock 在依赖里且被读取——到期判定（5 分钟兜底 / 确认窗）由时钟推进驱动
+    // 以时钟 state 为「现在」：previewClock 在依赖里且被读取——5 分钟超时由时钟推进驱动
+    //（服务端数据长期不变时 effect 也要重跑）
     const now = previewClock;
-    if (previewPending.size > 0) {
-      const frames = storyboardQuery.data?.frames;
-      // D5（2026-12-07 加固批）：「数据已加载」= 有 frames。status=generating 的占位响应经 select 归一为 undefined，
-      // 但 isSuccess 仍为 true——用它判会把「未加载」当成「帧已删除」静默释放在途预览。
-      const dataLoaded = frames !== undefined;
-      for (const idx of Array.from(previewPending)) {
-        const f = frames?.find((fr) => fr.index === idx);
-        const gate = previewGateRef.current.get(idx);
-        // 2026-12-04 Task 3 + 2026-12-07 D4：预览在途时目标帧被删（数据已加载且查不到该帧），或帧数变化后该 index
-        // 已是另一帧（删前面的帧导致重排）→ 立即静默收口（不弹成功/失败 toast、不等 5 分钟）。
-        // 单帧阶梯的判定顺序（漂移 → 受理闸门 → 按锚点结案 → 旧后端指纹 → 5 分钟超时 / 确认期限）只有一份实现：
-        // decideRoundStep（2026-12-07 round-settle，与重生页共用）。这里只做输入投影与副作用。
-        const decision = decideRoundStep({
-          frame: f && {
-            state: f.preview_state,
-            at: f.preview_state_at,
-            legacyTerminal: !!f.preview_error,
-          },
-          drifted:
-            dataLoaded &&
-            hasFrameDrifted(previewFrameSnapRef.current.get(idx), frames, idx),
-          anchor: previewAnchorRef.current.get(idx),
-          gate,
-          startedAt: previewStartedAtRef.current.get(idx) ?? now,
+    const frames = storyboardQuery.data?.frames;
+    // D5（2026-12-07 加固批）：「数据已加载」= 有 frames。status=generating 的占位响应经 select 归一为 undefined，
+    // 但 isSuccess 仍为 true——用它判会把「未加载」当成「帧已删除」静默释放在途预览。
+    const dataLoaded = frames !== undefined;
+    // 接回（D11）：先于判定——这一拍接回的帧紧接下面按帧上的 op 判定（已是终态则立刻结案并提示）。
+    if (dataLoaded && frames) {
+      for (const f of adoptablePreviews(frames)) {
+        const view = frameOpView(f, "preview");
+        if (!f.id || view.opId === null) continue; // adoptableRunning 已保证，这里只为类型收窄
+        previewOpsRef.current.set(f.id, {
+          frameId: f.id,
+          opId: view.opId,
+          round: view.round,
+          since: now,
           awaiting: true,
-          readInFlight: storyboardQuery.isFetching,
-          now,
-          // 受理闸门（2026-12-07 加固批 D2；POST 在途、already_running 无时间戳、失败后的确认期限内都在闸门里）：
-          // 窗内旧后端兼容腿对本帧不直接生效——只认「指纹确实变了」这一种证据（批量留下的无时间戳终态不得
-          // 假成功：点击时图已在，指纹不会变）。
-          legacyUpdated: isLegacyBackendPreviewUpdate(
-            previewBaselineRef.current.get(idx),
-            f,
-          ),
         });
-        if (decision.accepted) {
-          // 已受理：以这次读到的时间戳为锚落回常规按锚点结案——running 转正常跟踪；已终态则紧接下面按本轮结案并提示。
-          // 已知退化边界：running 但 preview_state_at 为 null（批量占位 / 旧后端读不到时间戳）时锚点写成 null →
-          // 退回「任一终态即结案」。与既有兼容腿同源，不另加判据。
-          previewAnchorRef.current.set(idx, f?.preview_state_at ?? null);
-          dropPreviewGate(idx);
-        } else if (decision.gateReleased) {
-          // 旧后端（无状态机）已写回新图：指纹变化是「画面确实换了」的证据。删闸门，紧接下面按指纹腿结案。
-          dropPreviewGate(idx);
-        }
-        switch (decision.action) {
-          case "drift":
-            settlePreview(idx);
-            continue;
-          case "timeout":
-            settlePreview(idx);
-            toast.error(`分镜 ${idx + 1} 预览超时，请重试`);
-            continue;
-          case "undelivered":
-            // settlePreview 内已删确认窗 / 点击基线 / 锚点等全部 ref——结案路径只在这一处收口
-            settlePreview(idx);
-            toast.error(`分镜 ${idx + 1} 预览请求未送达，请重试`);
-            continue;
-          case "nudge":
-            // 闸门等待中：无期限的闸门只受 5 分钟兜底约束；带期限的条目到期按 D7 判定——
-            // ⓐ 到期后闸门发起的回读已成功完成 → 判；ⓑ 有回读在途 → 顺延；ⓒ 距起算超 30 秒 → 判；ⓓ 其余 → 触发一次回读并等待。
-            if (gate) {
-              gate.nudgedAt = now;
-              nudgeConfirmRead(idx, gate, true);
-            }
-            continue;
-          case "resolved":
-            // 2026-12-04 D2：按本轮锚点判代——只认 preview_state_at ≥ started_at 的终态
-            settlePreview(idx);
-            if (f?.preview_error) {
-              toast.error(`分镜 ${idx + 1} 预览失败：${f.preview_error}`);
-            } else {
-              // 2026-07-28 产品评审：微调 prompt 后新旧图相近时，
-              // 无反馈用户无法判断是否真更新（反复点浪费配额）
-              toast.success(`分镜 ${idx + 1} 画面已更新`);
-            }
-            continue;
-          case "legacy-update":
-            // 条目 34（2026-09-12 缺陷批）：旧后端探测——画面指纹变化且 preview_state
-            // 持续缺席（新后端 POST 202 后立即写 running）→ 旧后端已写回新图，按画面
-            // 已更新结案；提示页面级一次（勿逐帧重复）。同版部署走上方正常结案。
-            settlePreview(idx);
-            if (!legacyBackendHintShownRef.current) {
-              legacyBackendHintShownRef.current = true;
-              toast.error("后端需升级以获得预览状态跟踪");
-            }
-            continue;
-          case "wait":
-            continue; // 等下一次数据更新 / 时钟 tick 复核
-          default: {
-            // 穷举检查（PR #98 AI 评审）：decideRoundStep 新增 action 而本页没接时 tsc 报错，不会静默等下一拍。
-            const _exhaustive: never = decision.action;
-            return _exhaustive;
+        trackPreviewRaw(f.id);
+      }
+    }
+    // 单帧的判定只有一份实现：decideOpStep（帧身份计划 §3.5）——目标帧被删 / 被更新的一轮取代 / 本轮终态 /
+    // 5 分钟超时。这里只做输入投影与副作用；镜号一律取帧的当前 index（在途期间前面的帧被删 →
+    // 结果落在原帧上，提示的镜号是新的）。
+    for (const op of previewOpsRef.current.values()) {
+      const f = frames?.find((fr) => fr.id === op.frameId);
+      const step = decideOpStep(
+        op,
+        dataLoaded ? (f ? frameOpView(f, "preview") : null) : null,
+        { loaded: dataLoaded, now },
+      );
+      switch (step.action) {
+        case "wait":
+          continue; // 等下一次数据更新 / 时钟 tick 复核
+        case "adopt":
+          op.round = step.round; // 读到本轮 running：采纳帧上的轮次号
+          continue;
+        case "resolved":
+          settlePreview(op.frameId);
+          if (f?.preview_error) {
+            toast.error(`分镜 ${f.index + 1} 预览失败：${f.preview_error}`);
+          } else if (f) {
+            // 2026-07-28 产品评审：微调 prompt 后新旧图相近时，
+            // 无反馈用户无法判断是否真更新（反复点浪费配额）
+            toast.success(`分镜 ${f.index + 1} 画面已更新`);
           }
+          break;
+        case "timeout":
+          // 5 分钟兜底（服务端后台丢失 / POST 悬挂）。收口后不再接回这一轮。
+          previewAbandonedRef.current.add(`${op.frameId}:${op.opId}`);
+          settlePreview(op.frameId);
+          toast.error(
+            f ? `分镜 ${f.index + 1} 预览超时，请重试` : "分镜预览超时，请重试",
+          );
+          break;
+        case "gone":
+        case "superseded":
+          // 目标帧被删 / 帧上已是更新的一轮 → 静默收口（不弹成功 / 失败 toast）
+          settlePreview(op.frameId);
+          break;
+        default: {
+          // 穷举检查：decideOpStep 新增 action 而本页没接时 tsc 报错，不会静默等下一拍。
+          const _exhaustive: never = step;
+          return _exhaustive;
         }
       }
     }
@@ -1211,10 +1136,10 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
       if (stale.size > 0) {
         const framesNow = storyboardQuery.data?.frames ?? [];
         let needsClear = false;
-        for (const [idx, sig] of Array.from(stale)) {
-          const fr = framesNow.find((x) => x.index === idx);
+        for (const [frameId, sig] of Array.from(stale)) {
+          const fr = framesNow.find((x) => x.id === frameId);
           if (!fr || fr.visual_url) {
-            stale.delete(idx);
+            stale.delete(frameId);
             continue;
           }
           const err = fr.preview_error ?? null;
@@ -1224,19 +1149,19 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
             needsClear = true;
             continue;
           }
-          stale.delete(idx); // 服务端已写新状态（新错误 / 新时间戳）
+          stale.delete(frameId); // 服务端已写新状态（新错误 / 新时间戳）
         }
         if (needsClear) {
           qc.setQueryData<StoryboardData>([STORYBOARD_KEY, taskId], (old) => {
             if (!old?.frames) return old;
             let next = old;
-            for (const [idx, sig] of stale) {
-              const fr = old.frames.find((x) => x.index === idx);
+            for (const [frameId, sig] of stale) {
+              const fr = old.frames.find((x) => x.id === frameId);
               if (!fr) continue;
               const err = fr.preview_error ?? null;
               const at = fr.preview_state_at ?? null;
               if (err !== null && err === sig.error && at === sig.at) {
-                next = clearFramePreviewError(next, idx) ?? next;
+                next = clearFramePreviewError(next, fr.index) ?? next;
               }
             }
             return next;
@@ -1255,7 +1180,7 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
         // 批量进度 / 停滞兜底用墙钟：bulkLastProgressAtRef 的起点在 onStarted 记的是 Date.now()，
         // 而 previewClock 只在「有预览工作」时每 5s 推进——页面闲置后再开批量，首次 effect 会
         // 拿陈旧的挂载时刻写进 ref，下一拍时钟跳到真实时间就被 5 分钟兜底误杀（误报超时并停轮询）。
-        // previewClock 仍负责单帧 5 分钟兜底与受理确认窗（本分支两处判定不读它）。
+        // previewClock 仍负责单帧 5 分钟兜底（本分支两处判定不读它）。
         const wallNow = Date.now();
         if (unresolvedCnt !== bulkPrevPendingCountRef.current) {
           bulkPrevPendingCountRef.current = unresolvedCnt;
@@ -1271,16 +1196,15 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
     }
   }, [
     storyboardQuery.data,
-    storyboardQuery.isFetching,
     previewPending,
     settlePreview,
+    adoptablePreviews,
+    trackPreviewRaw,
     bulkPreviewActive,
     pendingPreviewCount,
-    dropPreviewGate,
-    nudgeConfirmRead,
     qc,
     taskId,
-    // D14：时钟 tick——数据不变时也让上面的 5 分钟兜底与确认窗到期判定有机会执行
+    // D14：时钟 tick——数据不变时也让上面的 5 分钟兜底有机会执行
     previewClock,
   ]);
   const [activeGroup, setActiveGroup] = useState(0);
@@ -1655,7 +1579,7 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
                   taskVideoType={videoType}
                   taskId={taskId}
                   referenceImage={characterFrontUrl}
-                  previewMut={sharedPreviewMut}
+                  onPreview={startPreview}
                   regenPromptMut={regenPromptMut}
                   pending={previewPending}
                   onDelete={canEditFrames ? handleDeleteFrame : undefined}
@@ -1680,7 +1604,7 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
               taskVideoType={videoType}
               taskId={taskId}
               referenceImage={characterFrontUrl}
-              previewMut={sharedPreviewMut}
+              onPreview={startPreview}
               regenPromptMut={regenPromptMut}
               pending={previewPending}
               onDelete={canEditFrames ? handleDeleteFrame : undefined}

@@ -106,6 +106,7 @@ const STORYBOARD_KEY = "videoStoryboard";
 
 type Frame = {
   index: number;
+  id?: string | null;
   narration: string;
   duration: number;
   image_prompt: string;
@@ -122,6 +123,8 @@ type Board = {
 function frame(index: number, patch: Partial<Frame> = {}): Frame {
   return {
     index,
+    // 帧身份计划 PR4：批量旧错误快照以帧 id 为键——夹具帧也要有 id
+    id: (index + 1).toString(16).padStart(32, "0"),
     narration: `第${index + 1}帧`,
     duration: 5,
     image_prompt: `p${index}`,
