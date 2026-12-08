@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   filterSupportedVoices,
+  isChannelVoice,
   retiredVoiceBlocked,
 } from "@/core/video-gen/voice-filtering";
 
@@ -32,13 +33,18 @@ const DOUBAO_VOICES = [
   },
 ];
 
-const VOICES = [
+/** 名册里上架的渠道音色：/api/video/voices 的形态，与内置豆包条目同形（性别首字母大写）。 */
+const CHANNEL_VOICES = [
   {
-    id: "qihu:custom",
-    name: "未识别旧渠道",
+    id: "qihu:zh_female_vv_uranus_bigtts",
+    name: "360 女声",
     gender: "Female",
     provider: "qihu",
   },
+];
+
+const VOICES = [
+  ...CHANNEL_VOICES,
   { id: "preset:146", name: "旧 360 女声", gender: "Female", provider: "qihu" },
   {
     id: "edge:zh-CN-XiaoxiaoNeural",
@@ -55,9 +61,33 @@ const VOICES = [
 ];
 
 describe("filterSupportedVoices", () => {
-  it("所有视频任务共用时都只保留 4 个字节目录音色", () => {
+  it("内置豆包与已上架的渠道音色都保留，退役条目剔除", () => {
     const out = filterSupportedVoices(VOICES);
-    expect(out.map((v) => v.id)).toEqual(DOUBAO_VOICES.map((v) => v.id));
+    expect(out.map((v) => v.id)).toEqual(
+      [...CHANNEL_VOICES, ...DOUBAO_VOICES].map((v) => v.id),
+    );
+  });
+
+  it("前缀与渠道对不上的条目不放行：渠道音色只认 <渠道>:<音色 id>", () => {
+    const odd = [
+      { id: "deepseek:female", name: "前缀不是它的渠道", provider: "qihu" },
+      { id: "qihu_custom", name: "没有冒号分隔", provider: "qihu" },
+    ];
+    expect(filterSupportedVoices(odd)).toEqual([]);
+  });
+
+  it("没有 provider 的条目（克隆音色）照旧保留", () => {
+    const clones = [{ id: "clone:user-voice", name: "我的克隆" }];
+    expect(filterSupportedVoices(clones)).toEqual(clones);
+  });
+});
+
+describe("isChannelVoice", () => {
+  it("非豆包、且 id 以自己的渠道为前缀才算", () => {
+    expect(isChannelVoice(CHANNEL_VOICES[0]!)).toBe(true);
+    expect(isChannelVoice(DOUBAO_VOICES[0]!)).toBe(false);
+    expect(isChannelVoice({ id: "clone:user-voice" })).toBe(false);
+    expect(isChannelVoice({ id: "qihu_custom", provider: "qihu" })).toBe(false);
   });
 });
 
