@@ -5,6 +5,7 @@ from langchain_core.tools import BaseTool
 
 from deerflow.config import get_app_config
 from deerflow.config.app_config import AppConfig
+from deerflow.config.registry_overlay import registry_tools
 from deerflow.reflection import resolve_variable
 from deerflow.sandbox.security import is_host_bash_allowed
 from deerflow.tools.builtins import ask_clarification_tool, present_file_tool, task_tool, view_image_tool
@@ -58,6 +59,16 @@ def get_available_tools(
     """
     config = app_config or get_app_config()
     tool_configs = [tool for tool in config.tools if groups is None or tool.group in groups]
+    # model-config：运行时名册取自库时，搜索 / 抓取与识别工具由名册里的绑定提供（app 侧注入，见
+    # ``registry_overlay.registry_tools``）。挂上来的工具按名字顶掉 ``tools`` 段里的同名工具，别的照常；
+    # 没注入（CLI / 回滚 / 名册 degraded）时是空，``tools`` 段原样加载
+    mounted = registry_tools(groups)
+    taken = {tool.name for tool in mounted}
+    if taken:
+        yielded = sorted({tool.name for tool in tool_configs if tool.name in taken})
+        if yielded:
+            logger.info("model-config: tools 段里的 %s 由运行时名册里的绑定接管，不再从配置加载", "、".join(yielded))
+        tool_configs = [tool for tool in tool_configs if tool.name not in taken]
 
     # Do not expose host bash by default when LocalSandboxProvider is active.
     if not is_host_bash_allowed(config):
@@ -157,7 +168,7 @@ def get_available_tools(
     # Deduplicate by tool name — config-loaded tools take priority, followed by
     # built-ins, MCP tools, and ACP tools.  Duplicate names cause the LLM to
     # receive ambiguous or concatenated function schemas (issue #1803).
-    all_tools = loaded_tools + builtin_tools + mcp_tools + acp_tools
+    all_tools = mounted + loaded_tools + builtin_tools + mcp_tools + acp_tools
     seen_names: set[str] = set()
     unique_tools: list[BaseTool] = []
     for t in all_tools:
@@ -177,7 +188,8 @@ def get_available_tools(
     # failing on a missing tool. No fallback search backend is introduced
     # (DDG/jina are GFW-blocked; so_360 remains a deliberate future option).
     if groups and "web" in groups:
-        config_web_tools = sum(1 for cfg in tool_configs if cfg.group == "web")
+        # 名册挂上来的 web 组工具也算数：它供上了搜索 / 抓取，就不该再绑「搜索不可用」
+        config_web_tools = sum(1 for cfg in tool_configs if cfg.group == "web") + sum(1 for tool in mounted if (tool.metadata or {}).get("group") == "web")
         if config_web_tools == 0 and not mcp_tools:
             try:
                 from deerflow.mcp.cache import get_last_mcp_load_error

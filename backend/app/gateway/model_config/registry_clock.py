@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.gateway.model_config.bootstrap import REGISTRY_SOURCE_DB, REGISTRY_SOURCE_DEGRADED, REGISTRY_SOURCE_YAML, seed_on_startup
 from app.gateway.model_config.materialize import DispatchTarget, RegistryBuildError, RegistrySnapshot, build_registry_snapshot
 from deerflow.config.app_config import AppConfig, get_app_config
-from deerflow.config.registry_overlay import clear_fallback_resolver, clear_overlay_provider, set_fallback_resolver, set_overlay_provider
+from deerflow.config.registry_overlay import clear_fallback_resolver, clear_overlay_provider, clear_tool_provider, set_fallback_resolver, set_overlay_provider, set_tool_provider
 from deerflow.persistence.model_channel.model import REGISTRY_VERSION_KEY, ModelRegistryMetaRow
 
 logger = logging.getLogger(__name__)
@@ -129,12 +129,20 @@ def _fallback_resolver(name: str) -> str | None:
     return snapshot.fallbacks.get(name) if snapshot is not None else None
 
 
+def _registry_tools(groups: list[str] | None):
+    """harness 工具挂载点的清单。延迟导入：``tools`` → ``dispatch`` → 本模块，模块级互相引用会绕成环。"""
+    from app.gateway.model_config.tools import registry_tools
+
+    return registry_tools(groups)
+
+
 def reset_registry_state() -> None:
-    """清空进程内的名册状态，并摘掉 overlay 与回退解析器（停机时调用）。"""
+    """清空进程内的名册状态，并摘掉 overlay、回退解析器与工具清单（停机时调用）。"""
     global _state
     _state = _RegistryState()
     clear_overlay_provider()
     clear_fallback_resolver()
+    clear_tool_provider()
 
 
 # ── 写侧：构建与替换快照 ─────────────────────────────────────────────────────
@@ -275,7 +283,7 @@ async def _poll_loop(startup_config: AppConfig) -> None:
 
 
 async def start_registry_clock(app: FastAPI, startup_config: AppConfig) -> None:
-    """lifespan 在 ``yield`` 之前 await：注入 overlay 与回退解析器 → await 首版快照 → 起周期轮询。
+    """lifespan 在 ``yield`` 之前 await：注入 overlay、回退解析器与工具清单 → await 首版快照 → 起周期轮询。
 
     首版构建失败不会抛：进入 degraded、服务 yaml 基线，轮询继续重试。
     """
@@ -285,6 +293,7 @@ async def start_registry_clock(app: FastAPI, startup_config: AppConfig) -> None:
     _state.source = _source_setting()
     set_overlay_provider(_overlay_provider)
     set_fallback_resolver(_fallback_resolver)
+    set_tool_provider(_registry_tools)
     if _state.source == REGISTRY_SOURCE_YAML:
         logger.info("model-config registry: %s=yaml，名册取 config.yaml 基线，不起轮询", REGISTRY_SOURCE_ENV)
         return
