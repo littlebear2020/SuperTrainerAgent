@@ -36,7 +36,10 @@ export interface SchemaField {
   defaultValue: unknown;
 }
 
-/** 与 snake_case 分段命中的密钥段一致（后端 `secrets.looks_like_secret_key` 的镜像）。 */
+/**
+ * 后端 `secrets._SECRET_SEGMENTS` 的镜像：段集合与分段规则（只按下划线）都必须一致，改一处要同步另一处。
+ * 前端比后端严，管理员会遇到「表单不让填、后端其实收」；比后端松，则提交后才被 422 拒绝。
+ */
 const SECRET_SEGMENTS = new Set([
   "key",
   "secret",
@@ -44,6 +47,7 @@ const SECRET_SEGMENTS = new Set([
   "passwd",
   "credential",
   "credentials",
+  "private_key",
 ]);
 
 export function isPlainObject(
@@ -75,7 +79,7 @@ export function isEmptyValue(value: unknown): boolean {
 export function isSecretLikeKey(key: string): boolean {
   return key
     .toLowerCase()
-    .split(/[_-]/)
+    .split("_")
     .some((segment) => SECRET_SEGMENTS.has(segment));
 }
 

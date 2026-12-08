@@ -239,21 +239,27 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
       none: c.mcAuthNone,
     })[style as "bearer" | "raw" | "header" | "none"] ?? style;
 
-  const applyFamily = (protocol_family: string) => {
+  /** 选定协议族后的草稿：该协议族只有一种预设可建、且没有「任意预设」的组合时，直接替管理员选上。 */
+  const withFamily = (
+    next: ChannelDraft,
+    protocol_family: string,
+  ): ChannelDraft => {
     const { names, allowAny } = presetChoices(families, protocol_family);
-    // 该协议族只有一种预设可建、且没有「任意预设」的组合时，直接替管理员选上
     const preset = !allowAny && names.length === 1 ? (names[0] ?? "") : "";
-    setDraft((prev) =>
-      withPresetDefaults({ ...prev, protocol_family, preset }, presets),
-    );
+    return withPresetDefaults({ ...next, protocol_family, preset }, presets);
   };
+
+  const applyFamily = (protocol_family: string) =>
+    setDraft((prev) => withFamily(prev, protocol_family));
 
   const applyPreset = (preset: string) =>
     setDraft((prev) => withPresetDefaults({ ...prev, preset }, presets));
 
   const startCreate = () => {
     setCredentialFor(null);
-    setDraft(EMPTY_CHANNEL);
+    // 受控下拉会把第一项显示出来：state 里也得是它，否则「看着是 OpenAI 兼容对话、提交的是空串」被 422 拒绝
+    const family = families[0]?.name ?? "";
+    setDraft(family ? withFamily(EMPTY_CHANNEL, family) : EMPTY_CHANNEL);
     setEditing("new");
   };
 
