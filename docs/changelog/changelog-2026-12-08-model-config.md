@@ -319,11 +319,23 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 | 意见 | 位置 | 核实 | 处置 |
 |---|---|---|---|
 | 回退借主模型的 `bind_tools` 把工具参数转好再交给回退模型；回退目标只校验「同能力」，跨 provider（OpenAI 绑定回退到 Anthropic 系绑定）时回退侧解析不了工具 | `registry_overlay.py` `wrap_with_fallback` | 成立。这正是决定 40 里记为「不保证可用」的那条，当时只记了局限、没有拦 | 两端工具线上形态要一致（决定 44）：物化时不进快照并提醒，包裹层兜底。没有按意见限制「同渠道 / 同类」——360 回退到 DeepSeek 是最常见的组合，按类判会把它误杀 |
-| 名册来源提示处在四层嵌套三元链里，这次又在链中间插了 JSX 子节点 | `console-model-config-form.tsx` `ModelConfigNotices` | 可读性成立；「违反项目不允许嵌套三元规则」不成立——仓库文档里没有这条规则 | 抽成 `SourceNotice`，四种状态各走一个提前返回；行为不变，52 条 DOM 用例原样通过 |
+| 名册来源提示处在四层嵌套三元链里，这次又在链中间插了 JSX 子节点 | `console-model-config-form.tsx` `ModelConfigNotices` | 可读性成立；「违反项目不允许嵌套三元规则」不成立——仓库文档里没有这条规则 | 抽成 `SourceNotice`，四种状态各走一个提前返回；行为不变，该文件的 54 条 DOM 用例原样通过（第 1 轮处置表初稿误写成 52） |
 
 **这一轮暴露的盲区**：决定 40 把「跨形态回退在带工具时不保证可用」当成已知局限记下了事，没有把它变成一条守卫。已知局限如果会让管理员配置 silently 失效，应当要么拦、要么在管理页说出来。
 
 对应提交：`d0dbebc8`（回退的工具线上形态守卫）、`1088f2e1`（名册来源提示抽取）。
+
+### 正式评审第 2 轮处置（PR #106，2026-12-09）
+
+5 条意见：1 条 `medium` 行内、4 条 `low` 汇总到摘要。`medium` 改；`low` 里三条成本低的顺手改，一条记 backlog——本轮改动一次推完。
+
+| 意见 | 位置 | 核实 | 处置 |
+|---|---|---|---|
+| 传给回退模型构建的 `kwargs` 是被主模型构建流程改过的字典（按主模型的能力摘掉了 `reasoning_effort` 等），回退侧静默丢掉调用方显式给的参数（`medium`） | `models/factory.py` `create_chat_model` | 成立 | 函数入口先留一份调用方的原始参数，回退用这一份：回退支不支持什么由回退自己决定。allow 给 `factory.py` 的口径是「一行钩子调用」，这里多了一行 `original_kwargs = dict(kwargs)`——钩子要的就是未改动的参数，属同一挂点，不动其余逻辑 |
+| `functools.cache` 把解析失败的 `None` 永久缓存：类路径一时解析不出来（循环导入、模块暂时不可导入）就永远按「兼容」放行 | `registry_overlay.py` `_tool_wire_family_of_use` | 成立 | 只缓存解析成功的结果 |
+| React Query 失败时保留上一次的 data：错误条与按旧快照渲染的「待重启 / 物化提醒」并排出现 | `console-model-config-form.tsx` `ModelConfigNotices` | 成立（DOM 用例复现了） | 读失败时不再采用旧快照，只留错误条 |
+| `registry_error` 把基础设施异常的原文透给管理端点，可能带 SQL 片段与库地址 | `routers/admin_model_config.py`、`registry_clock.py` | 成立（仅管理员可见，定级 low 合理） | 管理页只回首行、截到 200 字；原文仍进日志。没有改成「只回 `error_code`」——管理员要靠这条原因在界面里修配置 |
+| `materialize_warnings` 是后端拼好的中文句子，绕过 i18n | `console-model-config-form.tsx` | 成立，但不是本批能改的 | 与本控制台其余「网关返回的说明」同一取舍，代码里注明；改成结构化 `code + params` 记 `findings-backlog` |
 
 ## 验收记录
 
@@ -414,6 +426,14 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 - 前端 `pnpm exec tsc --noEmit` 退出码 0；控制台 DOM 套件 `tests/unit/components/workspace/console` → `Test Files 11 passed (11)` / `Tests 147 passed (147)`
 - 后端全量 `cd backend && make test` → `11549 passed, 106 skipped, 636 warnings in 77.79s (0:01:17)`，退出码 0
 - 前端全量 `cd frontend && pnpm exec vitest run` → `Test Files 336 passed (336)` / `Tests 2831 passed (2831)`
+- 根 `make check` → 退出码 0：eslint `✖ 120 problems (0 errors, 120 warnings)`（warning 数不变）、`All matched files use Prettier code style!`、knip 无未用导出、`i18n key 存活检测通过：932 个叶子全活。`、`OK 仓库治理约定全过`
+**PR #106 正式评审第 2 轮处置之后重跑**（2026-12-09）
+
+- 第 2 轮新增的 4 条用例先红：回退参数那条红在 `assert None == 'high'`（回退没拿到调用方的 `reasoning_effort`）；缓存那条红在 `assert True is False`（解析失败被永久记成兼容）；管理页原因那条红在把 `[SQL: …` 一并返回；DOM 那条红在错误条下面仍渲染着「待重启」
+- 后端定向 registry_overlay + registry_clock + router + 端到端四套合跑 → `112 passed`（registry_overlay 21 = 19 + 2、registry_clock 15 = 14 + 1）
+- 控制台 DOM 套件 `console-model-config.dom.test.tsx` → `Tests 55 passed (55)`（54 + 1）
+- 后端全量 `cd backend && make test` → `11552 passed, 106 skipped, 636 warnings in 112.68s (0:01:52)`，退出码 0
+- 前端全量 `cd frontend && pnpm exec vitest run` → `Test Files 336 passed (336)` / `Tests 2832 passed (2832)`
 - 根 `make check` → 退出码 0：eslint `✖ 120 problems (0 errors, 120 warnings)`（warning 数不变）、`All matched files use Prettier code style!`、knip 无未用导出、`i18n key 存活检测通过：932 个叶子全活。`、`OK 仓库治理约定全过`
 
 付费调用 → 0 笔（1a、1b 都是）
