@@ -629,6 +629,23 @@ async def test_probe_needs_a_credential_unless_the_channel_has_no_auth(db, monke
     assert "authorization" not in request.headers, "auth_style=none 的渠道不带鉴权头"
 
 
+async def test_probe_on_a_channel_without_an_endpoint_is_an_input_error_not_a_failed_probe(db, monkeypatch: pytest.MonkeyPatch, upstream: _Upstream) -> None:
+    """渠道与绑定都没填 base_url：要回 422 让管理员去改，不能记成一次「探活未通过」还占掉冷却。"""
+    monkeypatch.setenv("PROBE_TEST_KEY", "fake-abc")
+    with _client() as client:
+        channel = _channel(client, base_url=None)
+        _env_credential(client, channel["id"])
+        binding = _binding(client, channel["id"], "m-a", "up-a")
+        response = client.post(f"/api/admin/capability-bindings/{binding['id']}/probe")
+        assert response.status_code == 422 and response.json()["detail"]["code"] == "missing_base_url", response.text
+        assert client.get(f"/api/admin/capability-bindings/{binding['id']}").json()["probe_status"] == "unverified", "输入错误不落探活结论"
+
+        fixed = client.patch(f"/api/admin/model-channels/{channel['id']}", json={"version": channel["version"], "base_url": BASE_URL})
+        assert fixed.status_code == 200, fixed.text
+        assert client.post(f"/api/admin/capability-bindings/{binding['id']}/probe").status_code == 200, "被拒的请求不占冷却额度：补上端点立刻能探"
+    assert len(upstream.requests) == 1, "被拒的请求没打上游"
+
+
 async def test_probe_on_a_family_without_a_prober_is_explicit(db) -> None:
     """批次 1a 只接了 openai_chat 的探针：其余协议族显式说不支持，不假装探过。"""
     with _client() as client:

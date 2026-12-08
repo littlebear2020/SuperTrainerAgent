@@ -9,7 +9,9 @@ seed 的运行时物化在批次 1b；这里只断言落库形态。
 
 from __future__ import annotations
 
+import os
 import secrets as pysecrets
+import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
@@ -18,9 +20,10 @@ import pytest_asyncio
 import sqlalchemy as sa
 import yaml
 
+from app.gateway.model_config import probe
 from app.gateway.model_config import store as store_mod
 from app.gateway.model_config.errors import ModelConfigError
-from app.gateway.model_config.store import PROBE_DAILY_LIMIT, ModelConfigStore, load_raw_yaml
+from app.gateway.model_config.store import PROBE_DAILY_LIMIT, ModelConfigStore, ResolvedSecret, load_raw_yaml
 from deerflow.config.app_config import AppConfig
 from deerflow.persistence.engine import close_engine, get_session_factory, init_engine
 from deerflow.persistence.model_channel.model import ModelConfigAuditRow, ModelRegistryBaselineRow, ModelRegistryMetaRow
@@ -111,8 +114,8 @@ async def test_probe_cooldown_is_per_process_not_per_store(db) -> None:
 
 async def test_probe_daily_limit_counts_todays_audit_rows(store: ModelConfigStore) -> None:
     channel = await _channel(store)
-    # 以本地日界为准取「今天」与「昨天」，不依赖跑测试的时刻
-    day_start = datetime.now(UTC).astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    # 以 UTC 日界为准取「今天」与「昨天」（审计行的 created_at 按 UTC 墙钟落库），不依赖跑测试的时刻
+    day_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
     for _ in range(5):
         await _probe_audit_row(channel["id"], at=day_start - timedelta(hours=1))  # 昨天的不计入今日上限
     for _ in range(PROBE_DAILY_LIMIT - 1):
@@ -125,6 +128,46 @@ async def test_probe_daily_limit_counts_todays_audit_rows(store: ModelConfigStor
     assert (exc.value.status, exc.value.code) == (429, "probe_daily_limit")
     other = await _channel(store, "other")
     await store.check_probe_allowed(other["id"], now=1000.0)  # 上限按渠道各算各的
+
+
+@pytest.fixture()
+def utc_plus_eight(monkeypatch: pytest.MonkeyPatch):
+    """把进程本地时区固定成 UTC+8：日界口径对不对，要在一个与 UTC 不同的时区下才看得出来。"""
+    previous = os.environ.get("TZ")
+    monkeypatch.setenv("TZ", "Asia/Shanghai")
+    time.tzset()
+    try:
+        yield
+    finally:
+        if previous is None:
+            monkeypatch.delenv("TZ", raising=False)
+        else:
+            monkeypatch.setenv("TZ", previous)
+        time.tzset()
+
+
+async def test_probe_daily_limit_follows_the_utc_day_boundary(store: ModelConfigStore, utc_plus_eight: None) -> None:
+    """审计行的 created_at 按 UTC 墙钟落库；日界若取本地零点，SQLite 下比较用的墙钟会错出一个时区。"""
+    channel = await _channel(store)
+    for _ in range(PROBE_DAILY_LIMIT):
+        await _probe_audit_row(channel["id"], at=datetime(2026, 12, 9, 17, 0, tzinfo=UTC))
+    # 此刻是 UTC 18:30，已是上海时间的次日 02:30：按 UTC 日界，今天的 50 条全在窗口里
+    with pytest.raises(ModelConfigError) as exc:
+        await store.check_probe_allowed(channel["id"], now=1.0, clock=datetime(2026, 12, 9, 18, 30, tzinfo=UTC))
+    assert (exc.value.status, exc.value.code) == (429, "probe_daily_limit")
+
+    yesterday = await _channel(store, "yesterday")
+    for _ in range(PROBE_DAILY_LIMIT):
+        await _probe_audit_row(yesterday["id"], at=datetime(2026, 12, 8, 17, 0, tzinfo=UTC))
+    await store.check_probe_allowed(yesterday["id"], now=2.0, clock=datetime(2026, 12, 9, 18, 30, tzinfo=UTC)), "UTC 的前一天不计入"
+
+
+async def test_probe_validation_rejects_a_channel_without_an_endpoint(store: ModelConfigStore) -> None:
+    """渠道与绑定都没填端点是要管理员改的输入错误：在冷却校验之前就拒绝，不占冷却额度、不落探活结论。"""
+    channel = await store.create_channel(name="bare", protocol_family="openai_chat")
+    with pytest.raises(ModelConfigError) as exc:
+        probe.validate(channel, {"params": {}}, ResolvedSecret("fake-abc", "env", "k1"), probe.TIER_CONNECT)
+    assert exc.value.code == "missing_base_url"
 
 
 async def test_other_audit_actions_do_not_count_toward_probe_limit(store: ModelConfigStore) -> None:

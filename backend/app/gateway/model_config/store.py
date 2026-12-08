@@ -841,7 +841,8 @@ class ModelConfigStore:
         last = _PROBE_LAST.get(channel_id)
         if last is not None and moment - last < PROBE_COOLDOWN_SECONDS:
             raise ModelConfigError(429, "probe_cooldown", f"该渠道 {PROBE_COOLDOWN_SECONDS:g} 秒内已探活过，请稍后再试。")
-        day_start = (clock or datetime.now(UTC).astimezone()).astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+        # 日界取 UTC：审计行的 created_at 是按 UTC 墙钟落库的，取本地零点会让比较的墙钟错出一个时区
+        day_start = (clock or datetime.now(UTC)).replace(hour=0, minute=0, second=0, microsecond=0)
         async with self._sf() as session:
             count = await session.scalar(
                 sa.select(sa.func.count()).select_from(ModelConfigAuditRow).where(ModelConfigAuditRow.action == PROBE_ACTION, ModelConfigAuditRow.channel_id == channel_id, ModelConfigAuditRow.created_at >= day_start)
