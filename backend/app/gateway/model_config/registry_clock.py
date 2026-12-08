@@ -53,6 +53,8 @@ class _RegistryState:
     error: str | None = None
     #: 上一次「有定论」的构建对应的版本戳：数据性的失败在同一版本戳下重试也是一样的结果，不反复试
     attempted_version: int | None = None
+    #: 上一次构建对着哪一份生效配置（yaml 热重载后换人）：失败原因出在 yaml 上时，改完 yaml 要能触发重试
+    attempted_config: AppConfig | None = None
     #: 进程启动那一刻物化出的生图 / 生视频字段：provider registry 叠的是它，之后不随库变（要重启才生效）
     startup_video_gen: dict[str, Any] = field(default_factory=dict)
     #: overlay 的单条缓存：(基线配置, 快照, 覆写结果)。强引用着基线对象，它的 id 不会被别的对象复用
@@ -195,6 +197,7 @@ async def _rebuild(startup_config: AppConfig, *, first: bool) -> bool:
             raise
         except Exception:
             _state.attempted_version = None
+        _state.attempted_config = get_app_config()
         _record_failure(exc.code, str(exc))
         return False
     except Exception as exc:
@@ -207,6 +210,7 @@ async def _rebuild(startup_config: AppConfig, *, first: bool) -> bool:
     _state.snapshot = snapshot
     _state.error = _state.error_code = None
     _state.attempted_version = snapshot.version
+    _state.attempted_config = get_app_config()
     if first:
         _state.startup_video_gen = dict(snapshot.video_gen)
     if previous is None:
@@ -235,7 +239,9 @@ async def refresh_if_stale(startup_config: AppConfig) -> bool:
         # 库不可用：上一份快照继续服务；从没成功过的话维持 degraded
         _record_failure("db_unavailable", f"{type(exc).__name__}: {exc}")
         return False
-    if version == _state.attempted_version and (_state.error is None or _state.error_code not in _TRANSIENT_CODES):
+    # 版本戳没变就不重建，除非上次是基础设施抖动，或者失败后 yaml 改过了——数据性的失败（mode_defaults 指不到
+    # 模型之类）可能出在 yaml 上，管理员改完 config.yaml 也要能恢复，不能等到库里下一次写入
+    if version == _state.attempted_version and (_state.error is None or (_state.error_code not in _TRANSIENT_CODES and get_app_config() is _state.attempted_config)):
         return False
     return await _rebuild(startup_config, first=False)
 
