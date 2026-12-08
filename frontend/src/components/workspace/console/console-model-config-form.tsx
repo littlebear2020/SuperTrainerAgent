@@ -485,6 +485,71 @@ export function McLoadError({
 }
 
 /**
+ * 运行时名册此刻读的是哪里——读不到、降级、读 yaml、读库四种状态只出一条。
+ * 读不到时同样要说话：否则「降级中」的红条会跟着请求一起消失，管理员以为一切正常。
+ */
+function SourceNotice({
+  failed,
+  degraded,
+  fromYaml,
+  reason,
+  onRetry,
+}: {
+  failed: boolean;
+  degraded: boolean;
+  fromYaml: boolean;
+  reason: ReactNode;
+  onRetry: () => void;
+}) {
+  const { t } = useI18n();
+  const c = t.console;
+  if (failed) {
+    return (
+      <div
+        data-testid="mc-notice-error"
+        className="flex items-center justify-between gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs"
+      >
+        <span>{c.mcRegistryError}</span>
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-6 text-[11px]"
+          onClick={onRetry}
+        >
+          {c.retry}
+        </Button>
+      </div>
+    );
+  }
+  if (degraded) {
+    return (
+      <div
+        data-testid="mc-notice-degraded"
+        className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs"
+      >
+        <p>{c.mcSourceDegraded}</p>
+        {reason}
+      </div>
+    );
+  }
+  if (fromYaml) {
+    return (
+      <div
+        data-testid="mc-notice-yaml"
+        className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
+      >
+        {c.mcSourceYamlNotice}
+      </div>
+    );
+  }
+  return (
+    <div data-testid="mc-notice-live" className="text-muted-foreground text-xs">
+      {c.mcRegistryLive}
+    </div>
+  );
+}
+
+/**
  * 两个面板共用的顶部提醒：运行时名册此刻读的是哪里、最近一次构建有没有失败、
  * 首次导入留下的提醒、物化时跳过了什么、生图 / 生视频是否待重启、未定价的绑定。
  * 这些都是「不提示就会被当成已生效」的事实，所以放在面板最上面而不是折进详情。
@@ -517,43 +582,14 @@ export function ModelConfigNotices({
 
   return (
     <div className="flex flex-col gap-2" data-testid="mc-notices">
-      {registryQuery.isError ? (
-        <div
-          data-testid="mc-notice-error"
-          className="flex items-center justify-between gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs"
-        >
-          <span>{c.mcRegistryError}</span>
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-6 text-[11px]"
-            onClick={() => void registryQuery.refetch()}
-          >
-            {c.retry}
-          </Button>
-        </div>
-      ) : degraded ? (
-        <div
-          data-testid="mc-notice-degraded"
-          className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs"
-        >
-          <p>{c.mcSourceDegraded}</p>
-          {reason}
-        </div>
-      ) : registry?.registry_source === "yaml" ? (
-        <div
-          data-testid="mc-notice-yaml"
-          className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
-        >
-          {c.mcSourceYamlNotice}
-        </div>
-      ) : registry ? (
-        <div
-          data-testid="mc-notice-live"
-          className="text-muted-foreground text-xs"
-        >
-          {c.mcRegistryLive}
-        </div>
+      {registryQuery.isError || registry ? (
+        <SourceNotice
+          failed={registryQuery.isError}
+          degraded={degraded}
+          fromYaml={registry?.registry_source === "yaml"}
+          reason={reason}
+          onRetry={() => void registryQuery.refetch()}
+        />
       ) : null}
       {stale && (
         <div
