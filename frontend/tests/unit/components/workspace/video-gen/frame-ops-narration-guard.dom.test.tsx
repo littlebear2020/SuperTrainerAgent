@@ -21,6 +21,12 @@ const h = vi.hoisted(() => ({
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock("@/core/video-gen/hooks", () => ({
   useRegenerateFrame: () => h.regenMut,
+  // 帧身份计划 PR5：点击时生成重生 variables（帧 index + 帧 id + 新 op id）；帧缺 id → null（同真实实现）
+  useRegenVars:
+    () => (frame: { index: number; id?: string | null }, mode: string) =>
+      frame.id
+        ? { frameIndex: frame.index, frameId: frame.id, opId: "op-1", mode }
+        : null,
   // PR3：放弃重生 hook——mock 缺它会整体炸
   useDismissFrameRegen: () => ({ mutate: vi.fn(), isPending: false }),
   useUpdateStoryboardFrame: () => h.updateMut,

@@ -247,33 +247,25 @@ export async function updateStory(
 /** 单镜重生模式：all（画面+配音）/ visual_only（只重画面）/ audio_only（只重配音）。 */
 export type RegenMode = "all" | "audio_only" | "visual_only";
 
-/**
- * 单镜重生 202 响应（2026-11-29 PR3：与路由实际返回对齐，不再虚构同步返回 storyboard）。
- * `started_at` = 服务端写 running 时的 `regen_state_at`，前端据此判代（只接受不早于它的终态）；
- * `already_running` 也带该帧当前的 `started_at`（他标签页在跑 / 刷新页面场景）。
- */
-export type RegenAccepted =
-  | {
-      status: "started";
-      mode: RegenMode;
-      started_at: string;
-    }
-  // already_running 的 started_at 读自 storyboard，后端不可读时可为 null（前端按「任一终态释放」兜底）
-  | { status: "already_running"; started_at: string | null };
-
-/** Regenerate visual for a single frame in a completed task.
- * mode（2026-07-27 音视频分离）：all（默认，画面+音频）/ audio_only（只重配音）/ visual_only（只重画面）。 */
+/** Regenerate a single frame in a completed task — 异步：202 受理，结果经 storyboard 轮询下发
+ *  （regen_state / regen_error / visual_committed）。帧身份计划 §3.2 / §3.3：带 X-Frame-Id（按帧寻址，
+ *  过期页面上不会重生到别的帧）与 Idempotency-Key（= 本次点击的 op id：同一个 key 重发命中 replayed，
+ *  不开新轮、不重复派发）。响应的 op_id / round 是要盯的那一轮（already_running 时是他人或批量配音在途的 op）。
+ *  mode（2026-07-27 音视频分离）：all（画面+音频）/ audio_only（只重配音）/ visual_only（只重画面）。 */
 export async function regenerateFrame(
   taskId: string,
-  frameIndex: number,
-  mode: RegenMode = "all",
-): Promise<RegenAccepted> {
+  vars: FrameOpVars & { mode: RegenMode },
+): Promise<FrameOpAccepted> {
   const res = await fetch(
-    `${BASE}/tasks/${encodeURIComponent(taskId)}/frames/${frameIndex}/regenerate`,
+    `${BASE}/tasks/${encodeURIComponent(taskId)}/frames/${vars.frameIndex}/regenerate`,
     {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode }),
+      headers: {
+        "Content-Type": "application/json",
+        ...frameHeaders(vars.frameId),
+        "Idempotency-Key": vars.opId,
+      },
+      body: JSON.stringify({ mode: vars.mode }),
     },
   );
   if (!res.ok) {
@@ -281,8 +273,8 @@ export async function regenerateFrame(
       res,
       "Failed to regenerate frame",
     );
-    // 2026-12-04（D3）：带 status——调用方据此区分「同步 4xx（服务端未启动，立即释放）」与
-    // 「5xx（可能已启动，交受理确认窗）」；message 不变。
+    // 带 status：调用方据此区分「同步 4xx（服务端未启动：不重试、立即释放）」与「5xx / 网络失败
+    //（同一个 key 自动重试）」；message 不变。
     throw new VideoApiError(detail, res.status);
   }
   return res.json();

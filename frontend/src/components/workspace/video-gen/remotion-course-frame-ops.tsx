@@ -14,9 +14,11 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import type { RegenAccepted } from "@/core/video-gen/api";
+import type { FrameOpAccepted } from "@/core/video-gen/frameOps";
 import {
+  type RegenVars,
   useRegenerateFrame,
+  useRegenVars,
   useUpdateFrameLayout,
   useUpdateStoryboardFrame,
 } from "@/core/video-gen/hooks";
@@ -38,14 +40,17 @@ export interface RemotionCourseFrameOpsProps {
   regenPending?: boolean;
   /** 批量重生配音在途：全部帧都在后端在途表里，上传会被 409（素材区上传按钮同步禁用）。 */
   batchAudioRunning?: boolean;
-  onRegenStart?: (frameIndex: number) => void;
+  /** 重生四件套（帧身份计划 PR5）：onMutate（父页面点击即跟踪——登记本次 op + 乐观清旧 regen_state）、
+   *  同步 4xx 释放、202 受理回传、自动重试用尽后释放。四个回调收的都是 mutation variables：
+   *  帧 index + 帧 id + 本次点击的 op id + 模式。 */
+  onRegenStart?: (vars: RegenVars) => void;
   /** 以下三个回调原样交给 useRegenerateFrame：返回 `false` = 父组件已不再跟踪该帧 → hook 跳过该次 toast。
    *  与 FrameOpsPanel 同为严格的 `=> boolean`：本组件唯一的父组件就是它（课程形态转发详情页的处理器，详情页
    *  依赖这个返回值）。不收 `void`——父组件不再返回 boolean 时要 tsc 报错。 */
-  onRegenSyncError?: (frameIndex: number) => boolean;
-  onRegenAccepted?: (frameIndex: number, accepted: RegenAccepted) => boolean;
-  /** 非 4xx 失败回调（2026-12-04 D3）：父组件开受理确认窗，不立即释放；缺省维持旧行为。 */
-  onRegenUnconfirmed?: (frameIndex: number) => boolean;
+  onRegenSyncError?: (vars: RegenVars) => boolean;
+  onRegenAccepted?: (vars: RegenVars, accepted: FrameOpAccepted) => boolean;
+  /** 非 4xx 失败且自动重试（同一个 Idempotency-Key，D9）全部用尽：父页面释放并等 D11 接回。返回 `false` = 已不再跟踪 → hook 跳过提示。 */
+  onRegenUnconfirmed?: (vars: RegenVars) => boolean;
   onVisualChanged?: () => void;
 }
 
@@ -70,11 +75,12 @@ export function RemotionCourseFrameOps({
   const audioRegenMut = useRegenerateFrame(taskId, {
     onMutate: onRegenStart,
     onSyncError: onRegenSyncError,
-    // 与画面路径同一契约：202 带 mode（audio_only）→ 父页面 done 文案才是「配音已更新」
     onAccepted: onRegenAccepted,
-    // 只有父组件接了确认窗才传：hook 以 onUnconfirmed 是否存在区分「交确认窗」与「维持旧行为」
+    // 只有父组件接了才传：hook 以 onUnconfirmed 是否存在区分「交给父页面」与「维持旧行为」
     onUnconfirmed: onRegenUnconfirmed,
   });
+  // 帧缺 id（composing 期打开的旧分镜）时点击 → 提示并重新拉取，不发请求
+  const regenVars = useRegenVars(taskId);
   const [narration, setNarration] = useState(frame.narration ?? "");
   const [prompt, setPrompt] = useState(frame.image_prompt ?? "");
 
@@ -152,12 +158,13 @@ export function RemotionCourseFrameOps({
               variant="outline"
               className="h-7 w-full text-xs"
               disabled={regenPending}
-              onClick={() =>
-                audioRegenMut.mutate(
-                  { frameIndex: frame.index, mode: "audio_only" },
-                  { onSuccess: () => updateMut.reset() },
-                )
-              }
+              onClick={() => {
+                const vars = regenVars(frame, "audio_only");
+                if (vars)
+                  audioRegenMut.mutate(vars, {
+                    onSuccess: () => updateMut.reset(),
+                  });
+              }}
               title="只重新生成配音（画面不动）——改讲解词后点这个"
             >
               {regenPending ? (

@@ -8,7 +8,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { createElement, useEffect, useState } from "react";
+import { createElement, useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { fetch } from "@/core/api/fetcher";
@@ -41,7 +41,7 @@ import {
   regenerateFramePrompt,
   dismissFrameRegen,
   isFrameGoneError,
-  type RegenAccepted,
+  type RegenMode,
   regenerateAllAudio,
   recomposeTask,
   reRenderTask,
@@ -67,6 +67,7 @@ import {
   FRAME_OP_RETRY_DELAYS_MS,
   type FrameOpAccepted,
   type FrameOpVars,
+  newFrameOpVars,
 } from "./frameOps";
 import {
   clearFramePreviewError,
@@ -480,76 +481,97 @@ export type TrackedCallback<Args extends unknown[]> = (
   ...args: Args
 ) => void | boolean;
 
+/** 单帧重生的 mutation variables：帧身份（路径 index + 帧 id + 本次点击的 op id）+ 模式。 */
+export type RegenVars = FrameOpVars & { mode: RegenMode };
+
+/** 分镜正在补帧 id（composing 期打开了旧分镜）时，点单帧操作按钮的提示。 */
+const FRAME_UPDATING_TEXT = "分镜正在更新，请稍后再试";
+
+/**
+ * 单帧重生的点击入口：生成这次操作的 variables（帧 id + 新 op id）。帧缺 id → 提示并重新拉取分镜、返回 null，
+ * 调用方不发请求。三个点击点（AI 管线面板的「重生画面」/「重生配音」、课程形态的素材区与操作排）共用。
+ */
+export function useRegenVars(taskId: string) {
+  const qc = useQueryClient();
+  return useCallback(
+    (
+      frame: { index: number; id?: string | null },
+      mode: RegenMode,
+    ): RegenVars | null => {
+      const vars = newFrameOpVars(frame);
+      if (!vars) {
+        toast.error(FRAME_UPDATING_TEXT);
+        void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
+      }
+      return vars && { ...vars, mode };
+    },
+    [qc, taskId],
+  );
+}
+
 export function useRegenerateFrame(
   taskId: string,
   opts?: {
-    onMutate?: (i: number) => void;
-    /** 同步校验错误（400/404/409/422）：立即释放 pending（不会有 storyboard 变化到来）。
+    /** POST 发出之前（点击即跟踪）：父组件登记本次 op、转圈、乐观清掉旧状态。 */
+    onMutate?: (vars: RegenVars) => void;
+    /** 同步校验错误（400/404/409/422）：立即释放——不会有 storyboard 变化到来。
      *  三个回调（onSyncError / onAccepted / onUnconfirmed）都可返回 `false` 表示「父组件已不再跟踪该帧」
-     *  （如帧在 POST 在途期间被删）→ hook 跳过该次 toast，invalidate 照常（2026-12-07 加固批）。 */
-    onSyncError?: TrackedCallback<[frameIndex: number]>;
-    /** 202 受理回调：拿到本轮服务端 started_at（started / already_running 都带），父组件据此判代。 */
-    onAccepted?: TrackedCallback<[frameIndex: number, accepted: RegenAccepted]>;
-    /**
-     * 非 4xx 失败（网络层 / 5xx，2026-12-04 D3）：服务端可能已受理——不释放，交父组件的受理确认窗
-     * （10 秒内回读到 running 或更晚终态即已受理，否则判未送达）。未提供时退回旧行为（立即释放）。
-     * 确认期限自本回调起算（2026-12-07 加固批）：「点击 → 202」的在途窗口由父组件的受理闸门覆盖，不计入期限。
-     */
-    onUnconfirmed?: TrackedCallback<[frameIndex: number]>;
+     *  （如帧在 POST 在途期间被删、或已被更新的一轮取代）→ hook 跳过该次 toast，invalidate 照常。 */
+    onSyncError?: TrackedCallback<[vars: RegenVars]>;
+    /** 202 受理回调：accepted.op_id / round 是要盯的那一轮（already_running 时是他人在途的 op，D8），父组件改盯它。
+     *  返回 `false` = 父组件已不再跟踪 → hook 跳过「已受理」提示。 */
+    onAccepted?: TrackedCallback<[vars: RegenVars, accepted: FrameOpAccepted]>;
+    /** 非 4xx 失败且自动重试（D9）全部用尽。服务端可能已受理、也可能没有——「是否已受理」由服务端按
+     *  Idempotency-Key 去重回答，前端不再猜（原先的受理确认窗随机制删除）：父组件在这里释放；
+     *  服务端其实已受理时，下一次回读看到该帧 running 会按 D11 接回。返回 false = 已不再跟踪 → 跳过提示。 */
+    onUnconfirmed?: TrackedCallback<[vars: RegenVars]>;
   },
 ) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (args: {
-      frameIndex: number;
-      mode: "all" | "audio_only" | "visual_only";
-    }) => regenerateFrame(taskId, args.frameIndex, args.mode),
-    onMutate: (args) => opts?.onMutate?.(args.frameIndex),
-    onSuccess: (accepted, args) => {
-      // 202 已受理——终态经 storyboard 轮询（帧上 regen_state）到达；
-      // 这里只做轻量失效触发第一次轮询，不标 dirty（后台成功才标）。
-      // 2026-11-29 PR3：202 只是受理，不提示成功；成功/失败只由本轮 done/error 触发。
-      // 父组件已不再跟踪该帧（返回 false）→ 跳过本次 toast，失效照常。
-      if (opts?.onAccepted?.(args.frameIndex, accepted) !== false) {
+    mutationFn: (vars: RegenVars) => regenerateFrame(taskId, vars),
+    // D9：与 usePreviewFrame 同一条重试规则——非 4xx 失败用同一个 Idempotency-Key 重发（服务端命中 replayed：
+    // 不开新轮、不重复派发）。TanStack 的 retry 收到的 failureCount 从 0 起、在递增之前判定
+    // （query-core 5.90.20 `retryer.js:87-93`）→ `n < 3` = 首次 + 3 次重试；间隔 1s / 2s / 4s。
+    retry: (failureCount, err) =>
+      !isSyncReject(err) && failureCount < FRAME_OP_RETRY_DELAYS_MS.length,
+    retryDelay: (failureCount) =>
+      FRAME_OP_RETRY_DELAYS_MS[failureCount] ?? FRAME_OP_RETRY_DELAYS_MS[2],
+    onMutate: (vars) => opts?.onMutate?.(vars),
+    onSuccess: (accepted, vars) => {
+      // 202 只是受理：成功 / 失败只由本轮 done / error 触发。这里做轻量失效触发第一次轮询，不标 dirty。
+      // already_running 加入的是他人（或批量配音）在途的那一轮——提示与「自己发起的」区分开。
+      if (opts?.onAccepted?.(vars, accepted) !== false) {
         if (accepted.status === "already_running") {
-          toast.info(`第 ${args.frameIndex + 1} 帧正在重新生成，等待完成`);
+          toast.info(`第 ${vars.frameIndex + 1} 帧正在重新生成，等待完成`);
         } else {
-          toast.info(REGEN_ACCEPTED_TEXT[args.mode]);
+          // replayed 是本 key 的那一轮，提示与 started 相同；模式以服务端给的为准
+          toast.info(REGEN_ACCEPTED_TEXT[accepted.mode ?? vars.mode]);
         }
       }
       void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
     },
-    onError: (err, args) => {
-      const status = err instanceof VideoApiError ? err.status : undefined;
-      // 同步校验错误（400/404/409/422）——服务端确未启动：立即释放 pending（不会有 storyboard 变化到来）
-      const isSyncReject =
-        status !== undefined && status >= 400 && status < 500;
-      if (isSyncReject) {
-        const tracked = opts?.onSyncError?.(args.frameIndex) !== false;
-        if (tracked) {
+    // onError 只在重试用尽之后到达一次：同步 4xx 不重试；非 4xx 重试 3 次仍失败才到这里。
+    onError: (err, vars) => {
+      if (isSyncReject(err)) {
+        if (opts?.onSyncError?.(vars) !== false) {
           toast.error(
             `重新生成失败：${err instanceof Error ? err.message : "未知错误"}`,
           );
         }
       } else if (opts?.onUnconfirmed) {
-        // 2026-12-04 D3：网络层失败 / 5xx——POST 可能已到服务端并已受理（立即释放会让结果要刷新才看到）；
-        // 不释放，交受理确认窗。父组件已不再跟踪该帧 → 不弹「正在确认」。
-        if (opts.onUnconfirmed(args.frameIndex) !== false) {
-          toast.error(
-            status === undefined
-              ? "网络异常，正在确认是否已受理…"
-              : `服务异常（${status}），正在确认是否已受理…`,
-          );
+        if (opts.onUnconfirmed(vars) !== false) {
+          toast.error("网络异常，未能确认是否已提交");
         }
       } else {
-        // 未接确认窗的调用方：维持旧行为（立即释放）
-        opts?.onSyncError?.(args.frameIndex);
+        // 未接 onUnconfirmed 的调用方：维持旧行为（立即释放）
+        opts?.onSyncError?.(vars);
         toast.error(
           `重新生成失败：${err instanceof Error ? err.message : "未知错误"}`,
         );
       }
-      // onMutate 已乐观清掉该帧的 regen 状态；同步错误时服务端没改状态（如非覆盖操作 409）→ 回读恢复
-      // 错误块 / 放弃入口 / 重合成阻断原因，否则要等窗口聚焦才回来；非 4xx 时回读供确认窗判定
+      // 回读服务端真值：同步错误时恢复被乐观清掉的状态（onMutate 清过 regen_state / regen_error）；
+      // 非 4xx 时服务端若已受理，回读看到 running 即接回（D11）
       void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
     },
   });

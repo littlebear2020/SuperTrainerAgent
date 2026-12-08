@@ -19,14 +19,16 @@
  */
 
 import { ImageIcon, Loader2, RefreshCw, Upload, VideoIcon } from "lucide-react";
-import { useReducer, useRef, useState, type ReactNode } from "react";
+import { useReducer, useRef, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
-import type { RegenAccepted } from "@/core/video-gen/api";
+import type { FrameOpAccepted } from "@/core/video-gen/frameOps";
 import {
+  type RegenVars,
   type TrackedCallback,
   useRegenerateFrame,
+  useRegenVars,
   useUpdateStoryboardFrame,
   useUploadFrameVisual,
 } from "@/core/video-gen/hooks";
@@ -56,18 +58,18 @@ export interface RemotionCourseAssetAreaProps {
   aiEnablePrompt?: string;
   /** 「取消 AI 生成」入口（分镜页 true；详情页不提供）。 */
   enableAiCancel?: boolean;
-  /** PR3：重生三件套——onMutate（父组件登记 pending + 乐观清旧状态）、同步失败释放、202 受理回传。
-   *  成功文案与预览刷新由父页面在本轮 done 时统一处理。 */
-  onRegenStart?: (frameIndex: number) => void;
+  /** 重生四件套（帧身份计划 PR5）：onMutate（父页面点击即登记——pending + 乐观清旧状态）、同步 4xx 释放、
+   *  202 受理回传、自动重试用尽后释放。成功文案与预览刷新由父页面在本轮终态时统一处理。
+   *  回调收的是 mutation variables：帧 index + 帧 id + 本次点击的 op id + 模式。 */
+  onRegenStart?: (vars: RegenVars) => void;
   /** 以下三个回调原样交给 useRegenerateFrame：返回 `false` = 父组件已不再跟踪该帧 → hook 跳过该次 toast。
-   *  本组件有两种父组件：详情页经 RemotionCourseFrameOps 转发（处理器返回 boolean，依赖这个返回值）、
-   *  课程分镜页（只传 onRegenAccepted，不返回值）——所以用 TrackedCallback（收 `void`），不收紧成 `=> boolean`。 */
-  onRegenSyncError?: TrackedCallback<[frameIndex: number]>;
+   *  用 TrackedCallback（收 `void`）：两个父页面（详情页、课程分镜页）的处理器返回值形态不同。 */
+  onRegenSyncError?: TrackedCallback<[vars: RegenVars]>;
   onRegenAccepted?: TrackedCallback<
-    [frameIndex: number, accepted: RegenAccepted]
+    [vars: RegenVars, accepted: FrameOpAccepted]
   >;
-  /** 非 4xx 失败回调（2026-12-04 D3）：父组件开受理确认窗、不释放 pending（在途态由 regenPending 接管）；缺省维持旧行为。 */
-  onRegenUnconfirmed?: TrackedCallback<[frameIndex: number]>;
+  /** 非 4xx 失败且自动重试（同一个 Idempotency-Key，D9）全部用尽：父页面释放并等 D11 接回；缺省维持旧行为（立即释放）。 */
+  onRegenUnconfirmed?: TrackedCallback<[vars: RegenVars]>;
   /** 该帧重生在途（父页面跟踪）：重生按钮禁用、显示在途态。 */
   regenPending?: boolean;
   /** 批量重生配音在途（父页面 payload.audio_regen_running）：上传会被后端 409，按钮同步禁用。 */
@@ -120,15 +122,9 @@ export function RemotionCourseAssetArea({
     // 只有父组件接了确认窗才传：hook 以 onUnconfirmed 是否存在区分「交确认窗」与「维持旧行为」
     onUnconfirmed: onRegenUnconfirmed,
   });
-  // 点击 → 下一次轮询返回 running 之间的窗口：按钮保持禁用（服务端写 running 后 regenPending 接管；
-  // 同步失败 isError 关窗）。以点击时该帧的 regen_state_at 为锚：服务端一写状态它就变
-  const [clickedStateAt, setClickedStateAt] = useState<
-    string | null | undefined
-  >(null);
-  const clickWindow =
-    clickedStateAt !== null &&
-    frame.regen_state_at === clickedStateAt &&
-    !regenMut.isError;
+  // 「点击 → 下一次轮询返回 running」的窗口由父页面的点击即跟踪覆盖（onMutate → regenPending，直到本轮终态才释放），
+  // 这里不再另设以 regen_state_at 为锚的本地窗口
+  const regenVars = useRegenVars(taskId);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   if (!hasAssetArea(frame.layout)) return null;
@@ -153,12 +149,12 @@ export function RemotionCourseAssetArea({
     ? `/api/video/tasks/${taskId}/frames/${frame.index}/visual?v=${materialVersion}`
     : (frame.visual_url ?? null);
 
-  // PR3（2026-11-29）：202 只是受理，不再当成功——成功文案与预览刷新改由本轮 done 驱动
-  // （详情页 regen 释放 effect：toast「画面已更新」+ bump thumbVersion；分镜页以 regen_state_at 版本化预览）；
-  // 202 的「已受理」提示由 hook 统一发。
+  // PR3（2026-11-29）：202 只是受理，不再当成功——成功文案与预览刷新改由本轮终态驱动
+  // （详情页：toast + bump thumbVersion；分镜页：以 regen_state_at 版本化预览）；202 的「已受理」提示由 hook 统一发。
+  // 帧身份计划 PR5：请求带帧 id 与本次点击的 op id；帧缺 id（composing 期打开的旧分镜）→ 提示并重新拉取，不发请求
   const doRegenerate = () => {
-    setClickedStateAt(frame.regen_state_at ?? undefined);
-    regenMut.mutate({ frameIndex: frame.index, mode: "visual_only" });
+    const vars = regenVars(frame, "visual_only");
+    if (vars) regenMut.mutate(vars);
   };
 
   // AI 开启：详情页模式描述随 visual_source 一并提交；两种模式都按各自描述源门控
@@ -254,7 +250,7 @@ export function RemotionCourseAssetArea({
             variant="outline"
             size="sm"
             className="h-7 text-xs"
-            disabled={regenMut.isPending || regenPending || clickWindow}
+            disabled={regenMut.isPending || regenPending}
             onClick={doRegenerate}
           >
             {regenMut.isPending ? (
@@ -331,10 +327,7 @@ export function RemotionCourseAssetArea({
               uploadFullWidth ? "上传本地图片/视频替换该帧素材" : undefined
             }
             disabled={
-              uploadVisual.isPending ||
-              regenPending ||
-              clickWindow ||
-              batchAudioRunning
+              uploadVisual.isPending || regenPending || batchAudioRunning
             }
             onClick={() => fileRef.current?.click()}
           >
