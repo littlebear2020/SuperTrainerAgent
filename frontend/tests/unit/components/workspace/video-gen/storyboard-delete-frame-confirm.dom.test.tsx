@@ -175,7 +175,7 @@ describe("分镜删除确认弹层（OBS-3）", () => {
     expect(h.deleteFrameMut.mutate).not.toHaveBeenCalled();
   });
 
-  it("draft 态点删除 → 确认 → deleteFrame 以帧 index 调用", async () => {
+  it("draft 态点删除 → 确认 → deleteFrame 以帧 index 调用（帧身份计划 PR3：variables 是 { frameIndex, frameId }，夹具帧无 id）", async () => {
     h.storyboardData = draftStoryboard;
     await renderStoryboard();
 
@@ -186,6 +186,9 @@ describe("分镜删除确认弹层（OBS-3）", () => {
     expect(confirm).toBeTruthy();
     await clickRadix(confirm!);
     expect(h.deleteFrameMut.mutate).toHaveBeenCalledTimes(1);
-    expect(h.deleteFrameMut.mutate).toHaveBeenCalledWith(1);
+    expect(h.deleteFrameMut.mutate).toHaveBeenCalledWith({
+      frameIndex: 1,
+      frameId: null, // 点删除时帧上没有 id → null（请求不带 X-Frame-Id）
+    });
   });
 });

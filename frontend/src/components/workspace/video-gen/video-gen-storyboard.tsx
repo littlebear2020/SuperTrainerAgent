@@ -323,6 +323,7 @@ function FrameCardInner({
       lastSubmittedRef.current = { field, value };
       updateMut.mutate({
         frameIndex: frame.index,
+        frameId: frame.id,
         updates: { [commitFieldKey(field)]: value },
       });
     },
@@ -450,7 +451,11 @@ function FrameCardInner({
           <LayoutSwitcher
             value={frame.layout}
             onChange={(v) =>
-              layoutMut.mutate({ frameIndex: frame.index, layout: v })
+              layoutMut.mutate({
+                frameIndex: frame.index,
+                frameId: frame.id,
+                layout: v,
+              })
             }
             disabled={layoutMut.isPending}
           />
@@ -472,7 +477,11 @@ function FrameCardInner({
           <VisualSourceSwitcher
             value={frame.visual_source ?? videoType}
             onChange={(v) =>
-              sourceMut.mutate({ frameIndex: frame.index, visualSource: v })
+              sourceMut.mutate({
+                frameIndex: frame.index,
+                frameId: frame.id,
+                visualSource: v,
+              })
             }
             disabled={
               sourceMut.isPending &&
@@ -647,13 +656,18 @@ function FrameCardInner({
                   // per-frame pending（同 sourceMut/uploadMut 先例）：共享 mutation 的
                   // isPending 是全局的，须与 variables 判等，否则全卡一起转圈。
                   (regenPromptMut.isPending &&
-                    regenPromptMut.variables === frame.index) ||
+                    regenPromptMut.variables?.frameIndex === frame.index) ||
                   !(frame.narration ?? "").trim()
                 }
-                onClick={() => regenPromptMut.mutate(frame.index)}
+                onClick={() =>
+                  regenPromptMut.mutate({
+                    frameIndex: frame.index,
+                    frameId: frame.id,
+                  })
+                }
               >
                 {regenPromptMut.isPending &&
-                regenPromptMut.variables === frame.index
+                regenPromptMut.variables?.frameIndex === frame.index
                   ? "生成中…"
                   : "生成画面描述"}
               </Button>
@@ -738,7 +752,7 @@ function FrameCardInner({
             const file = e.target.files?.[0];
             if (!file) return;
             uploadMut.mutate(
-              { frameIndex: frame.index, file },
+              { frameIndex: frame.index, file, frameId: frame.id },
               { onSuccess: () => setUploadTick((t) => t + 1) },
             );
             e.target.value = "";
@@ -1390,13 +1404,16 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
   // M-UX: 分镜增删仅 draft 态允许（后端门控；ready 态 recompose 不重 TTS 会音画错位，
   // 故增删按钮仅在 draft 显示，ready/composing 不渲染）。
   const handleDeleteFrame = async (index: number) => {
+    // 帧身份在点删除的那一刻定格（帧身份计划 D3）：确认弹层期间分镜可能已被重拉，
+    // 那之后再按 index 找就是别的帧了。
+    const frameId = sb.frames.find((f) => f.index === index)?.id ?? null;
     const confirmed = await confirm(
       buildConfirmOptions(`删除分镜 ${index + 1}？`, {
         variant: "destructive",
       }),
     );
     if (!confirmed) return;
-    deleteFrameMut.mutate(index);
+    deleteFrameMut.mutate({ frameIndex: index, frameId });
   };
   const handleAddFrame = () => {
     if (!sb) return;

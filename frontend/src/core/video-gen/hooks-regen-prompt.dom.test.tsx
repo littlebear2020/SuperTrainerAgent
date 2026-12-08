@@ -90,7 +90,7 @@ describe("useRegenerateFramePrompt（D3：生成画面描述）", () => {
     await renderProbe("vg_test", invalidate);
 
     await act(async () => {
-      await current().mutateAsync(3);
+      await current().mutateAsync({ frameIndex: 3 });
     });
 
     expect(mockFetch).toHaveBeenCalledWith(
@@ -113,7 +113,7 @@ describe("useRegenerateFramePrompt（D3：生成画面描述）", () => {
     let rejected: unknown = null;
     await act(async () => {
       rejected = await current()
-        .mutateAsync(3)
+        .mutateAsync({ frameIndex: 3 })
         .catch((e: unknown) => e);
       // 等 onError → state 更新的微任务链排空（useSubmitVideo-error.test.tsx 同款）
       await new Promise((r) => setTimeout(r, 0));

@@ -277,6 +277,7 @@ export function RemotionCourseAssetArea({
               updateFrame.mutate(
                 {
                   frameIndex: frame.index,
+                  frameId: frame.id,
                   updates: {
                     ...(detailAiMode ? { image_prompt: aiEnablePrompt } : {}),
                     visual_source: isVideoSlot ? "ai_video" : "ai_image",
@@ -311,6 +312,7 @@ export function RemotionCourseAssetArea({
               onClick={() =>
                 updateFrame.mutate({
                   frameIndex: frame.index,
+                  frameId: frame.id,
                   updates: { visual_source: null },
                 })
               }
@@ -349,7 +351,7 @@ export function RemotionCourseAssetArea({
             const f = e.target.files?.[0];
             if (f)
               uploadVisual.mutate(
-                { frameIndex: frame.index, file: f },
+                { frameIndex: frame.index, file: f, frameId: frame.id },
                 {
                   onSuccess: () => {
                     uploadSeqByKey.set(uploadKey, uploadSeq + 1);

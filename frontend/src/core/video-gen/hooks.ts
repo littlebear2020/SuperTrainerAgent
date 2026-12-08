@@ -2,7 +2,12 @@
  * Video generation React Query hooks.
  */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { createElement, useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -35,6 +40,7 @@ import {
   regenerateFrame,
   regenerateFramePrompt,
   dismissFrameRegen,
+  isFrameGoneError,
   type RegenAccepted,
   type PreviewAccepted,
   regenerateAllAudio,
@@ -380,6 +386,7 @@ export function useUpdateStoryboardFrame(taskId: string) {
     mutationFn: ({
       frameIndex,
       updates,
+      frameId,
     }: {
       frameIndex: number;
       updates: {
@@ -389,7 +396,9 @@ export function useUpdateStoryboardFrame(taskId: string) {
         layout_content?: Record<string, unknown> | null;
         visual_source?: string | null;
       };
-    }) => updateStoryboardFrame(taskId, frameIndex, updates),
+      /** 帧稳定身份（帧身份计划 D3）：调用点传 frame.id，请求经 X-Frame-Id 定位。 */
+      frameId?: string | null;
+    }) => updateStoryboardFrame(taskId, frameIndex, updates, frameId),
     onMutate: async ({ frameIndex, updates }) => {
       await qc.cancelQueries({ queryKey: [STORYBOARD_KEY, taskId] });
       const prev = qc.getQueryData<StoryboardData>([STORYBOARD_KEY, taskId]);
@@ -636,8 +645,15 @@ const REGEN_ACCEPTED_TEXT = {
 export function useDismissFrameRegen(taskId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (frameIndex: number) => dismissFrameRegen(taskId, frameIndex),
-    onSuccess: (_data, frameIndex) => {
+    mutationFn: ({
+      frameIndex,
+      frameId,
+    }: {
+      frameIndex: number;
+      /** 帧稳定身份（帧身份计划 D3）：调用点传 frame.id，请求经 X-Frame-Id 定位。 */
+      frameId?: string | null;
+    }) => dismissFrameRegen(taskId, frameIndex, frameId),
+    onSuccess: (_data, { frameIndex }) => {
       // 清缓存里该帧的 regen 字段（与后端动作一致），帧条继续显示旧镜，不弹「画面已更新」
       qc.setQueryData<StoryboardData>([STORYBOARD_KEY, taskId], (old) =>
         clearFrameRegenState(old, frameIndex),
@@ -647,6 +663,7 @@ export function useDismissFrameRegen(taskId: string) {
       toast.success(`已放弃第 ${frameIndex + 1} 帧本次重生，沿用旧画面`);
     },
     onError: (err) => {
+      invalidateOnFrameGone(qc, taskId, err);
       toast.error(
         `放弃重生失败：${err instanceof Error ? err.message : "未知错误"}`,
       );
@@ -779,6 +796,20 @@ function _frameEditErrorMessage(err: unknown): string {
   return msg || "操作失败，请重试";
 }
 
+/**
+ * 帧身份计划 PR3（2026-12-08，D3）：带 X-Frame-Id 的请求被「帧已不在」409 拒绝——过期页面上另一个标签页
+ * 删过帧，本页的 index 已指向别的帧。失效分镜查询让页面跟上盘面现值，用户不必照文案自己去刷新。
+ */
+function invalidateOnFrameGone(
+  qc: QueryClient,
+  taskId: string | undefined,
+  err: unknown,
+) {
+  if (taskId && isFrameGoneError(err)) {
+    void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
+  }
+}
+
 /** M-UX: add a storyboard frame (append or insert). */
 export function useAddFrame(taskId: string) {
   const qc = useQueryClient();
@@ -807,8 +838,14 @@ export function useRegenerateFramePrompt(
 ) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (frameIndex: number) =>
-      regenerateFramePrompt(taskId!, frameIndex),
+    mutationFn: ({
+      frameIndex,
+      frameId,
+    }: {
+      frameIndex: number;
+      /** 帧稳定身份（帧身份计划 D3）：调用点传 frame.id，请求经 X-Frame-Id 定位。 */
+      frameId?: string | null;
+    }) => regenerateFramePrompt(taskId!, frameIndex, frameId),
     onSuccess: () => {
       (
         onInvalidate ??
@@ -819,6 +856,7 @@ export function useRegenerateFramePrompt(
       )();
     },
     onError: (err) => {
+      invalidateOnFrameGone(qc, taskId, err);
       toast.error(
         `生成画面描述失败：${err instanceof Error ? err.message : "未知错误"}`,
       );
@@ -830,11 +868,19 @@ export function useRegenerateFramePrompt(
 export function useDeleteFrame(taskId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (index: number) => deleteFrame(taskId, index),
+    mutationFn: ({
+      frameIndex,
+      frameId,
+    }: {
+      frameIndex: number;
+      /** 帧稳定身份（帧身份计划 D3）：调用点传 frame.id，请求经 X-Frame-Id 定位。 */
+      frameId?: string | null;
+    }) => deleteFrame(taskId, frameIndex, frameId),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
     },
     onError: (err) => {
+      invalidateOnFrameGone(qc, taskId, err);
       // P3-3/BUG-006：同 useAddFrame——detail 自足，前缀去重。
       toast.error(_frameEditErrorMessage(err));
     },
@@ -847,10 +893,13 @@ export function useReorderFrames(taskId: string) {
     mutationFn: ({
       fromIndex,
       toIndex,
+      frameId,
     }: {
       fromIndex: number;
       toIndex: number;
-    }) => reorderFrames(taskId, fromIndex, toIndex),
+      /** 被移动的那一帧的帧 id（帧身份计划 D3）：过期页面上 fromIndex 可能已指向别的帧。 */
+      frameId?: string | null;
+    }) => reorderFrames(taskId, fromIndex, toIndex, frameId),
     onMutate: async ({ fromIndex, toIndex }) => {
       await qc.cancelQueries({ queryKey: [STORYBOARD_KEY, taskId] });
       const prevSb = qc.getQueryData<StoryboardData>([STORYBOARD_KEY, taskId]);
@@ -875,6 +924,7 @@ export function useReorderFrames(taskId: string) {
       if (ctx?.prevSb) {
         qc.setQueryData([STORYBOARD_KEY, taskId], ctx.prevSb);
       }
+      invalidateOnFrameGone(qc, taskId, err);
       // M8: 此前拖拽顺序静默弹回。
       toast.error(
         `重排失败：${err instanceof Error ? err.message : "未知错误"}`,
@@ -950,14 +1000,23 @@ export function useExtractScript() {
 export function useUploadFrameVisual(taskId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ frameIndex, file }: { frameIndex: number; file: File }) =>
-      uploadFrameVisual(taskId, frameIndex, file),
+    mutationFn: ({
+      frameIndex,
+      file,
+      frameId,
+    }: {
+      frameIndex: number;
+      file: File;
+      /** 帧稳定身份（帧身份计划 D3）：调用点传 frame.id，请求经 X-Frame-Id 定位。 */
+      frameId?: string | null;
+    }) => uploadFrameVisual(taskId, frameIndex, file, frameId),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });
       void qc.invalidateQueries({ queryKey: [VIDEO_KEY, taskId] });
     },
     // M8: 此前完全静默——failed 态 409、50MB/类型 400 用户毫无感知。
     onError: (err) => {
+      invalidateOnFrameGone(qc, taskId, err);
       toast.error(
         `上传替换失败：${err instanceof Error ? err.message : "未知错误"}`,
       );
@@ -1387,10 +1446,13 @@ export function useUpdateFrameVisualSource(taskId: string) {
     mutationFn: ({
       frameIndex,
       visualSource,
+      frameId,
     }: {
       frameIndex: number;
       visualSource: string;
-    }) => updateFrameVisualSource(taskId, frameIndex, visualSource),
+      /** 帧稳定身份（帧身份计划 D3）：调用点传 frame.id，请求经 X-Frame-Id 定位。 */
+      frameId?: string | null;
+    }) => updateFrameVisualSource(taskId, frameIndex, visualSource, frameId),
     onMutate: async ({ frameIndex, visualSource }) => {
       await qc.cancelQueries({ queryKey: [STORYBOARD_KEY, taskId] });
       const prev = qc.getQueryData<StoryboardData>([STORYBOARD_KEY, taskId]);
@@ -1425,10 +1487,13 @@ export function useUpdateFrameLayout(taskId: string) {
     mutationFn: ({
       frameIndex,
       layout,
+      frameId,
     }: {
       frameIndex: number;
       layout: string | null;
-    }) => updateFrameLayout(taskId, frameIndex, layout),
+      /** 帧稳定身份（帧身份计划 D3）：调用点传 frame.id，请求经 X-Frame-Id 定位。 */
+      frameId?: string | null;
+    }) => updateFrameLayout(taskId, frameIndex, layout, frameId),
     onMutate: async ({ frameIndex, layout }) => {
       await qc.cancelQueries({ queryKey: [STORYBOARD_KEY, taskId] });
       const prev = qc.getQueryData<StoryboardData>([STORYBOARD_KEY, taskId]);
