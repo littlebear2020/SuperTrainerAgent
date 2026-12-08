@@ -18,6 +18,7 @@ from deerflow.config.guardrails_config import GuardrailsConfig, load_guardrails_
 from deerflow.config.loop_detection_config import LoopDetectionConfig, load_loop_detection_config_from_dict
 from deerflow.config.memory_config import MemoryConfig, load_memory_config_from_dict
 from deerflow.config.model_config import ModelConfig, ModeName
+from deerflow.config.registry_overlay import apply_overlay
 from deerflow.config.run_events_config import RunEventsConfig
 from deerflow.config.sandbox_config import SandboxConfig
 from deerflow.config.skill_evolution_config import SkillEvolutionConfig
@@ -439,6 +440,10 @@ def get_app_config() -> AppConfig:
     underlying config file path or modification time changes. Use
     `reload_app_config()` to force a reload, or `reset_app_config()` to clear
     the cache.
+
+    模型名册可以取自数据库（model-config）：返回路径上叠一层 overlay。逐条路径的语义——
+    ContextVar / ``push_current_app_config`` 的 run 内覆盖**不叠加**（在途 run 冻结）；
+    测试注入的 custom 配置、文件重载路径**叠加**。overlay 自身只读进程内快照，不触库、不 await。
     """
     global _app_config, _app_config_path, _app_config_mtime
 
@@ -447,7 +452,7 @@ def get_app_config() -> AppConfig:
         return runtime_override
 
     if _app_config is not None and _app_config_is_custom:
-        return _app_config
+        return apply_overlay(_app_config)
 
     resolved_path = AppConfig.resolve_config_path()
     current_mtime = _get_config_mtime(resolved_path)
@@ -461,7 +466,7 @@ def get_app_config() -> AppConfig:
                 current_mtime,
             )
         _load_and_cache_app_config(str(resolved_path))
-    return _app_config
+    return apply_overlay(_app_config)
 
 
 def reload_app_config(config_path: str | None = None) -> AppConfig:
@@ -477,7 +482,7 @@ def reload_app_config(config_path: str | None = None) -> AppConfig:
     Returns:
         The newly loaded AppConfig instance.
     """
-    return _load_and_cache_app_config(config_path)
+    return apply_overlay(_load_and_cache_app_config(config_path))
 
 
 def reset_app_config() -> None:
