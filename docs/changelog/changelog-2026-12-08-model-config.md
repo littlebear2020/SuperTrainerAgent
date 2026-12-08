@@ -502,6 +502,26 @@ CI 7 项全绿（`review / e2e-tests / frontend-unit-tests / lint-frontend / qui
 
 **这一轮的教训**：包一个「既有客户端」的 adapter 也要守「adapter 只抛 `AdapterError`」——只验证了成功路径的参数透传，没验证它的失败形态能不能被上层的重试环接住。以后给既有实现写包裹层，失败路径按「上游的每一种异常类型各一条」补齐。
 
+### 正式评审第 3 轮处置（PR #107，2026-12-09）
+
+15 条意见（6 条行内 `medium` + 9 条汇总 `low`），没有 `high`。按约定第 3 轮起只有 `high` 必修；`medium` 逐条核实：5 条成立、成本低，当场修；1 条受 allow 限制婉拒。`low` 里 2 条顺手改、1 条不成立婉拒，其余 4 条记 backlog。
+
+| 意见 | 位置 | 核实 | 处置 |
+|---|---|---|---|
+| **[medium]** 网页分析读不到正文抛 `AdapterError(502, retryable)`：账本里记一条并不存在的上游 502；探活把「模型回无正文」误判成失败 | `adapters/fetch_360.py` | 成立。补的探活用例先红在 `(200, False, 'fail')` | 改用 `EmptyResult`：上游调用是成功的、只是没有内容，仍交给下一条绑定（`4889ff92`） |
+| **[medium]** DuckDuckGo 的 `ainvoke` 没有异常包裹，既有工具没吞干净的异常以原始形态穿出分发层：不记账、不降级 | `adapters/legacy.py` | 成立（模块文档承诺「adapter 只抛 `AdapterError`」，第 2 轮只补了火山那一条） | 包一层 `_invoke`：意外异常翻成可降级的 `AdapterError`（`be345d6a`） |
+| **[medium]** Reader（Jina / InfoQuest）同上 | `adapters/legacy.py` | 成立（含延迟 import 失败） | 同上（`be345d6a`） |
+| **[medium]** 没登记 adapter 的绑定会进分发目标（`reader_fetch` 是不限预设的组合），而 `dispatch.run` 的 `build()` 在 try 之外：不降级、不记账、原始异常穿出 | `dispatch.py` | 成立：`reader_fetch × qihu` 能建、能启用 | `build` 失败按「这一条绑定不可用」处理——换下一条、发降级事件、记 warning；只有这一条时能力不可用并带上原因（`be345d6a`） |
+| **[medium]** `b64decode` 不加 `validate=True`，杂字符被静默丢弃、解成乱码拼进音频 | `adapters/tts_360.py` | 成立（`MP3A!` 现状直接解出字节） | 先去掉空白（有的上游折行）再严格校验（`4889ff92`） |
+| **[medium]** `filterSupportedVoices` 不分任务类型，渠道音色出现在 ViMax 的下拉里，选中后才被后端拒 | `core/video-gen/voice-filtering.ts` | 成立；但两个 ViMax 调用点（`video-gen-create-dialog.tsx`、`video-gen-detail-audio-settings.tsx`）不在计划的 allow 内，只改这个函数没有人传参 | **婉拒**：已在 backlog，等计划侧决定是否扩 allow |
+| `base.py` 的 `_EXCERPT = 300` 声明后从未生效（截断长度实际跟着 `probe._excerpt` 走） | `adapters/base.py` | 成立 | 删掉（`4889ff92`） |
+| 360 识别的 `data: URL` 在事件循环里同步做 base64 与 JSON 序列化（工具允许 50MB 音频） | `adapters/asr_360.py` | 成立 | 记 backlog |
+| 360 识别 / 智搜 / 网页分析只认 dict 形态的 `error`，字符串等形态会落进「结构不符」分支 | `adapters/asr_360.py`、`search_360.py`、`fetch_360.py` | 成立（容错面） | 记 backlog |
+| `get_catalog_voice` 返回没上架的渠道音色 | `_shared/voice_catalog.py` | 成立；生产代码没有调用方 | 记 backlog |
+| `_int` / `_float` 对 `nan` / `inf` 会抛裸异常 | `adapters/asr_360.py` | 成立 | 记 backlog |
+| 智搜绑定参数里的 `count` 是非数值时抛裸 `ValueError` | `adapters/search_360.py` | 不成立：`Search360Params.count: int` 在写入时校验，非数值进不了库 | **婉拒** |
+| `filterSupportedVoices` 的「上架与否由后端保证」前提没写明 | `core/video-gen/voice-filtering.ts` | 成立 | 注释写明前提，以及「列表拿到之后绑定被停用」的窗口（`4889ff92`） |
+
 ## 验收记录
 
 定向套件（`cd backend && CI=true PYTHONPATH=. uv run --no-sync pytest <文件> -q -p no:cacheprovider`）：
@@ -642,6 +662,17 @@ CI 7 项全绿（`review / e2e-tests / frontend-unit-tests / lint-frontend / qui
 - 第 2 轮新增的 17 条用例先红：翻译那 11 条各自红在原始异常穿出（`DoubaoTTSHTTPError: doubao TTS HTTP 429: rate limited`、`httpx.ReadTimeout: slow`、`TimeoutError`、`RuntimeError: doubao TTS session failed …`）；桥层那条红在 `TTSChannelError: 语音合成失败：连接超时`（当时的桩脚本排了 3 次失败，超出 3 次的预算——用例自己的错，改成 2 次）；空输入那条红在 `Failed: 不该发请求`；语速那条红在 `assert None == 0.0`。改完转绿
 - 后端定向 → `test_model_config_adapters_360.py` `69 passed`、`test_model_config_voices.py` `27 passed`；连分发 / 探活 / 工具五个文件合跑 `171 passed`
 - 后端全量 `cd backend && make test` → `11761 passed, 106 skipped, 633 warnings in 80.88s`，退出码 0（比第 1 轮多 17 条 passed = 本轮新增的用例数）
+- `cd frontend && pnpm check` → `✖ 120 problems (0 errors, 120 warnings)` + `All matched files use Prettier code style!`
+- 前端全量 `cd frontend && pnpm exec vitest run` → `Test Files 336 passed (336)` / `Tests 2840 passed (2840)`
+- `node scripts/check_i18n_keys.mjs` → `i18n key 存活检测通过：937 个叶子全活。`；`pnpm check:dead`（knip）→ 无未用导出（只有既有的 1 条 `.css knip.json` 配置提示）
+- 根 `make check` → 退出码 0：`All checks passed!` + `1434 files already formatted`、eslint `✖ 120 problems (0 errors, 120 warnings)`、prettier clean、knip 无未用导出、`i18n key 存活检测通过：937 个叶子全活。`、`OK 仓库治理约定全过`
+- 第三个 head `91cabf72` 的 PR 侧 CI（第 3 轮处置前）→ 七项全 pass——这一轮没有 `high`，6 条 `medium` 同样是评审质量层的发现
+
+**PR #107 正式评审第 3 轮处置之后重跑**（2026-12-09）
+
+- 第 3 轮新增的 12 条用例先红：网页分析那条红在抛的是 `AdapterError` 而不是 `EmptyResult`，探活那条红在 `assert (200, False, 'fail') == (200, True, 'pass')`；base64 那四条红在 `DID NOT RAISE`（`MP3A!` 现状直接解出字节）；既有工具那四条红在原始异常穿出（`RuntimeError: readability exploded`、`ModuleNotFoundError`）；分发那两条红在 `AdapterError: 协议族 reader_fetch × 预设 qihu 的调用尚未接入。`。改完转绿
+- 后端定向 → `test_model_config_adapters_360.py` `78 passed`、`test_model_config_dispatch.py` `23 passed`、`test_model_config_probing.py` `35 passed`、`test_model_config_voices.py` `27 passed`、`test_model_config_tools.py` `20 passed`（五个文件合跑 `183 passed`）
+- 后端全量 `cd backend && make test` → `11773 passed, 106 skipped, 634 warnings in 89.93s`，退出码 0（比第 2 轮多 12 条 passed = 本轮新增的用例数）
 - `cd frontend && pnpm check` → `✖ 120 problems (0 errors, 120 warnings)` + `All matched files use Prettier code style!`
 - 前端全量 `cd frontend && pnpm exec vitest run` → `Test Files 336 passed (336)` / `Tests 2840 passed (2840)`
 - `node scripts/check_i18n_keys.mjs` → `i18n key 存活检测通过：937 个叶子全活。`；`pnpm check:dead`（knip）→ 无未用导出（只有既有的 1 条 `.css knip.json` 配置提示）
