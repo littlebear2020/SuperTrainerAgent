@@ -13,6 +13,7 @@ harness 不 import app：app 层在 lifespan 里把实现注入进来（overlay 
 
 from __future__ import annotations
 
+import functools
 import logging
 from collections.abc import Callable, Sequence
 from contextvars import ContextVar
@@ -73,6 +74,40 @@ def clear_fallback_resolver() -> None:
     _fallback_resolver = None
 
 
+# ── 回退的可用性判据：工具线上形态 ──────────────────────────────────────────
+
+
+def _tool_wire_family(cls: type) -> str:
+    """模型类的「工具线上形态」。带工具调用的回退是把主模型 ``bind_tools`` 转好的参数**原样**交给回退模型，
+    形态不同时回退侧解析不了工具。OpenAI chat 家族（``BaseChatOpenAI`` 的子类：OpenAI / DeepSeek / vLLM /
+    Mindie …）同属一种形态；其余按「直接继承 BaseChatModel 的那个类」算。"""
+    from langchain_openai.chat_models.base import BaseChatOpenAI
+
+    if issubclass(cls, BaseChatOpenAI):
+        return "openai"
+    for klass in cls.__mro__:
+        if BaseChatModel in klass.__bases__:
+            return f"{klass.__module__}.{klass.__name__}"
+    return f"{cls.__module__}.{cls.__name__}"
+
+
+@functools.cache
+def _tool_wire_family_of_use(use: str) -> str | None:
+    """类路径 → 工具线上形态；解析不出来返回 None（不替管理员下结论，运行时的包裹层会再判一次）。"""
+    try:
+        from deerflow.reflection import resolve_class
+
+        return _tool_wire_family(resolve_class(use, BaseChatModel))
+    except Exception:
+        return None
+
+
+def fallback_uses_are_compatible(primary_use: str, target_use: str) -> bool:
+    """两条模型条目之间能不能配回退：工具线上形态要一致。任一类解析不出来时按兼容处理（判不了就不拦）。"""
+    primary, target = _tool_wire_family_of_use(primary_use), _tool_wire_family_of_use(target_use)
+    return primary is None or target is None or primary == target
+
+
 def wrap_with_fallback(
     model: BaseChatModel,
     name: str,
@@ -105,6 +140,10 @@ def wrap_with_fallback(
         return model
     finally:
         _building_fallback.reset(token)
+    if _tool_wire_family(type(model)) != _tool_wire_family(type(fallback)):
+        # 工具参数的线上形态由主模型的类决定，回退模型解析不了：这种回退配了也切不过去，不包装
+        logger.warning("model-config: 模型 %s 的回退模型 %s 工具调用形态不同，不启用回退（%s 将照常运行）", name, target, name)
+        return model
     logger.debug("model-config: 模型 %s 配置了回退 → %s", name, target)
     return FallbackChatModel(
         primary=model,
@@ -231,6 +270,7 @@ __all__ = [
     "apply_overlay",
     "clear_fallback_resolver",
     "clear_overlay_provider",
+    "fallback_uses_are_compatible",
     "set_fallback_resolver",
     "set_overlay_provider",
     "wrap_with_fallback",

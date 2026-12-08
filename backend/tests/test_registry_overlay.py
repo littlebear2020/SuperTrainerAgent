@@ -349,6 +349,31 @@ def test_bound_tools_and_call_kwargs_reach_the_primary(scripted_model_module, cl
     assert model.fallback.seen[1].get("temperature") == 0.1
 
 
+def test_a_fallback_from_another_tool_wire_family_is_not_wrapped(scripted_model_module, clean_overlay, caplog) -> None:
+    """带工具调用的回退是把主模型 ``bind_tools`` 转好的参数原样交给回退模型：OpenAI 形态 ↔ 别的形态互转不了。
+    这种回退不包装，记 warning，主模型照常运行（配坏的回退不该让主模型也用不了）。"""
+    ro.set_fallback_resolver(lambda name: {"primary": "backup"}.get(name))
+    config = _config(ModelConfig(name="primary", use="langchain_openai:ChatOpenAI", model="gpt-x", api_key="sk-fake-1"), _model("backup", replies=["备用"]))
+
+    model = create_chat_model("primary", app_config=config)
+
+    assert not isinstance(model, ro.FallbackChatModel), "工具线上形态不同：不包装"
+    assert type(model).__name__ == "ChatOpenAI"
+    assert "不启用回退" in caplog.text
+
+
+def test_openai_family_fallbacks_across_different_classes_are_still_wrapped(scripted_model_module, clean_overlay) -> None:
+    """360（PatchedChatOpenAI）回退到 DeepSeek（PatchedChatDeepSeek）是最常见的组合：两个类不同，
+    但都是 OpenAI chat 形态（BaseChatOpenAI 的子类），工具参数通用。"""
+    ro.set_fallback_resolver(lambda name: {"primary": "backup"}.get(name))
+    config = _config(
+        ModelConfig(name="primary", use="deerflow.models.patched_openai:PatchedChatOpenAI", model="up-primary", api_key="sk-fake-1"),
+        ModelConfig(name="backup", use="deerflow.models.patched_deepseek:PatchedChatDeepSeek", model="up-backup", api_key="sk-fake-2"),
+    )
+
+    assert isinstance(create_chat_model("primary", app_config=config), ro.FallbackChatModel)
+
+
 def test_trace_params_follow_the_primary(scripted_model_module, clean_overlay) -> None:
     ro.set_fallback_resolver(lambda name: {"primary": "backup"}.get(name))
     config = _config(_model("primary"), _model("backup"))

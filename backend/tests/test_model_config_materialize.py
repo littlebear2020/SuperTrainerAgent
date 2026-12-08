@@ -319,6 +319,28 @@ async def test_fallback_map_follows_enabled_bindings_only(store: ModelConfigStor
 
 
 @pytest.mark.asyncio
+async def test_a_fallback_into_another_tool_wire_family_is_dropped_with_a_warning(store: ModelConfigStore) -> None:
+    """回退是把主模型 ``bind_tools`` 转好的参数原样交给回退模型：OpenAI 形态 ↔ Anthropic 形态互转不了。
+    这种回退不进快照（运行时也就不会包），并在管理页提醒，而不是让管理员以为配上了。"""
+    config = await _seeded(
+        store,
+        {
+            "models": [
+                _model("m-a", "up-a", use="deerflow.models.patched_openai:PatchedChatOpenAI"),
+                _model("m-b", "up-b", use="deerflow.models.claude_provider:ClaudeChatModel"),
+            ]
+        },
+    )
+    by_name = {binding["name"]: binding for binding in await store.list_bindings("llm")}
+    await store.update_binding(by_name["m-a"]["id"], version=by_name["m-a"]["version"], patch={"fallback_binding_id": by_name["m-b"]["id"]})
+
+    snapshot = await build_registry_snapshot(get_session_factory(), config)
+
+    assert dict(snapshot.fallbacks) == {}, "工具线上形态不同的回退不启用"
+    assert any("m-a" in warning and "m-b" in warning for warning in snapshot.warnings), "提醒里点名是哪两条"
+
+
+@pytest.mark.asyncio
 async def test_no_management_metadata_leaks_into_model_config(store: ModelConfigStore) -> None:
     """``ModelConfig`` 是 ``extra="allow"``：没被 ``create_chat_model`` 排除的键都会进 provider 构造函数、上 wire。"""
     config = await _seeded(store, {"models": [_model("m-a", "up-a", max_tokens=100), _model("m-b", "up-b")]})
