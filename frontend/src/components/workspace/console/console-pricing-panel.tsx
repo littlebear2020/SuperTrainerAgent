@@ -19,6 +19,7 @@ import {
   usePatchMediaPricing,
   useDeleteMediaPricing,
 } from "@/core/console/hooks";
+import { mediaTypeLabel } from "@/core/console/media-types";
 import { providerLabel } from "@/core/console/provider-labels";
 import type {
   MediaPricingEntry,
@@ -764,13 +765,7 @@ export function ConsolePricingPanel({
                             />
                           </td>
                           <td className="px-3 py-2">
-                            {e.media_type === "image"
-                              ? c.externalCallsTabImage
-                              : e.media_type === "video"
-                                ? c.externalCallsTabVideo
-                                : e.media_type === "tts"
-                                  ? c.externalCallsTabTts
-                                  : e.media_type}
+                            {mediaTypeLabel(e.media_type, c)}
                           </td>
                           <td className="text-muted-foreground px-3 py-2 font-mono">
                             {e.unit}

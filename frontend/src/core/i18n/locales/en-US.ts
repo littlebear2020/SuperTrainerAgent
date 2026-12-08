@@ -486,6 +486,10 @@ export const enUS: Translations = {
     externalCallsTabImage: "Image",
     externalCallsTabVideo: "Video",
     externalCallsTabTts: "Voice",
+    externalCallsTabSearch: "Search",
+    externalCallsTabFetch: "Fetch",
+    externalCallsTabOcr: "OCR",
+    externalCallsTabAsr: "Transcription",
     costChartReal: "Real",
     costChartEstimated: "Estimated",
     // Media pricing section

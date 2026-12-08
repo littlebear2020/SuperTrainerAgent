@@ -459,6 +459,10 @@ export const zhCN: Translations = {
     externalCallsTabImage: "生图",
     externalCallsTabVideo: "生视频",
     externalCallsTabTts: "配音",
+    externalCallsTabSearch: "搜索",
+    externalCallsTabFetch: "抓取",
+    externalCallsTabOcr: "文档识别",
+    externalCallsTabAsr: "语音识别",
     costChartReal: "真账",
     costChartEstimated: "估算",
     // Media pricing section

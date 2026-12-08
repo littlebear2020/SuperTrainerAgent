@@ -7,10 +7,15 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { consoleErrorMessage } from "@/core/console/errors";
 import { formatCompactNumber, formatCost } from "@/core/console/format";
 import { useConsoleExternalCalls } from "@/core/console/hooks";
+import {
+  MEDIA_TYPE_TABS,
+  mediaTypeLabel,
+  type MediaType,
+} from "@/core/console/media-types";
 import { providerLabel } from "@/core/console/provider-labels";
 import { useI18n } from "@/core/i18n/hooks";
 
-type TypeTab = "all" | "image" | "video" | "tts";
+type TypeTab = "all" | MediaType;
 
 interface Props {
   days: number;
@@ -70,13 +75,7 @@ export function ConsoleExternalCallsPanel({ days, userId, currency }: Props) {
 
   const allProviders = query.data?.by_provider ?? [];
   const typeLabel = (mediaType: string | undefined) =>
-    mediaType === "image"
-      ? c.externalCallsTabImage
-      : mediaType === "video"
-        ? c.externalCallsTabVideo
-        : mediaType === "tts"
-          ? c.externalCallsTabTts
-          : (mediaType ?? "—");
+    mediaTypeLabel(mediaType, c);
 
   const providers = allProviders.filter((p) => {
     if (activeTab === "all") return true;
@@ -121,8 +120,8 @@ export function ConsoleExternalCallsPanel({ days, userId, currency }: Props) {
         )}
       </div>
 
-      <div className="flex gap-1">
-        {(["all", "image", "video", "tts"] as TypeTab[]).map((tab) => (
+      <div className="flex flex-wrap gap-1">
+        {(["all", ...MEDIA_TYPE_TABS] as TypeTab[]).map((tab) => (
           <button
             key={tab}
             data-testid={`external-calls-tab-${tab}`}
@@ -133,13 +132,7 @@ export function ConsoleExternalCallsPanel({ days, userId, currency }: Props) {
                 : "text-muted-foreground hover:bg-muted"
             }`}
           >
-            {tab === "all"
-              ? c.externalCallsTabAll
-              : tab === "image"
-                ? c.externalCallsTabImage
-                : tab === "video"
-                  ? c.externalCallsTabVideo
-                  : c.externalCallsTabTts}
+            {tab === "all" ? c.externalCallsTabAll : mediaTypeLabel(tab, c)}
           </button>
         ))}
       </div>
