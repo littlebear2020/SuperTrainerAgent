@@ -99,16 +99,15 @@ async def list_voices(request: Request, service: VoiceCloneService = Depends(_ge
 
 @router.get("/preset-voices")
 async def list_preset_voices(request: Request):
-    """列出四个字节直连音色；未配置字节客户端时返回空。"""
+    """列出内置字节直连音色 + 名册里上架的渠道音色；未配置字节客户端时只带渠道音色那一段。"""
     svc: VoiceCloneService | None = getattr(request.app.state, "voice_clone_service", None)
-    if svc is None or svc.doubao_client is None:
-        return []
-
     from app.gateway._shared.voice_catalog import CURATED_VOICES
+    from app.gateway.model_config.tts_bridge import channel_voice_as_preset, channel_voice_targets
     from app.gateway.video_gen.orchestration.voices import visible_doubao_voice_ids
 
-    visible = set(visible_doubao_voice_ids())
-    return [voice.model_dump() for voice in CURATED_VOICES if voice.id in visible]
+    voices: list[dict] = [voice.model_dump() for voice in CURATED_VOICES if voice.id in set(visible_doubao_voice_ids())] if svc is not None and svc.doubao_client is not None else []
+    voices.extend(channel_voice_as_preset(target) for target in channel_voice_targets() if target.visible_to_users)
+    return voices
 
 
 @router.get("/{voice_id}/status", response_model=VoiceTwinStatusResponse)

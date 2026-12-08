@@ -670,7 +670,7 @@ def _cost_resolve_prices(payload: dict, cfg, *, voice_id: str | None = None) -> 
     """按 ViMax 实际 backend 选择解析价目（纯读，不写任何计费状态）。
 
     复用 ``_resolve_vimax_backend_selection``：image 360→seedream-360 / ark→
-    seedream；video seedance/seedance-ark；TTS 由盘面 voice_id 选 provider。
+    seedream；video seedance/seedance-ark；TTS 由盘面 voice_id 按绑定解析价目。
     """
     from app.gateway._shared.media_pricing_resolver import resolve_media_price
     from app.gateway.video_gen.service import _resolve_vimax_backend_selection
@@ -678,16 +678,15 @@ def _cost_resolve_prices(payload: dict, cfg, *, voice_id: str | None = None) -> 
     selection = _resolve_vimax_backend_selection(cfg, style=payload.get("style"))
     image_provider = selection["image_pricing_provider"]
     video_provider = selection["video_pricing_provider"]
-    if (voice_id or "").startswith("doubao"):
-        tts_provider = "doubao_tts"
-    elif (voice_id or "").startswith("qihu"):
-        tts_provider = "qihu_tts"
-    else:
-        tts_provider = "edge"
+    # 按绑定解析：渠道音色用它那条绑定的价目键与音色的上游 id；内置豆包音色是 doubao_tts。其余显式 unpriced——
+    # 兜底不落进任何真实渠道的价目（认不出来就不猜）。合成侧由 service 的音色校验与合成分发决定，两边不共用 if-链
+    from app.gateway.model_config.tts_bridge import channel_voice_pricing
+
+    tts_provider, tts_model = channel_voice_pricing(voice_id) or ("doubao_tts" if (voice_id or "").startswith("doubao:") else None, None)
     return {
         "image": resolve_media_price(image_provider, None, "image"),
         "video": resolve_media_price(video_provider, None, "video"),
-        "tts": resolve_media_price(tts_provider, None, "tts"),
+        "tts": resolve_media_price(tts_provider, tts_model, "tts"),
     }
 
 
@@ -1052,6 +1051,10 @@ async def create_video(request: Request, body: CreateVideoRequest):
 
         try:
             ensure_vimax_voice_allowed(body.voice_id)
+            if body.video_type == "vimax":
+                from app.gateway.model_config.tts_bridge import ensure_vimax_allows_voice
+
+                ensure_vimax_allows_voice(body.voice_id)
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
 
@@ -1149,12 +1152,11 @@ def _visible_doubao_voice_ids() -> set[str]:
 
 @router.get("/voices")
 async def list_voices_endpoint(lang: str | None = None):
-    """List visible Doubao voices, optionally filtered by language prefix."""
-    from app.gateway.video_gen.orchestration.voices import CURATED_VOICES
+    """List visible voices (Doubao catalog + channel voices from the registry), optionally filtered by language prefix."""
+    from app.gateway.video_gen.orchestration.voices import list_voices
 
-    doubao_ids = _visible_doubao_voice_ids()
     lang_lower = lang.lower() if lang else None
-    return [voice for voice in CURATED_VOICES if voice["id"] in doubao_ids and (lang_lower is None or voice["locale"].lower().startswith(lang_lower))]
+    return [voice for voice in list_voices(doubao_ready=bool(_visible_doubao_voice_ids())) if lang_lower is None or voice["locale"].lower().startswith(lang_lower)]
 
 
 @router.get("/voices/default")
@@ -1170,7 +1172,8 @@ async def get_default_voice(lang: str = "zh", task_type: str | None = None):
 
     from app.gateway.video_gen.orchestration.voices import resolve_default_voice
 
-    voice_id = resolve_default_voice(lang)
+    # 豆包不可用时默认可以落到上架的渠道音色；上面的 ViMax 那一支不带这个开关
+    voice_id = resolve_default_voice(lang, include_channel_voices=True)
     if not voice_id:
         raise HTTPException(status_code=404, detail=f"no default voice for lang '{lang}'")
     return {"voice_id": voice_id}
@@ -1215,6 +1218,9 @@ async def preview_voice(voice_id: str, text: str | None = None, task_type: str |
 
         try:
             ensure_vimax_voice_allowed(voice_id)
+            from app.gateway.model_config.tts_bridge import ensure_vimax_allows_voice
+
+            ensure_vimax_allows_voice(voice_id)
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
     # Include text hash in cache key so different texts get different previews.
@@ -1226,8 +1232,8 @@ async def preview_voice(voice_id: str, text: str | None = None, task_type: str |
     if cached.exists():
         return FileResponse(str(cached), media_type="audio/mpeg")
 
-    # Generate preview on first request
-    from app.gateway.video_gen.orchestration import tts as tts_mod
+    # Generate preview on first request（渠道音色在 tts_bridge 里合成，豆包与克隆由它转发给原路径）
+    from app.gateway.model_config import tts_bridge as tts_mod
 
     preview_text = text or "你好，欢迎使用 Trainer AI 视频配音。今天天气不错，让我们一起创作精彩内容吧！"
     # Truncate to 100 chars for preview performance
@@ -1734,6 +1740,10 @@ async def update_storyboard_config(
 
         try:
             ensure_vimax_voice_allowed(edits["voice_id"])
+            if task.task_type == "vimax":
+                from app.gateway.model_config.tts_bridge import ensure_vimax_allows_voice
+
+                ensure_vimax_allows_voice(edits["voice_id"])
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
 
@@ -4146,6 +4156,11 @@ async def trigger_draft_audio(task_id: str, request: Request):
     try:
         ensure_vimax_voice_allowed(payload.get("voice_id"))
         ensure_vimax_voice_allowed(_cfg_voice)
+        if task.task_type == "vimax":
+            from app.gateway.model_config.tts_bridge import ensure_vimax_allows_voice
+
+            ensure_vimax_allows_voice(payload.get("voice_id"))
+            ensure_vimax_allows_voice(_cfg_voice)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     if payload.get("audio_ready"):
