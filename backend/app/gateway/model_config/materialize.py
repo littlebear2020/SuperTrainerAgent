@@ -13,20 +13,24 @@
   构造函数、上 wire。物化条目只含「声明的字段 + 绑定自己存的参数 + ``api_key`` / ``base_url``」。
 - 生图 / 生视频沿用启动快照：这里只产出要叠到 ``VideoGenConfig`` 上的字段，由 lifespan 在构建 provider registry
   之前叠一次。主选 provider（``ai_image_provider`` / ``ai_video_provider``）仍由 yaml 决定。
+- **工具类能力走分发段**（TTS / ASR / OCR / 搜索 / 抓取）：不进 ``AppConfig``，折成按优先级排好的
+  :class:`DispatchTarget` 放进快照，由分发工具在调用时取用。一条绑定的问题只影响它自己：所属渠道停用、
+  调用尚未接入、凭据解析不出来，都是不进分发段并留一条提醒。
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.gateway.model_config import adapters
 from app.gateway.model_config import secrets as sec
 from app.gateway.model_config.refs import referenced_model_names
-from app.gateway.model_config.schemas import CAPABILITY_IMAGE, CAPABILITY_LLM, CAPABILITY_VIDEO, LLMParams, find_combo
+from app.gateway.model_config.schemas import CAPABILITY_ASR, CAPABILITY_FETCH, CAPABILITY_IMAGE, CAPABILITY_LLM, CAPABILITY_OCR, CAPABILITY_SEARCH, CAPABILITY_TTS, CAPABILITY_VIDEO, LLMParams, combo_pricing_provider, find_combo
 from app.gateway.video_gen.config import VideoGenConfig
 from deerflow.config.app_config import AppConfig
 from deerflow.config.model_config import ModelConfig
@@ -77,6 +81,50 @@ class RegistryBuildError(Exception):
         self.code = code
 
 
+#: 由分发工具在调用时按绑定解析的能力；对话模型走名册，生图 / 生视频走启动快照，都不在这里
+DISPATCH_CAPABILITIES: tuple[str, ...] = (CAPABILITY_TTS, CAPABILITY_ASR, CAPABILITY_OCR, CAPABILITY_SEARCH, CAPABILITY_FETCH)
+_DISPATCH_LABELS = {CAPABILITY_TTS: "语音合成绑定", CAPABILITY_ASR: "语音识别绑定", CAPABILITY_OCR: "文档识别绑定", CAPABILITY_SEARCH: "搜索绑定", CAPABILITY_FETCH: "抓取绑定"}
+
+
+def voice_namespace(preset: str | None, channel_id: str) -> str:
+    """渠道音色 id 的前缀：预设名（``qihu`` / ``volcengine``）；渠道没填预设时用 ``channel-<id 前 8 位>``。
+
+    与静态目录的 ``doubao:`` 前缀分开：看到前缀就知道这个音色属于哪条渠道，静态目录不因库里的绑定而变。
+    """
+    return preset or f"channel-{channel_id[:8]}"
+
+
+def channel_voice_id(namespace: str, speaker: str) -> str:
+    """``<前缀>:<音色 id>``；管理员已经连前缀一起填了就不重复加。"""
+    return speaker if speaker.startswith(f"{namespace}:") else f"{namespace}:{speaker}"
+
+
+@dataclass(frozen=True)
+class DispatchTarget:
+    """一条启用的工具类能力绑定折成的分发目标。
+
+    **``api_key`` 是解密后的凭据：只供运行时使用，不进日志 / 提醒 / 审计 / 响应，也不进 ``repr``。**
+    """
+
+    binding_id: str
+    name: str
+    capability: str
+    channel_id: str
+    channel_name: str
+    protocol_family: str
+    preset: str | None
+    base_url: str | None
+    api_key: str | None = field(repr=False, default=None)
+    upstream_model: str = ""
+    params: Mapping[str, Any] = field(default_factory=dict)
+    #: 上架与否只决定进不进用户侧选择器；没上架的也物化（管理员可能还在调，随时会上架）
+    visible_to_users: bool = False
+    #: 成本账本里的 provider 键；None = 这条绑定不进成本账本（无密钥的免费实现）
+    pricing_provider: str | None = None
+    #: TTS：用户侧的音色 id（``<前缀>:<音色 id>``）；其余能力为 None
+    voice_id: str | None = None
+
+
 @dataclass(frozen=True)
 class RegistrySnapshot:
     """进程内的不可变名册快照：读侧只读它，重建由 registry_clock 整体替换引用。"""
@@ -92,6 +140,8 @@ class RegistrySnapshot:
     media_restart_pending: bool = False
     #: 物化时跳过了什么（给管理页看；不含密钥值）
     warnings: tuple[str, ...] = ()
+    #: 能力 → 按优先级排好的分发目标（只含能用的；没有启用绑定的能力不出现）
+    capabilities: Mapping[str, tuple[DispatchTarget, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -293,6 +343,58 @@ def _build_video_gen(rows: _Rows, config: AppConfig, warnings: list[str]) -> dic
     return overrides
 
 
+def _build_capabilities(rows: _Rows, warnings: list[str]) -> dict[str, tuple[DispatchTarget, ...]]:
+    """启用的工具类绑定 → 按能力分组、组内按优先级排好的分发目标。"""
+    out: dict[str, list[DispatchTarget]] = {}
+    taken_voices: dict[str, str] = {}
+    ordered = sorted((binding for binding in rows.bindings if binding.capability in DISPATCH_CAPABILITIES and binding.enabled), key=lambda binding: (binding.capability, binding.priority, binding.id))
+    for binding in ordered:
+        label = _DISPATCH_LABELS[binding.capability]
+        channel = rows.channels.get(binding.channel_id)
+        if channel is None or not channel.enabled:
+            warnings.append(f"{label} {binding.name} 未生效：所属渠道已停用。")
+            continue
+        if find_combo(binding.capability, channel.protocol_family, channel.preset) is None:
+            warnings.append(f"{label} {binding.name} 未生效：渠道的协议族 × 预设已不支持这个能力。")
+            continue
+        adapter = adapters.lookup(channel.protocol_family, channel.preset)
+        if adapter is None:
+            warnings.append(f"{label} {binding.name} 未生效：协议族 {channel.protocol_family} × 预设 {channel.preset} 的调用尚未接入。")
+            continue
+        secret, reason = _resolve_secret(channel, rows.credentials.get(channel.id))
+        if secret is None and adapter.credential_required:
+            warnings.append(f"{label} {binding.name} 未生效：{reason}。")
+            continue
+        params = dict(binding.params_json or {})
+        voice_id = None
+        if binding.capability == CAPABILITY_TTS:
+            voice_id = channel_voice_id(voice_namespace(channel.preset, channel.id), binding.upstream_model)
+            owner = taken_voices.setdefault(voice_id, binding.name)
+            if owner != binding.name:
+                warnings.append(f"{label} {binding.name} 未生效：音色 id {voice_id} 已被绑定 {owner} 使用。")
+                continue
+        pricing_provider, _ = combo_pricing_provider(binding.capability, channel.protocol_family, channel.preset)
+        out.setdefault(binding.capability, []).append(
+            DispatchTarget(
+                binding_id=binding.id,
+                name=binding.name,
+                capability=binding.capability,
+                channel_id=channel.id,
+                channel_name=channel.name,
+                protocol_family=channel.protocol_family,
+                preset=channel.preset,
+                base_url=params.get("base_url") or channel.base_url,
+                api_key=secret,
+                upstream_model=binding.upstream_model,
+                params=params,
+                visible_to_users=bool(binding.visible_to_users),
+                pricing_provider=params.get("pricing_provider") or pricing_provider,
+                voice_id=voice_id,
+            )
+        )
+    return {capability: tuple(targets) for capability, targets in out.items()}
+
+
 def apply_video_gen(video_gen: VideoGenConfig, overrides: Mapping[str, Any]) -> VideoGenConfig:
     """把物化出的生图 / 生视频字段叠到 yaml 的 ``video_gen`` 段上（lifespan 构建 provider registry 之前调用一次）。"""
     return video_gen.model_copy(update=dict(overrides)) if overrides else video_gen
@@ -310,6 +412,7 @@ async def build_registry_snapshot(session_factory: async_sessionmaker[AsyncSessi
     warnings: list[str] = []
     models, fallbacks = _build_models(rows, config, warnings)
     video_gen = _build_video_gen(rows, config, warnings)
+    capabilities = _build_capabilities(rows, warnings)
     return RegistrySnapshot(
         version=rows.version,
         models=tuple(models),
@@ -317,7 +420,8 @@ async def build_registry_snapshot(session_factory: async_sessionmaker[AsyncSessi
         video_gen=video_gen,
         media_restart_pending=startup_video_gen is not None and dict(video_gen) != dict(startup_video_gen),
         warnings=tuple(warnings),
+        capabilities=capabilities,
     )
 
 
-__all__ = ["SLOT_FIELDS", "RegistryBuildError", "RegistrySnapshot", "apply_video_gen", "build_registry_snapshot"]
+__all__ = ["DISPATCH_CAPABILITIES", "SLOT_FIELDS", "DispatchTarget", "RegistryBuildError", "RegistrySnapshot", "apply_video_gen", "build_registry_snapshot", "channel_voice_id", "voice_namespace"]

@@ -717,7 +717,8 @@ async def test_forms_export_schema_and_enums(db, master_key: str) -> None:
     assert llm["params_schema"]["type"] == "object" and "modes" in llm["params_schema"]["properties"]
     assert forms["skill_export_env_names"] == ["QIHU_API_KEY", "VOLCENGINE_VOICE_ACCESS_KEY", "ASR_360_API_KEY"]
     by_family = {item["name"]: item["capabilities"] for item in forms["protocol_families"]}
-    assert by_family["sse_tts"] == [] and by_family["openai_chat"] == ["llm"], "未登记 adapter 的协议族不可建"
+    assert by_family["sse_tts"] == ["tts"] and by_family["json_search"] == ["search"] and by_family["openai_chat"] == ["llm"]
+    assert by_family["multipart_ocr"] == [], "未登记 adapter 的协议族不可建"
 
 
 async def test_registry_summary_reports_unpriced_and_source(db) -> None:

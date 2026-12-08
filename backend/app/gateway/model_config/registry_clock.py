@@ -24,7 +24,7 @@ from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.gateway.model_config.bootstrap import REGISTRY_SOURCE_DB, REGISTRY_SOURCE_DEGRADED, REGISTRY_SOURCE_YAML, seed_on_startup
-from app.gateway.model_config.materialize import RegistryBuildError, RegistrySnapshot, build_registry_snapshot
+from app.gateway.model_config.materialize import DispatchTarget, RegistryBuildError, RegistrySnapshot, build_registry_snapshot
 from deerflow.config.app_config import AppConfig, get_app_config
 from deerflow.config.registry_overlay import clear_fallback_resolver, clear_overlay_provider, set_fallback_resolver, set_overlay_provider
 from deerflow.persistence.model_channel.model import REGISTRY_VERSION_KEY, ModelRegistryMetaRow
@@ -115,6 +115,13 @@ def _overlay_provider(config: AppConfig) -> AppConfig | None:
     overlaid = config.model_copy(update={"models": list(snapshot.models)})
     _state.cache = (config, snapshot, overlaid)
     return overlaid
+
+
+def capability_targets(capability: str) -> tuple[DispatchTarget, ...]:
+    """某能力当前生效的分发目标（按优先级）。没有快照时为空：yaml 模式不起时钟、degraded 还没建成过，
+    这两种形态下都没有快照，分发工具也就不挂载。"""
+    snapshot = _state.snapshot
+    return snapshot.capabilities.get(capability, ()) if snapshot is not None else ()
 
 
 def _fallback_resolver(name: str) -> str | None:
@@ -303,6 +310,7 @@ __all__ = [
     "POLL_SECONDS",
     "PUBLIC_ERROR_LIMIT",
     "REGISTRY_SOURCE_ENV",
+    "capability_targets",
     "media_restart_pending",
     "refresh_if_stale",
     "registry_source",

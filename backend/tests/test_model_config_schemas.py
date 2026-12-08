@@ -81,7 +81,7 @@ class TestChannelShape:
         [
             ("nope", None, "unknown_protocol_family"),
             ("openai_chat", "nope", "unknown_preset"),
-            ("sse_tts", "qihu", "no_capability_for_channel"),
+            ("sse_tts", "volcengine", "no_capability_for_channel"),
             ("ark_async_task", "qihu", "no_capability_for_channel"),
             ("ark_async_task", None, "no_capability_for_channel"),
         ],
@@ -133,12 +133,12 @@ class TestValidateParams:
         assert validate_params("video", "qihu_unified", "qihu", {"provider": "seedance"})["provider"] == "seedance"
 
     def test_unregistered_combo_is_422(self) -> None:
-        """adapter 尚未落地的组合不允许建绑定。"""
+        """adapter 尚未落地的组合不允许建绑定（360 OCR 本期不接；SSE TTS 只在 360 预设下登记）。"""
         with pytest.raises(InvalidInput) as exc:
-            validate_params("tts", "sse_tts", "qihu", {})
+            validate_params("ocr", "json_asr", "qihu", {})
         assert exc.value.code == "unknown_combo"
         with pytest.raises(InvalidInput) as exc:
-            validate_params("search", "json_search", "qihu", {})
+            validate_params("tts", "sse_tts", "volcengine", {"gender": "female"})
         assert exc.value.code == "unknown_combo"
 
 
@@ -172,8 +172,11 @@ class TestFormSchemas:
         assert families["openai_chat"]["available"] is True
         assert families["openai_chat"]["capabilities"] == ["llm"]
         assert families["openspeech_tts"]["available"] is True
-        # 下列协议族的能力表里已声明，adapter 随批次 2 / 3 / 4 登记；登记前对前端不可建
-        for pending in ("sse_tts", "json_asr", "multipart_asr", "ws_asr", "multipart_ocr", "json_search", "json_fetch", "chat_browser"):
+        # 批次 2 登记了 360 的四个协议族
+        for family, capability in (("sse_tts", "tts"), ("json_asr", "asr"), ("json_search", "search"), ("chat_browser", "fetch")):
+            assert families[family]["available"] is True and families[family]["capabilities"] == [capability], family
+        # 下列协议族的能力表里已声明，adapter 随批次 3 / 4 登记；登记前对前端不可建
+        for pending in ("multipart_asr", "ws_asr", "multipart_ocr", "json_fetch"):
             assert families[pending]["available"] is False, pending
 
     def test_family_lists_buildable_presets(self) -> None:
