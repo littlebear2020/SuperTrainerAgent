@@ -315,7 +315,7 @@ async def test_different_frames_preview_concurrently_and_same_frame_dedupes(tmp_
 
     r1 = await regenerate_frame(req, "vc_conc", 3, RegenerateFrameRequest(mode="visual_only"))
     r2 = await regenerate_frame(req, "vc_conc", 3, RegenerateFrameRequest(mode="visual_only"))
-    assert r1["status"] == "started" and r2 == {"status": "already_running", "started_at": r1["started_at"]}
+    assert r1["status"] == "started" and r2 == {"status": "already_running", "op_id": r1["op_id"], "round": 1, "started_at": r1["started_at"], "mode": "visual_only"}  # 轮次协议 PR2：带在途那一轮的 op_id / round / mode
     assert _visual() == {_k("vc_conc", task_dir, 3)}
 
     counting.release.set()

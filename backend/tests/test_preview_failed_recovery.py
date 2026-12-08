@@ -1,9 +1,11 @@
 """Phase A: failed 任务的恢复入口——preview / preview-all / render 接受 failed。"""
 
 import json
+import re
 
 import pytest
 
+from app.gateway.video_gen.frame_rounds import RoundStart
 from app.gateway.video_gen.service import VideoGenService
 from app.gateway.video_gen.storyboard import ensure_frame_ids
 
@@ -89,7 +91,7 @@ async def test_preview_frame_accepts_failed(tmp_path, monkeypatch):
             return None
 
         async def _set_preview_state(self, task_id, fid, user_id, state, error=None, *, op_id):  # 路由派发前同步写 running（D2）；按帧 id
-            return "2026-12-04T00:00:00+00:00"
+            return RoundStart("2026-12-04T00:00:00+00:00", 1)  # 轮次协议 PR2：开轮后的 RoundStart
 
     async def _no_bg(*a):
         return None
@@ -97,7 +99,9 @@ async def test_preview_frame_accepts_failed(tmp_path, monkeypatch):
     monkeypatch.setattr(vg, "_preview_frame_bg", _no_bg)
     vg._preview_inflight.clear()
     result = await vg.preview_frame_visual(_make_request(_Svc()), "vg_fail2", 0)
-    assert result == {"status": "started", "started_at": "2026-12-04T00:00:00+00:00"}
+    # 轮次协议 PR2：202 带本轮 op_id（服务端生成的 uuid4().hex）/ round
+    assert {k: v for k, v in result.items() if k != "op_id"} == {"status": "started", "round": 1, "started_at": "2026-12-04T00:00:00+00:00"}
+    assert re.fullmatch(r"[0-9a-f]{32}", result["op_id"])
     vg._preview_inflight.clear()
 
 

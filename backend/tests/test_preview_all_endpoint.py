@@ -165,7 +165,7 @@ async def test_preview_all_bg_skips_prefilled_frames(tmp_path):
         def __init__(self):
             self.generated = []
 
-        async def _generate_frame_preview(self, task_id, fid, user_id, *, op_id):  # 按帧 id + 本轮 op_id
+        async def _generate_frame_preview(self, task_id, fid, user_id, *, op_id, open_round_on_terminal=False):  # 按帧 id + 本轮 op_id；批量在终态开轮（轮次协议 PR2）
             self.generated.append(fid)
             return "http://x/gen.png"
 
@@ -202,7 +202,7 @@ async def test_preview_all_bg_skips_inflight_frames(tmp_path):
         def __init__(self):
             self.generated = []
 
-        async def _generate_frame_preview(self, task_id, fid, user_id, *, op_id):  # 按帧 id + 本轮 op_id
+        async def _generate_frame_preview(self, task_id, fid, user_id, *, op_id, open_round_on_terminal=False):  # 按帧 id + 本轮 op_id；批量在终态开轮（轮次协议 PR2）
             self.generated.append(fid)
             return "http://x/gen.png"
 
@@ -236,7 +236,7 @@ async def test_preview_all_bg_runs_concurrently(tmp_path):
     class _Svc:
         _storage_dir = str(tmp_path)
 
-        async def _generate_frame_preview(self, task_id, fid, user_id, *, op_id):  # 按帧 id + 本轮 op_id
+        async def _generate_frame_preview(self, task_id, fid, user_id, *, op_id, open_round_on_terminal=False):  # 按帧 id + 本轮 op_id；批量在终态开轮（轮次协议 PR2）
             in_flight["n"] += 1
             in_flight["max"] = max(in_flight["max"], in_flight["n"])
             await asyncio.sleep(0.02)
@@ -277,12 +277,12 @@ async def test_preview_all_bg_failure_writes_preview_error(tmp_path):
         def __init__(self):
             self.errors = []
 
-        async def _generate_frame_preview(self, task_id, fid, user_id, *, op_id):
+        async def _generate_frame_preview(self, task_id, fid, user_id, *, op_id, open_round_on_terminal=False):
             if fid == ids[0]:
                 raise RuntimeError("ark 429")
             return "http://x/ok.png"
 
-        async def _write_preview_error(self, task_id, fid, user_id, exc, *, op_id):
+        async def _write_preview_error(self, task_id, fid, user_id, exc, *, op_id, open_round_on_terminal=False):
             self.errors.append((fid, str(exc)))
 
     ids = _frame_ids(task_dir)
@@ -327,7 +327,7 @@ async def test_preview_all_bg_reads_storyboard_once(tmp_path, monkeypatch):
         def __init__(self):
             self.generated = []
 
-        async def _generate_frame_preview(self, task_id, fid, user_id, *, op_id):  # 按帧 id + 本轮 op_id
+        async def _generate_frame_preview(self, task_id, fid, user_id, *, op_id, open_round_on_terminal=False):  # 按帧 id + 本轮 op_id；批量在终态开轮（轮次协议 PR2）
             self.generated.append(fid)
             return "http://x/gen.png"
 
@@ -358,7 +358,7 @@ async def test_preview_all_bg_snapshot_failure_aborts_clean(tmp_path, mode):
         def __init__(self):
             self.generated = []
 
-        async def _generate_frame_preview(self, task_id, fid, user_id, *, op_id):  # 按帧 id + 本轮 op_id
+        async def _generate_frame_preview(self, task_id, fid, user_id, *, op_id, open_round_on_terminal=False):  # 按帧 id + 本轮 op_id；批量在终态开轮（轮次协议 PR2）
             self.generated.append(fid)
             return "http://x/gen.png"
 

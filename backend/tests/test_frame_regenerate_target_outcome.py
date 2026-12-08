@@ -446,7 +446,7 @@ async def test_route_writes_running_before_dispatch_and_returns_started_at(tmp_p
         assert f["regen_state"] == "running" and f["regen_state_at"] == r1["started_at"]
         assert f["visual_committed"] is False
         r2 = await regenerate_frame(_make_route_request(svc), "vg_rt2", 1)
-        assert r2 == {"status": "already_running", "started_at": r1["started_at"]}
+        assert r2 == {"status": "already_running", "op_id": r1["op_id"], "round": 1, "started_at": r1["started_at"], "mode": "all"}  # 轮次协议 PR2：带在途那一轮的 op_id / round / mode
         assert _frame(task_dir, 1)["regen_state_at"] == r1["started_at"], "bg 不得重复刷新 regen_state_at"
         gate.set()
         await _await_bg("vg_rt2", 1)
@@ -1187,7 +1187,7 @@ async def test_already_running_with_stale_snapshot_rereads_started_at(tmp_path, 
 
         monkeypatch.setattr(svc, "_frame_ids_ready", _stale_first)
         r = await regenerate_frame(_make_route_request(svc), "vg_stale_snap", 1)
-        assert r == {"status": "already_running", "started_at": "2026-11-29T12:00:00.123456+00:00"}
+        assert r == {"status": "already_running", "op_id": "0" * 32, "round": None, "started_at": "2026-11-29T12:00:00.123456+00:00"}  # op_id / round 取自条目
     finally:
         gate.set()
         await bg_task

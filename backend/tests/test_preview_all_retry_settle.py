@@ -165,8 +165,8 @@ async def test_one_does_not_write_per_frame_state(tmp_path):
     # 空提示词帧的跳过态写入完成后再断言（不靠 sleep 猜时序）
     written = asyncio.Event()
 
-    async def _spy_write_error(task_id, fid, user_id, exc, *, op_id):
-        await orig_write_error(task_id, fid, user_id, exc, op_id=op_id)
+    async def _spy_write_error(task_id, fid, user_id, exc, *, op_id, open_round_on_terminal=False):
+        await orig_write_error(task_id, fid, user_id, exc, op_id=op_id, open_round_on_terminal=open_round_on_terminal)
         if fid == frame_id(task_dir, 1):  # 帧身份计划 PR1b：写回按帧 id
             written.set()
 

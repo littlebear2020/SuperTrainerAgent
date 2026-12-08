@@ -53,7 +53,7 @@ async def test_preview_all_bg_sets_accounting_context(tmp_path):
     class _Svc:
         _storage_dir = str(tmp_path)
 
-        async def _generate_frame_preview(self, task_id, fid, user_id, *, op_id):
+        async def _generate_frame_preview(self, task_id, fid, user_id, *, op_id, open_round_on_terminal=False):
             ctx = get_llm_accounting_context()
             seen["ctx"] = (ctx.task_id, ctx.user_id, ctx.domain) if ctx else None
 

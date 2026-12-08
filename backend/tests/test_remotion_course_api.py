@@ -22,6 +22,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.gateway.routers.video_gen import router
+from app.gateway.video_gen.frame_rounds import RoundStart
 from app.gateway.video_gen.schemas import CreateVideoRequest
 from app.gateway.video_gen.service import VideoGenService
 from app.gateway.video_gen.storyboard import ensure_frame_ids
@@ -416,7 +417,7 @@ def _regen_app(tmp_path, *, frames, task_type="remotion_course", task_status="re
     mock_svc._storage_dir = str(storage_root)
     mock_svc._active_tasks = {}
     mock_svc._expire_stale_running_state = AsyncMock()
-    mock_svc._set_regen_state = AsyncMock(return_value="2026-11-29T00:00:00+00:00")  # 路由派发前同步写 running（2026-11-29）
+    mock_svc._set_regen_state = AsyncMock(return_value=RoundStart("2026-11-29T00:00:00+00:00", 1))  # 路由派发前同步写 running 并开轮（2026-11-29 / 帧身份计划 D5）
 
     # 帧身份计划 PR1b：入口先读出帧 id 快照——夹具已带 id，用真实现（已齐 → 只读盘、不取写锁）
     async def _frame_ids_ready(task_dir_, *, guard=None):
