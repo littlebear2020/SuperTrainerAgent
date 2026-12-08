@@ -1,8 +1,13 @@
-"""video-gen 与 voice-twin 共用的字节直连音色目录。"""
+"""video-gen 与 voice-twin 共用的字节直连音色目录。
+
+这里只有静态的 4 条内置豆包音色（``VoiceProvider`` 是闭合类型，不扩）。库里的 TTS 绑定以「渠道音色」的身份进
+合并视图 ``orchestration.voices.list_voices()``，准入在 :func:`ensure_voice_id_supported` 里一并认。
+"""
 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -70,8 +75,15 @@ CURATED_VOICES: list[CatalogVoice] = [
 _CATALOG_BY_ID: dict[str, CatalogVoice] = {voice.id: voice for voice in CURATED_VOICES}
 
 
-def get_catalog_voice(voice_id: str) -> CatalogVoice | None:
-    return _CATALOG_BY_ID.get(voice_id)
+def get_catalog_voice(voice_id: str) -> CatalogVoice | Mapping[str, str] | None:
+    """目录里的一条：内置豆包音色是 ``CatalogVoice``；渠道音色是五键 dict（``provider`` 是渠道前缀）；都不是返回 None。"""
+    static = _CATALOG_BY_ID.get(voice_id)
+    if static is not None:
+        return static
+    from app.gateway.model_config.tts_bridge import channel_voice_as_dict, channel_voice_target
+
+    target = channel_voice_target(voice_id)
+    return channel_voice_as_dict(target) if target is not None else None
 
 
 def is_retired_voice_id(voice_id: str | None) -> bool:
@@ -88,3 +100,13 @@ def ensure_voice_id_supported(voice_id: str | None) -> None:
 
         if voice_id not in visible_doubao_voice_ids():
             raise ValueError("该字节音色不在当前目录或白名单内，请改选可用音色")
+        return
+    # 渠道音色：绑定启用且已上架才可用。形状像渠道音色、名册里却找不到（绑定被停用了）也在这里说清楚，
+    # 不等到了合成那一步才报「不支持的音色」；完全陌生的 id 照旧不拦，与原来一致
+    from app.gateway.model_config.tts_bridge import channel_voice_target, looks_like_channel_voice
+
+    target = channel_voice_target(voice_id)
+    if target is not None and not target.visible_to_users:
+        raise ValueError("该渠道音色未上架，请改选可用音色")
+    if target is None and looks_like_channel_voice(voice_id):
+        raise ValueError("该渠道音色已停用或不存在，请改选可用音色")
