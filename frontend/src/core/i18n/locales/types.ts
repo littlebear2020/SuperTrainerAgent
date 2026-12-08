@@ -421,6 +421,10 @@ export interface Translations {
     externalCallsTabImage: string;
     externalCallsTabVideo: string;
     externalCallsTabTts: string;
+    externalCallsTabSearch: string;
+    externalCallsTabFetch: string;
+    externalCallsTabOcr: string;
+    externalCallsTabAsr: string;
     costChartReal: string;
     costChartEstimated: string;
     // Media pricing section

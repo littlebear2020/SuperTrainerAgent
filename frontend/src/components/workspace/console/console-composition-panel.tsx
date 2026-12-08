@@ -10,6 +10,7 @@ import {
   formatCost,
   formatInteger,
 } from "@/core/console/format";
+import { mediaTypeLabel } from "@/core/console/media-types";
 import type {
   ConsoleExternalCallsResponse,
   ConsoleUsage,
@@ -186,13 +187,7 @@ export function ConsoleCompositionPanel({
                   className="flex items-baseline justify-between gap-2 text-xs"
                 >
                   <span className="font-medium">
-                    {row.media_type === "image"
-                      ? c.externalCallsTabImage
-                      : row.media_type === "video"
-                        ? c.externalCallsTabVideo
-                        : row.media_type === "tts"
-                          ? c.externalCallsTabTts
-                          : row.media_type}
+                    {mediaTypeLabel(row.media_type, c)}
                   </span>
                   <span className="text-muted-foreground tabular-nums">
                     {formatCompactNumber(row.calls)} {c.callsSuffix}

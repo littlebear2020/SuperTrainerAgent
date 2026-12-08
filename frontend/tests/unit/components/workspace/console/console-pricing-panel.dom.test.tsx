@@ -442,6 +442,40 @@ describe("A3 console-pricing-panel", () => {
     expect(payload.pricing[0]).not.toHaveProperty("source");
   });
 
+  // ⑩ model-config：名册接进来的四种媒体类型在价目行里显示类型名称
+  it("media pricing rows of the registry types show labels, not raw types", async () => {
+    const cases: Array<
+      [provider: string, mediaType: string, unit: string, label: string]
+    > = [
+      ["ddg", "search", "per_request", "Search"],
+      ["jina", "fetch", "per_page", "Fetch"],
+      ["deepseek", "ocr", "per_request", "OCR"],
+      ["qihu", "asr", "per_second", "Transcription"],
+    ];
+    mockFetchMediaPricing.mockResolvedValue({
+      pricing: cases.map(([provider, media_type, unit]) => ({
+        provider,
+        model_id: null,
+        media_type,
+        unit,
+        unit_price: 0.01,
+        currency: "CNY",
+        updated_at: null,
+        updated_by: "",
+        source: "db",
+      })),
+    });
+    await renderPanel(true);
+
+    for (const [provider, , unit, label] of cases) {
+      const row = container.querySelector(
+        `[data-testid^="media-pricing-row-${provider}:"]`,
+      );
+      expect(row?.textContent, provider).toContain(label);
+      expect(row?.textContent).toContain(unit);
+    }
+  });
+
   // ⑨ C2 (2026-08-27 成本可信化): model_id 行内显示/编辑（空=默认行）
   it("model-level row renders model id with distinct testid", async () => {
     mockFetchMediaPricing.mockResolvedValue({

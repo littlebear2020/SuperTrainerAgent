@@ -585,6 +585,110 @@ describe("C6/C6b console redesign", () => {
     expect(tfootCalls()).toContain("10");
   });
 
+  it("search/fetch/OCR/ASR calls get their own tabs, labels and filter (model-config)", async () => {
+    // 名册接进来的四种能力也记进 external_api_calls：成本页要筛得出、显示得出
+    apiFns.fetchConsoleExternalCalls.mockResolvedValue({
+      total_calls: 12,
+      by_provider: [
+        {
+          provider: "ddg",
+          calls: 5,
+          cost_real: null,
+          cost_estimated: 0,
+          cost: 0,
+          priced: true,
+          unit: "per_request",
+          media_type: "search",
+        },
+        {
+          provider: "qihu_tts",
+          calls: 4,
+          cost_real: 0.2,
+          cost_estimated: 0,
+          cost: 0.2,
+          priced: true,
+          unit: "per_char",
+          media_type: "tts",
+        },
+        {
+          provider: "deepseek",
+          calls: 2,
+          cost_real: null,
+          cost_estimated: 0.1,
+          cost: 0.1,
+          priced: true,
+          unit: "per_request",
+          media_type: "ocr",
+        },
+        {
+          provider: "qihu",
+          calls: 1,
+          cost_real: null,
+          cost_estimated: 0.3,
+          cost: 0.3,
+          priced: true,
+          unit: "per_second",
+          media_type: "asr",
+        },
+      ],
+      by_date: [],
+      by_type: [
+        { media_type: "search", calls: 5, cost: 0 },
+        { media_type: "fetch", calls: 0, cost: null },
+        { media_type: "tts", calls: 4, cost: 0.2 },
+        { media_type: "ocr", calls: 2, cost: 0.1 },
+        { media_type: "asr", calls: 1, cost: 0.3 },
+      ],
+      unpriced_calls: 0,
+      scope,
+    });
+    const page = await renderPage();
+    await clickTab(page, "cost");
+
+    // 构成区「按类型」
+    await act(async () => {
+      page
+        .querySelector<HTMLElement>('[data-testid="composition-tab-type"]')!
+        .click();
+    });
+    const byType = page.querySelector('[data-testid="composition-type"]');
+    for (const label of ["Search", "Fetch", "OCR", "Transcription"]) {
+      expect(byType?.textContent).toContain(label);
+    }
+
+    // 外部调用面板挂在构成区「按服务」下
+    await act(async () => {
+      page
+        .querySelector<HTMLElement>('[data-testid="composition-tab-provider"]')!
+        .click();
+    });
+    for (const tab of ["search", "fetch", "ocr", "asr"]) {
+      expect(
+        page.querySelector(`[data-testid="external-calls-tab-${tab}"]`),
+        tab,
+      ).not.toBeNull();
+    }
+    const panel = page.querySelector<HTMLElement>(
+      '[data-testid="external-calls-panel"]',
+    )!;
+    await act(async () => {
+      page
+        .querySelector<HTMLElement>(
+          '[data-testid="external-calls-tab-search"]',
+        )!
+        .click();
+    });
+    const rows = Array.from(panel.querySelectorAll("tbody tr")).map(
+      (tr) => tr.textContent ?? "",
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toContain("ddg");
+    expect(rows[0], "类型列显示名称，不是裸的 search").toContain("Search");
+    expect(
+      panel.querySelector<HTMLElement>("tfoot td:nth-child(3)")!.textContent,
+    ).toContain("5");
+  });
+
   it("estimated values carry the * marker and the legend names it (C4/C6)", async () => {
     const page = await renderPage();
     await clickTab(page, "cost");
