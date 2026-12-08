@@ -565,9 +565,13 @@ export function ModelConfigNotices({
   const { t } = useI18n();
   const c = t.console;
   const registryQuery = useModelConfigRegistry(enabled);
-  const registry = registryQuery.data;
+  // 读失败时 React Query 仍留着上一次的 data：那份快照已经不代表现状，「读不到」之外一概不再提示
+  const failed = registryQuery.isError;
+  const registry = failed ? undefined : registryQuery.data;
   const unpriced = registry?.unpriced_bindings?.length ?? 0;
   const seedWarnings = registry?.seed?.warnings ?? [];
+  // 物化提醒与首次导入提醒是后端拼好的中文句子（带注册名等运行期信息），不走 i18n——
+  // 与本控制台其余「网关返回的说明」同一取舍；改成结构化 code + params 的事记在 findings-backlog
   const materializeWarnings = registry?.materialize_warnings ?? [];
   const registryError = registry?.registry_error ?? null;
   const degraded = registry?.registry_source === "yaml-degraded";
@@ -584,7 +588,7 @@ export function ModelConfigNotices({
     <div className="flex flex-col gap-2" data-testid="mc-notices">
       {registryQuery.isError || registry ? (
         <SourceNotice
-          failed={registryQuery.isError}
+          failed={failed}
           degraded={degraded}
           fromYaml={registry?.registry_source === "yaml"}
           reason={reason}
