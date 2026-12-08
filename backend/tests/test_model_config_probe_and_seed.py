@@ -9,6 +9,7 @@ seed 的运行时物化在批次 1b；这里只断言落库形态。
 
 from __future__ import annotations
 
+import asyncio
 import os
 import secrets as pysecrets
 import time
@@ -128,6 +129,31 @@ async def test_probe_daily_limit_counts_todays_audit_rows(store: ModelConfigStor
     assert (exc.value.status, exc.value.code) == (429, "probe_daily_limit")
     other = await _channel(store, "other")
     await store.check_probe_allowed(other["id"], now=1000.0)  # 上限按渠道各算各的
+
+
+async def test_concurrent_probe_checks_admit_exactly_one(store: ModelConfigStore) -> None:
+    """限流是「先查后写」：冷却时间戳要到查完日计数（一次 await）之后才落，两个并发请求都会读到
+    「没探过」而双双放行。校验与占位必须原子——同一渠道并发 4 个请求，只放行 1 个。"""
+    store_mod.reset_probe_cooldowns()
+    channel = await _channel(store)
+    results = await asyncio.gather(*(store.check_probe_allowed(channel["id"]) for _ in range(4)), return_exceptions=True)
+    passed = [result for result in results if not isinstance(result, BaseException)]
+    rejected = [result for result in results if isinstance(result, BaseException)]
+    assert len(passed) == 1, f"只应放行一个，实际放行 {len(passed)} 个"
+    assert {error.code for error in rejected} == {"probe_cooldown"}
+
+
+async def test_a_rejected_probe_check_leaves_no_cooldown_behind(store: ModelConfigStore) -> None:
+    """日上限拒掉的请求不留冷却占位：否则上限回落后（跨日、或只是库抖动）管理员还要白等 10 秒。"""
+    store_mod.reset_probe_cooldowns()
+    channel = await _channel(store)
+    day_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    for _ in range(PROBE_DAILY_LIMIT):
+        await _probe_audit_row(channel["id"], at=day_start + timedelta(minutes=5))
+    with pytest.raises(ModelConfigError) as exc:
+        await store.check_probe_allowed(channel["id"], now=100.0)
+    assert exc.value.code == "probe_daily_limit"
+    assert channel["id"] not in store_mod._PROBE_LAST
 
 
 @pytest.fixture()

@@ -85,6 +85,20 @@ SEED_ACTOR = "seed"
 _PROBE_LAST: dict[str, float] = {}
 
 
+class _NoCooldown:
+    """占位前这个渠道没有冷却读数的标记（``None`` 不能用：读数本身可能是 0.0）。"""
+
+
+_NO_COOLDOWN = _NoCooldown()
+
+
+def _restore_cooldown(channel_id: str, reserved: float | _NoCooldown) -> None:
+    if isinstance(reserved, _NoCooldown):
+        _PROBE_LAST.pop(channel_id, None)
+    else:
+        _PROBE_LAST[channel_id] = reserved
+
+
 #: 这些能力的 ``upstream_model`` 是显示标签而不是要发给上游的模型 / 音色 id
 _LABEL_UPSTREAM_MODEL_CAPABILITIES = frozenset({CAPABILITY_SEARCH, CAPABILITY_FETCH})
 
@@ -850,15 +864,23 @@ class ModelConfigStore:
         last = _PROBE_LAST.get(channel_id)
         if last is not None and moment - last < PROBE_COOLDOWN_SECONDS:
             raise ModelConfigError(429, "probe_cooldown", f"该渠道 {PROBE_COOLDOWN_SECONDS:g} 秒内已探活过，请稍后再试。")
-        # 日界取 UTC：审计行的 created_at 是按 UTC 墙钟落库的，取本地零点会让比较的墙钟错出一个时区
-        day_start = (clock or datetime.now(UTC)).replace(hour=0, minute=0, second=0, microsecond=0)
-        async with self._sf() as session:
-            count = await session.scalar(
-                sa.select(sa.func.count()).select_from(ModelConfigAuditRow).where(ModelConfigAuditRow.action == PROBE_ACTION, ModelConfigAuditRow.channel_id == channel_id, ModelConfigAuditRow.created_at >= day_start)
-            )
-        if (count or 0) >= PROBE_DAILY_LIMIT:
-            raise ModelConfigError(429, "probe_daily_limit", f"该渠道今日探活已达上限（{PROBE_DAILY_LIMIT} 次）。")
+        # 先占位再查日计数：查库要 await，事件循环会切走，并发的请求都在「时间戳还没落」的时候读到「没探过」。
+        # 占位在任何 await 之前落下去，同一渠道的并发请求在这里就被冷却挡住。被拒（日上限 / 查库出错）时还回去。
+        reserved = _PROBE_LAST.get(channel_id, _NO_COOLDOWN)
         _PROBE_LAST[channel_id] = moment
+        try:
+            # 日界取 UTC：审计行的 created_at 是按 UTC 墙钟落库的，取本地零点会让比较的墙钟错出一个时区
+            day_start = (clock or datetime.now(UTC)).replace(hour=0, minute=0, second=0, microsecond=0)
+            async with self._sf() as session:
+                count = await session.scalar(
+                    sa.select(sa.func.count()).select_from(ModelConfigAuditRow).where(ModelConfigAuditRow.action == PROBE_ACTION, ModelConfigAuditRow.channel_id == channel_id, ModelConfigAuditRow.created_at >= day_start)
+                )
+        except BaseException:
+            _restore_cooldown(channel_id, reserved)
+            raise
+        if (count or 0) >= PROBE_DAILY_LIMIT:
+            _restore_cooldown(channel_id, reserved)
+            raise ModelConfigError(429, "probe_daily_limit", f"该渠道今日探活已达上限（{PROBE_DAILY_LIMIT} 次）。")
 
     async def record_probe(
         self,
