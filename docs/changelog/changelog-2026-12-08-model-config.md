@@ -94,6 +94,12 @@
 24. **能力面板的表单带会话号**：「保存后探活」是建 → 探 → 启用的异步链，回调回来时管理员可能已切到别的能力、开了另一张表单。每次打开 / 关闭表单会话号 +1，回调只关自己那张表单，请求本身照常走完（绑定不会因为切了页签停在停用）。渠道面板没有异步链（一步一个请求），未做同样处理，登记 backlog。
 25. **端点缺失是输入错误，不是探活失败**：渠道与绑定都没填 `base_url` 时探针回 422 `missing_base_url`，在冷却校验之前拒绝——不占冷却额度、不落探活结论。`ModelConfigError` 一律不在探针入口被兜底吞掉。
 26. **探活落结论不抬绑定的乐观锁版本戳**：探活写的是它自己的三列（`probe_status` / `probe_at` / `last_probe_error`），是系统写入而不是管理员的编辑。「保存后探活 → 通过才启用」拿的是创建时返回的 `version`，探活若 +1，这条三步都成功的流程合起来必然 409（评审第 3 轮抓到的真缺陷）。管理员的 PATCH 不碰探活列，两边互不覆盖。
+27. **渠道名是显示名，允许中间带空白**（「OpenAI 兼容网关」「Jina Reader」），首尾空白自动去掉；`search` / `fetch` 的 `upstream_model` 同样按显示标签放行空白——这两类工具没有模型要发给上游，seed 写进去的就是渠道名。要发给上游的模型与音色 id 仍然禁止空白。起因是评审第 4 轮：seed 不走写入口校验，落库的「Jina Reader」过不了之后任何一次 PATCH 的校验，这些渠道与工具绑定导入后连切启停都 422。没有选择「让 seed 改写不含空白的名字」：那救不了已经 seed 过的库（seed 只跑一次），也会让管理员连「OpenAI 兼容网关」这种最自然的名字都填不进去。
+28. **`token` 只在作为字段名的最后一段时才算密钥**（`token` / `access_token` / `refresh_token` / `auth-token` 命中，`token_budget` / `max_tokens` / `num_tokens` 不命中），另加 `apikey` 段；分段同时按下划线与连字符（`x-api-key`）。直接把 `token` 放进段集合会误伤预算、计数参数——这两类普通参数在 1a 就有用例钉着。前端 `SECRET_SEGMENTS` 逐项镜像。
+29. **不足四位的密钥，末四位固定掩码**：`secret_last4` 是普通列，会回给前端、进审计；短密钥的「末四位」就是整个值。没有按意见加「过短直接 422」：真实密钥没有这么短的，拒绝规则只会挡住测试里的占位串，不解决泄露。
+30. **探活限流先占冷却、再查日计数，不加锁**：冷却时间戳原先要等查完日计数（一次 await）才落，同一渠道的并发请求都读到「没探过」而双双放行。现在占位在任何 await 之前同步写入，并发的请求在这一步就被冷却挡住；被拒（日上限、查库出错）时把占位还回去，不让人白等 10 秒。没用 `asyncio.Lock`：效果等价，还省掉锁跨事件循环的绑定问题。在途探活的审计行要等探完才落，日上限仍可能被「不同渠道同时在途」超出极少量——上限是按渠道各算各的，实际影响可忽略。
+31. **编辑当前系统默认的绑定时「系统默认」开关锁死**：后端不允许直接摘掉默认（要先把默认改到另一条启用的绑定），表单里能取消勾选的话，取消再保存会让整次保存连同其他修改一起被拒。开关禁用、提交恒为 `true`，与行内「设为默认」按钮的口径一致。
+32. **切换渠道预设时端点跟着走**：端点仍是「上一个预设带出来的默认值」时换成新预设的默认值（切到「不限预设」则清空），管理员手填过的不动。鉴权方式照旧跟随预设，不再出现「A 的端点 + B 的鉴权方式」。
 
 ### 与计划的偏差
 
@@ -193,6 +199,25 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 
 对应提交：`1b5b7ed9`（后端探活版本戳）、`3520c836`（前端两条）。
 
+### 第 4 轮处置（PR #105 推送后的自动评审，2026-12-09）
+
+第 3 轮的修复推送后评审自动重跑了一轮，8 条意见：1 条标 `critical`、7 条标 `medium`。按「第 3 轮起只修 high」的口径，这一轮本可以只核实、不改；实际处置是 **1 条婉拒、6 条修、1 条婉拒**——修的那 6 条都在底座层、成本都低，而且其中一条比评审描述的更严重。
+
+| 意见 | 位置 | 核实 | 处置 |
+|---|---|---|---|
+| 迁移把同一批 `sa.Column` 实例传给三次 `create_table`：第二张表会抛 `Column object already assigned to Table`，迁移中断、库停在半迁移状态（标 `critical`） | `s2b3c4d5e6f7_add_model_channel_tables.py` | **不成立**。SQLAlchemy 2.0.49 全包没有这条检查（`grep` 不到这个报错字符串）；用同一批 Column 实例连建三张表的临时复现成功；真实迁移的 12 条用例（上一 head → 本 revision、幂等、两条建表路径逐列对比）全绿 | 不改，PR 上带证据回复 |
+| **seed 出来的渠道改不了**：渠道名含空白，而 `_validate_channel` 禁止空白，之后任何一次 PATCH 都被 422 拒 | `store.py` seed / `_validate_channel` | **成立，且比描述的更深**。带空白的只有「Jina Reader」这一条（「火山方舟」「自定义网关」本身不含空白），但它同时是工具绑定的 `upstream_model`，`_validate_binding` 也禁止空白——渠道和绑定两边都改不了，连切启停都 422 | 渠道名与 `search` / `fetch` 的 `upstream_model` 按显示名放行空白（决定 27）；补 store 与 seed 两层用例 |
+| `token` 不在密钥段集合里，`access_token` 这类字段被当普通参数放行，明文能写进绑定参数 | `secrets.py` `_SECRET_SEGMENTS` | 成立。但不能照建议直接把 `token` 加进集合：`token_budget` 这类预算参数在 1a 就有用例钉着必须是普通参数 | `token` 只在末段才算密钥，补 `apikey` 段与连字符分段；前端镜像同步（决定 28） |
+| `secret_last4` 对不足四位的密钥回显整个值 | `secrets.py` `last4` | 成立（既有用例还把 `last4("ab") == "ab"` 钉成了预期） | 固定掩码（决定 29） |
+| 探活限流是先查后写：并发的多个请求都能在冷却时间戳落下之前通过校验 | `store.py` `check_probe_allowed` | 成立（复现：同一渠道并发 4 个请求放行 4 个） | 先占位再查库（决定 30） |
+| 编辑系统默认的绑定时取消勾选「系统默认」，后端恒抛 `system_default_required`，整次保存失败 | `console-capabilities-panel.tsx` | 成立 | 开关锁死（决定 31） |
+| 行内回退下拉没有阻止 A→B→A 的回退环，运行时回退可能死循环 | `console-capabilities-panel.tsx` | 现象成立，**后果不成立**：批次 1b 的回退包裹层只走一跳——经回退用到的模型不再看它自己的回退（`test_mutual_fallback_is_one_hop_not_a_loop` 钉着），互指不会成环 | 不改，PR 上说明；后端加环校验登记 backlog |
+| 切换预设时端点只在为空时才带出新预设的默认值，鉴权方式却无条件覆盖，留下「A 的端点 + B 的鉴权方式」 | `console-channels-panel.tsx` | 成立 | 端点跟着预设走，手填过的不动（决定 32） |
+
+**这一轮暴露的测试盲区**：seed 的用例只断言「落库形态」，没有一条在 seed 之后走写入口。seed 是绕过校验直接落库的唯一入口，它写出的每一个值都应当过得了之后 PATCH 的校验——新增的 `test_seeded_tool_channel_and_binding_stay_editable` 就是这条不变式的守卫。
+
+对应提交：`1fa3c970`（名字规则）、`6cbc01f9`（密钥段与末四位）、`1fd9e78e`（探活限流）、`5e390d43`（系统默认开关）、`2bad504d`（切预设）。
+
 ### RED 清单
 
 - 迁移 / schemas / secrets / refs / store / seed / 路由：先写用例、确认红了再实现。路由测试首跑是收集错误（模块尚不存在），实现后转绿（现 67 条）。
@@ -204,6 +229,7 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 - 正式评审第 1 轮：后端新增 4 条、前端新增 8 条用例。seed 两条红的时候分别抛 `UNIQUE constraint failed: model_registry_baseline.name` 与 `UNIQUE constraint failed: capability_bindings.channel_id, capability_bindings.upstream_model`；把分渠道扩到三个注册名后又红了一次（同一个唯一索引，`if` 只够两个）；前端 7 条 DOM 用例首跑全红，断言失败原因逐条对得上意见（`expected false to be true` ×4、`expected 'openai_chat' to be 'sse_tts'`、PATCH 体缺 `enabled: false`）。「PATCH 清空参数」那条前端单测是钉现状的守卫，本来就把绿（对应的整体替换行为早有后端用例）。
 - 正式评审第 2 轮：后端新增 4 条、前端新增 6 条用例，首跑全红。后端 `DID NOT RAISE` ×3 + `assert (200 == 422)`（响应体里是 `探针执行失败：InvalidInput: 渠道没有默认端点…`）；其中日上限那条是在 `TZ=Asia/Shanghai` 下红的，印证了时区分析。前端 6 条的断言失败逐条对得上意见（`toast.success` 未调用、表单没关、别的能力的表单被关、按钮未禁用、`description` 丢失）。
 - 正式评审第 3 轮：后端新增 1 条、前端新增 2 条用例，首跑全红。三步流程那条红的时候回的是 `409 version_conflict`（`current_version: 2`）；新建渠道那条提交体里是 `protocol_family: ""`；密钥段那条红在 `access-key: expected true to be false`。
+- 第 4 轮：后端新增 7 个测试函数（其中 2 个是参数化的，共 15 个新用例），另有 2 条既有用例改了口径（`last4("ab")` 与 `find_secret_keys` 的路径清单），首跑 `16 failed`：密钥段 12 条全是 `assert False is True`（其中短密钥那条是 `assert 'ab' == '***'`），渠道名与工具标签两条抛 `渠道名不能为空、不能含空白` / `上游模型 / 音色 id 不能为空、不能含空白`，并发探活那条是 `只应放行一个，实际放行 4 个`；「seed 之后还能改」那条第一次红在夹具（没设 `JINA_TEST_KEY`），补上夹具后红在 `update_channel` 的 `invalid_name`。前端新增 2 条 DOM 用例，首跑 `2 failed`：预设那条 `expected 'https://api.360.cn/v1' to be 'https://ark.example/api/v3'`，默认开关那条 `expected false to be true`（`disabled`）；schema-form 那条是改口径（`x-api-key` 由「不命中」改为「命中」）。
 
 ## 验收记录
 
@@ -265,6 +291,16 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 - 既有控制台套件 `tests/unit/core/console` + `tests/unit/components/workspace/console` → `Test Files 17 passed (17)` / `Tests 205 passed (205)`
 - 前端全量 `cd frontend && pnpm exec vitest run` → `Test Files 336 passed (336)` / `Tests 2826 passed (2826)`
 - 根 `make check` → 退出码 0：eslint `✖ 120 problems (0 errors, 120 warnings)`（warning 数不变）、prettier clean、knip 无未用导出、`i18n key 存活检测通过：928 个叶子全活。`、`OK 仓库治理约定全过`
+**第 4 轮处置之后重跑**（2026-12-09）
+
+- 标 `critical` 的迁移那条的实证：`grep -r "already assigned to Table" .venv/lib/python3.12/site-packages/sqlalchemy/` → 无结果；最小复现（alembic `Operations.create_table`，同一批 Column 实例连建三张表）→ `NO ERROR`，版本 `alembic 1.18.4 sqlalchemy 2.0.49`；迁移套件 `tests/test_model_channel_migration.py` → `12 passed`（未改动）
+- 后端定向逐文件 → secrets `46 passed`、store `40 passed`、probe_and_seed `23 passed`、router `72 passed`
+- 逐笔检出各自验证（临时 worktree，保证每一笔提交自洽）：`1fa3c970` → 四套合跑 `164 passed`；`6cbc01f9` → `179 passed`；`1fd9e78e` → `181 passed`；`5e390d43` → 前端 DOM + schema-form `Tests 73 passed (73)`
+- 后端全量 `cd backend && make test` → `11485 passed, 105 skipped, 636 warnings in 145.57s (0:02:25)`，退出码 0
+- 前端定向 `console-model-config.dom.test.tsx` + `model-config-schema-form.test.ts` → `Tests 74 passed (74)`（DOM 51、schema-form 23）
+- 既有控制台套件 `tests/unit/core/console` + `tests/unit/components/workspace/console` → `Test Files 18 passed (18)` / `Tests 209 passed (209)`
+- 前端全量 `cd frontend && pnpm exec vitest run` → `Test Files 336 passed (336)` / `Tests 2828 passed (2828)`
+- 根 `make check` → 退出码 0：eslint `✖ 120 problems (0 errors, 120 warnings)`（warning 数不变）、`All matched files use Prettier code style!`、knip 无未用导出、`i18n key 存活检测通过：928 个叶子全活。`（本轮没有新增 key）、`OK 仓库治理约定全过`
 
 付费调用 → 0 笔
 
