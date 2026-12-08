@@ -1,0 +1,566 @@
+"""model-config 批次 2：360 的四个 adapter 与既有实现的包裹（请求构造 / 响应解析 / 错误语义）。
+
+对应计划验证清单「adapter：每个协议族的请求构造与响应解析（mock + 录制的响应样本）」。样本取自
+360 开放平台的接口文档（``ai.360.com/docs``）：智搜 ``/v2/mwebsearch``、网页分析 ``/v1/chat/completions``
+的 browser 工具、语音识别 ``/v1/audios/generations``、语音合成 ``/v1/audio/stream_speech``。
+全部走 ``httpx.MockTransport``，不打真实上游。
+
+测试里的密钥值都是现场生成的占位串。
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import secrets as pysecrets
+
+import httpx
+import pytest
+
+from app.gateway.model_config import adapters
+from app.gateway.model_config.adapters import asr_360, fetch_360, legacy, search_360, tts_360
+from app.gateway.model_config.adapters.base import Adapter, AdapterError, AudioInput, FetchResult, SearchItem, SearchResult, Speech, Transcript, Utterance, Word
+from app.gateway.model_config.materialize import DispatchTarget
+
+KEY = "sk-360-" + pysecrets.token_hex(8)
+BASE_URL = "https://api.360.cn/v1"
+
+
+def _target(family: str, *, capability: str, upstream_model: str, params: dict | None = None, preset: str | None = "qihu", base_url: str = BASE_URL) -> DispatchTarget:
+    return DispatchTarget(
+        binding_id="b-1",
+        name=f"绑定-{family}",
+        capability=capability,
+        channel_id="c-1",
+        channel_name="360",
+        protocol_family=family,
+        preset=preset,
+        base_url=base_url,
+        api_key=KEY,
+        upstream_model=upstream_model,
+        params=params or {},
+        pricing_provider="qihu_" + capability,
+    )
+
+
+def _client(handler) -> httpx.MockTransport:
+    return httpx.MockTransport(handler)
+
+
+def _sse(*events: dict) -> bytes:
+    return b"".join(f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode() for event in events) + b"data: [DONE]\n\n"
+
+
+def _b64(raw: bytes) -> str:
+    return base64.b64encode(raw).decode("ascii")
+
+
+# ---------------------------------------------------------------------------
+# 登记处
+# ---------------------------------------------------------------------------
+
+
+def test_the_360_adapters_and_the_legacy_implementations_are_registered() -> None:
+    assert adapters.lookup("json_search", "qihu") is search_360.Search360Adapter
+    assert adapters.lookup("chat_browser", "qihu") is fetch_360.Fetch360Adapter
+    assert adapters.lookup("json_asr", "qihu") is asr_360.ASR360Adapter
+    assert adapters.lookup("sse_tts", "qihu") is tts_360.TTS360Adapter
+    # 本期不写新协议的既有实现：按各自的预设登记
+    assert adapters.lookup("ddg_search", "ddg") is legacy.DuckDuckGoSearchAdapter
+    assert adapters.lookup("reader_fetch", "jina") is legacy.JinaFetchAdapter
+    assert adapters.lookup("reader_fetch", "infoquest") is legacy.InfoQuestFetchAdapter
+    assert adapters.lookup("openspeech_tts", "volcengine") is legacy.VolcengineTTSAdapter
+    # 组合是按预设登记的：别的预设不跟着成立
+    assert adapters.lookup("sse_tts", "volcengine") is None and adapters.lookup("json_search", None) is None
+
+
+def test_which_implementations_work_without_a_credential() -> None:
+    """无密钥的免费实现不算「凭据解析不出来」：DuckDuckGo 与 Jina 没有凭据也能用。"""
+    assert legacy.DuckDuckGoSearchAdapter.credential_required is False
+    assert legacy.JinaFetchAdapter.credential_required is False
+    assert legacy.InfoQuestFetchAdapter.credential_required is True
+    for adapter in (search_360.Search360Adapter, fetch_360.Fetch360Adapter, asr_360.ASR360Adapter, tts_360.TTS360Adapter, legacy.VolcengineTTSAdapter):
+        assert adapter.credential_required is True
+
+
+def test_registering_a_different_adapter_for_a_taken_key_is_a_programming_error() -> None:
+    with pytest.raises(ValueError, match="already registered"):
+        adapters.register("json_search", "qihu", Adapter)
+    adapters.register("json_search", "qihu", search_360.Search360Adapter), "重复登记同一个类是无操作"
+
+
+def test_building_a_target_without_an_adapter_says_so() -> None:
+    with pytest.raises(AdapterError, match="尚未接入"):
+        adapters.build(_target("json_fetch", capability="fetch", upstream_model="x", preset=None))
+
+
+@pytest.mark.asyncio
+async def test_an_adapter_only_implements_its_own_protocol() -> None:
+    adapter = search_360.Search360Adapter(_target("json_search", capability="search", upstream_model="aiso-pro"))
+
+    for call in (adapter.fetch("https://a.example"), adapter.transcribe(AudioInput(data=b"x")), adapter.synthesize("你好")):
+        with pytest.raises(AdapterError, match="不支持"):
+            await call
+
+
+# ---------------------------------------------------------------------------
+# 智搜 GET /v2/mwebsearch
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_search_sends_the_raw_key_the_tier_and_the_count() -> None:
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(method=request.method, path=request.url.path, auth=request.headers.get("authorization"), ua=request.headers.get("user-agent"), params=dict(request.url.params))
+        return httpx.Response(
+            200, json={"errno": 0, "message": "success", "items": [{"title": "车厘子和樱桃的区别", "url": "https://fruit.example/1", "summary_ai": "车厘子是<em>欧洲甜樱桃</em>", "site_name": "果品网", "type": "web", "from": "aiso"}]}
+        )
+
+    adapter = search_360.Search360Adapter(_target("json_search", capability="search", upstream_model="aiso-pro", params={"count": 8}), transport=_client(handler))
+
+    result = await adapter.search("车厘子和樱桃有什么区别", max_results=5)
+
+    assert (seen["method"], seen["path"]) == ("GET", "/v2/mwebsearch"), "预设端点带 /v1，智搜在 /v2 下"
+    assert seen["auth"] == KEY, "裸 key 鉴权，不带 Bearer"
+    assert seen["ua"], "官方示例要求带 User-Agent"
+    params = seen["params"]
+    assert params["q"] == "车厘子和樱桃有什么区别" and params["ref_prom"] == "aiso-pro", "档位来自绑定的上游模型"
+    assert len(params["sid"]) == 36 and "-" in params["sid"], "sid 是每次请求的 uuid"
+    assert params["count"] == "5", "调用方要 5 条：不超过绑定的 count"
+    assert set(params) == {"q", "ref_prom", "sid", "count"}, "没配的可选参数不下发"
+    assert result == SearchResult(query="车厘子和樱桃有什么区别", items=(SearchItem(title="车厘子和樱桃的区别", url="https://fruit.example/1", content="车厘子是欧洲甜樱桃"),)), "飘红标签去掉"
+
+
+@pytest.mark.asyncio
+async def test_search_count_is_the_smaller_of_the_caller_and_the_binding() -> None:
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["count"] = request.url.params["count"]
+        return httpx.Response(200, json={"items": []})
+
+    adapter = search_360.Search360Adapter(_target("json_search", capability="search", upstream_model="aiso-max", params={"count": 8, "fresh_day": 7}), transport=_client(handler))
+    await adapter.search("q", max_results=10)
+    assert seen["count"] == "8"
+    await adapter.search("q", max_results=3)
+    assert seen["count"] == "3"
+
+    uncapped = search_360.Search360Adapter(_target("json_search", capability="search", upstream_model="aiso-max", base_url="https://api.360.cn"), transport=_client(handler))
+    await uncapped.search("q", max_results=50)
+    assert seen["count"] == "20", "官方上限 20；端点没带 /v1 也能拼出智搜地址"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"errno": 0, "message": "success", "items": [{"title": "t", "url": "https://a.example/", "summary": "s"}]},
+        {"data": {"result": [{"title": "t", "link": "https://a.example/", "content": "s"}], "total": 1}},
+        {"data": [{"title": "t", "url": "https://a.example/", "abstract": "s"}]},
+        {"result": [{"name": "t", "url": "https://a.example/", "snippet": "s"}]},
+    ],
+)
+async def test_search_envelopes_are_parsed_tolerantly(payload: dict) -> None:
+    """响应信封官方没给 schema：几种常见形态都要能取到结果。"""
+    adapter = search_360.Search360Adapter(_target("json_search", capability="search", upstream_model="aiso-pro"), transport=_client(lambda request: httpx.Response(200, json=payload)))
+
+    result = await adapter.search("q")
+
+    assert [(item.title, item.url, item.content) for item in result.items] == [("t", "https://a.example/", "s")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [{"errno": 0, "items": []}, {"data": {"result": []}}, {"data": []}])
+async def test_an_empty_result_is_an_empty_search_not_a_failure(payload: dict) -> None:
+    adapter = search_360.Search360Adapter(_target("json_search", capability="search", upstream_model="aiso-pro"), transport=_client(lambda request: httpx.Response(200, json=payload)))
+
+    assert await adapter.search("q") == SearchResult(query="q")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [{"foo": "bar"}, {"items": [{"x": 1}]}, ["not", "a", "dict"]])
+async def test_an_unrecognizable_search_envelope_fails_loudly_and_degrades(payload) -> None:
+    """结构不认识不等于没有结果：报可降级的错，交给下一条绑定，不把「没看懂」当成「没搜到」。"""
+    adapter = search_360.Search360Adapter(_target("json_search", capability="search", upstream_model="aiso-pro"), transport=_client(lambda request: httpx.Response(200, json=payload)))
+
+    with pytest.raises(AdapterError) as exc:
+        await adapter.search("q")
+
+    assert exc.value.retryable is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [{"errno": 10943, "message": f"invalid ref_prom for {KEY}"}, {"error": {"code": "10943", "message": f"bad request {KEY}"}}])
+async def test_an_error_envelope_is_not_retried_and_does_not_echo_the_key(payload: dict) -> None:
+    adapter = search_360.Search360Adapter(_target("json_search", capability="search", upstream_model="aiso-pro"), transport=_client(lambda request: httpx.Response(200, json=payload)))
+
+    with pytest.raises(AdapterError) as exc:
+        await adapter.search("q")
+
+    assert exc.value.retryable is False, "接口自己报的错（没开通这个档位 / 参数不合法）：换一条同样的绑定也不会好"
+    assert KEY not in str(exc.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "retryable"), [(429, True), (500, True), (503, True), (400, False), (401, False), (403, False)])
+async def test_http_errors_follow_the_fallback_rule_and_never_echo_the_key(status: int, retryable: bool) -> None:
+    adapter = search_360.Search360Adapter(_target("json_search", capability="search", upstream_model="aiso-pro"), transport=_client(lambda request: httpx.Response(status, text=f"denied: Authorization {KEY}")))
+
+    with pytest.raises(AdapterError) as exc:
+        await adapter.search("q")
+
+    assert (exc.value.retryable, exc.value.status_code) == (retryable, status)
+    assert KEY not in str(exc.value), "有的网关把收到的 key 原样写进 4xx 的正文：异常消息里要擦掉"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("error", "status"), [(httpx.ReadTimeout("slow"), 504), (httpx.ConnectTimeout("slow"), 504), (httpx.ConnectError("refused"), 502)])
+async def test_timeouts_and_transport_failures_are_retryable(error: Exception, status: int) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise error
+
+    adapter = search_360.Search360Adapter(_target("json_search", capability="search", upstream_model="aiso-pro"), transport=_client(handler))
+
+    with pytest.raises(AdapterError) as exc:
+        await adapter.search("q")
+
+    assert (exc.value.retryable, exc.value.status_code) == (True, status)
+
+
+# ---------------------------------------------------------------------------
+# 网页分析 chat_browser
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_fetch_asks_the_browser_tool_for_the_page_text() -> None:
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(path=request.url.path, auth=request.headers.get("authorization"), body=json.loads(request.content))
+        return httpx.Response(200, json={"id": "chatcmpl-x", "model": "360gpt-pro", "choices": [{"index": 0, "message": {"role": "assistant", "content": "这是网页的正文。"}}]})
+
+    adapter = fetch_360.Fetch360Adapter(_target("chat_browser", capability="fetch", upstream_model="360gpt-pro"), transport=_client(handler))
+
+    result = await adapter.fetch("https://news.example/a/1")
+
+    assert (seen["path"], seen["auth"]) == ("/v1/chat/completions", f"Bearer {KEY}")
+    body = seen["body"]
+    assert (body["model"], body["stream"]) == ("360gpt-pro", False)
+    assert body["tools"] == [{"type": "browser", "browser": {"open_url": {"url": ["https://news.example/a/1"]}}}]
+    assert body["messages"] == [{"role": "user", "content": fetch_360._PROMPT}], "固定提示词：要正文，不要总结"
+    assert "保持原文" in fetch_360._PROMPT and "不要总结" in fetch_360._PROMPT
+    assert result == FetchResult(text="这是网页的正文。", pages=1)
+
+
+@pytest.mark.asyncio
+async def test_fetch_truncates_like_the_reader_tools() -> None:
+    adapter = fetch_360.Fetch360Adapter(_target("chat_browser", capability="fetch", upstream_model="360gpt-pro"), transport=_client(lambda request: httpx.Response(200, json={"choices": [{"message": {"content": "字" * 6000}}]})))
+
+    result = await adapter.fetch("https://a.example")
+
+    assert len(result.text) == fetch_360.MAX_CHARS == 4096, "与 Jina / InfoQuest 的 web_fetch 同一个上限"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", ["", "   ", "无正文"])
+async def test_a_page_the_browser_could_not_read_degrades_to_the_next_binding(content: str) -> None:
+    """静态页抓不到、要动态加载——这是网页分析的已知损失，交给下一条绑定（Reader）去抓。"""
+    adapter = fetch_360.Fetch360Adapter(_target("chat_browser", capability="fetch", upstream_model="360gpt-pro"), transport=_client(lambda request: httpx.Response(200, json={"choices": [{"message": {"content": content}}]})))
+
+    with pytest.raises(AdapterError) as exc:
+        await adapter.fetch("https://a.example")
+
+    assert exc.value.retryable is True
+
+
+@pytest.mark.asyncio
+async def test_a_browser_tool_error_is_not_retried() -> None:
+    adapter = fetch_360.Fetch360Adapter(_target("chat_browser", capability="fetch", upstream_model="360gpt-pro"), transport=_client(lambda request: httpx.Response(200, json={"error": {"code": "10943", "message": f"no model {KEY}"}})))
+
+    with pytest.raises(AdapterError) as exc:
+        await adapter.fetch("https://a.example")
+
+    assert (exc.value.retryable, KEY in str(exc.value)) == (False, False)
+
+
+# ---------------------------------------------------------------------------
+# 语音识别 POST /v1/audios/generations
+# ---------------------------------------------------------------------------
+
+_EXTRA_DATA = {
+    "audio_info": {"duration": 65448},
+    "result": {
+        "additions": {"duration": "65448"},
+        "text": "有宝贝打出了鼓励",
+        "utterances": [{"end_time": 3610, "start_time": 530, "text": "有宝贝打出了鼓励", "words": [{"confidence": 0, "end_time": 610, "start_time": 530, "text": "有"}, {"confidence": 0, "end_time": 810, "start_time": 690, "text": "宝"}]}],
+    },
+}
+
+
+@pytest.mark.asyncio
+async def test_transcribe_sends_local_audio_as_a_data_url_and_parses_timestamps() -> None:
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(path=request.url.path, auth=request.headers.get("authorization"), body=json.loads(request.content))
+        return httpx.Response(200, json={"created": 1752142489, "data": {"id": "2025071018144680A1FC555C9FD9CF7165", "status": "", "extra_data": json.dumps(_EXTRA_DATA, ensure_ascii=False)}})
+
+    adapter = asr_360.ASR360Adapter(_target("json_asr", capability="asr", upstream_model="volcengine/asr-turbo"), transport=_client(handler))
+
+    result = await adapter.transcribe(AudioInput(data=b"ID3fake-audio", suffix=".mp3", duration_ms=65448))
+
+    assert (seen["path"], seen["auth"]) == ("/v1/audios/generations", f"Bearer {KEY}")
+    assert seen["body"] == {
+        "model": "volcengine/asr-turbo",
+        "extra_body": {"user": {"uid": "deerflow"}, "audio": {"url": "data:audio/mpeg;base64," + _b64(b"ID3fake-audio")}, "request": {"model_name": "bigmodel"}},
+    }
+    assert result == Transcript(
+        text="有宝贝打出了鼓励",
+        utterances=(Utterance(text="有宝贝打出了鼓励", start_ms=530, end_ms=3610, words=(Word(text="有", start_ms=530, end_ms=610, confidence=0.0), Word(text="宝", start_ms=690, end_ms=810, confidence=0.0))),),
+        duration_ms=65448,
+    ), "extra_data 是一段 JSON 字符串；时间是毫秒"
+
+
+@pytest.mark.asyncio
+async def test_transcribe_prefers_a_public_url_and_accepts_an_extra_data_object() -> None:
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"data": {"id": "x", "status": "", "extra_data": _EXTRA_DATA}})
+
+    adapter = asr_360.ASR360Adapter(_target("json_asr", capability="asr", upstream_model="volcengine/asr-turbo"), transport=_client(handler))
+
+    result = await adapter.transcribe(AudioInput(url="https://cdn.example/a.mp3", data=b"ignored"))
+
+    assert seen["body"]["extra_body"]["audio"] == {"url": "https://cdn.example/a.mp3"}
+    assert result.text == "有宝贝打出了鼓励", "extra_data 万一直接是对象也认"
+
+
+@pytest.mark.asyncio
+async def test_transcribe_surfaces_upstream_errors_without_the_key() -> None:
+    adapter = asr_360.ASR360Adapter(
+        _target("json_asr", capability="asr", upstream_model="volcengine/asr-turbo"), transport=_client(lambda request: httpx.Response(200, json={"error": {"code": "21701", "message": f"internal error, audio download failed {KEY}"}}))
+    )
+
+    with pytest.raises(AdapterError) as exc:
+        await adapter.transcribe(AudioInput(data=b"x"))
+
+    assert ("21701" in str(exc.value)) and exc.value.retryable is False and KEY not in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_transcribe_rejects_a_response_without_any_transcript() -> None:
+    adapter = asr_360.ASR360Adapter(_target("json_asr", capability="asr", upstream_model="volcengine/asr-turbo"), transport=_client(lambda request: httpx.Response(200, json={"data": {"id": "x", "status": "", "extra_data": "{}"}})))
+
+    with pytest.raises(AdapterError) as exc:
+        await adapter.transcribe(AudioInput(data=b"x"))
+
+    assert exc.value.retryable is True, "结构与文档不符：不静默成「没识别到语音」"
+
+
+# ---------------------------------------------------------------------------
+# 语音合成 POST /v1/audio/stream_speech
+# ---------------------------------------------------------------------------
+
+_WORDS = [
+    {"confidence": 0.89597625, "endTime": 0.335, "startTime": 0.195, "word": "你"},
+    {"confidence": 0.9182152, "endTime": 0.725, "startTime": 0.335, "word": "好，"},
+]
+
+
+def _tts_events() -> bytes:
+    return _sse(
+        {"code": 0, "message": "OK", "data": _b64(b"MP3A"), "sentence": {"phonemes": [], "text": "你好，语音测试", "words": _WORDS}, "usage": {"text_words": 7}},
+        {"code": 0, "message": "OK", "data": _b64(b"MP3B"), "sentence": {"phonemes": [], "text": "", "words": []}, "usage": {"text_words": 0}},
+    )
+
+
+@pytest.mark.asyncio
+async def test_synthesize_streams_base64_chunks_and_word_timestamps() -> None:
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(path=request.url.path, auth=request.headers.get("authorization"), body=json.loads(request.content))
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_tts_events())
+
+    adapter = tts_360.TTS360Adapter(_target("sse_tts", capability="tts", upstream_model="zh_female_vv_uranus_bigtts", params={"gender": "female"}), transport=_client(handler))
+
+    speech = await adapter.synthesize("你好，语音测试")
+
+    assert (seen["path"], seen["auth"]) == ("/v1/audio/stream_speech", f"Bearer {KEY}")
+    assert seen["body"] == {
+        "model": "volcengine/seed-tts-2.0",
+        "response_format": "mp3",
+        "extra_body": {
+            "user": {"uid": "deerflow"},
+            "req_params": {"text": "你好，语音测试", "speaker": "zh_female_vv_uranus_bigtts", "audio_params": {"format": "mp3", "sample_rate": 24000, "enable_timestamp": True}, "additions": '{"disable_markdown_filter": true}'},
+        },
+    }, "默认路径只发文档写明的参数：语速是 1.0 时不下发 speed_ratio"
+    assert speech == Speech(
+        audio=b"MP3AMP3B",
+        audio_format="mp3",
+        words=({"word": "你", "startTime": 0.195, "endTime": 0.335, "confidence": 0.89597625}, {"word": "好，", "startTime": 0.335, "endTime": 0.725, "confidence": 0.9182152}),
+    ), "words 的形状与字节 SSE 的字级时间戳相同，字幕生成可以复用"
+
+
+@pytest.mark.asyncio
+async def test_synthesize_passes_a_non_default_speed_and_a_pinned_model() -> None:
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_tts_events())
+
+    adapter = tts_360.TTS360Adapter(_target("sse_tts", capability="tts", upstream_model="speaker-1", params={"gender": "male", "model": "qihoo/tts-x"}), transport=_client(handler))
+
+    speech = await adapter.synthesize("你好", speed=1.3, output_format="wav")
+
+    req_params = seen["body"]["extra_body"]["req_params"]
+    assert (seen["body"]["model"], seen["body"]["response_format"], req_params["speed_ratio"], req_params["speaker"]) == ("qihoo/tts-x", "wav", 1.3, "speaker-1")
+    assert req_params["audio_params"]["format"] == "wav" and speech.audio_format == "wav"
+
+
+@pytest.mark.asyncio
+async def test_a_non_zero_sse_code_is_an_error_without_the_key() -> None:
+    body = _sse({"code": 500, "message": f"speaker not found: {KEY}", "data": ""})
+    adapter = tts_360.TTS360Adapter(
+        _target("sse_tts", capability="tts", upstream_model="speaker-1", params={"gender": "male"}), transport=_client(lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body))
+    )
+
+    with pytest.raises(AdapterError) as exc:
+        await adapter.synthesize("你好")
+
+    assert exc.value.retryable is False and KEY not in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_synthesize_without_any_audio_fails_instead_of_returning_silence() -> None:
+    body = _sse({"code": 0, "message": "OK", "data": "", "sentence": {"phonemes": [], "text": "", "words": []}, "usage": {"text_words": 0}})
+    adapter = tts_360.TTS360Adapter(
+        _target("sse_tts", capability="tts", upstream_model="speaker-1", params={"gender": "male"}), transport=_client(lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body))
+    )
+
+    with pytest.raises(AdapterError) as exc:
+        await adapter.synthesize("你好")
+
+    assert exc.value.retryable is True
+
+
+@pytest.mark.asyncio
+async def test_a_stream_that_breaks_off_midway_is_retryable() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("stalled", request=request)
+
+    adapter = tts_360.TTS360Adapter(_target("sse_tts", capability="tts", upstream_model="speaker-1", params={"gender": "male"}), transport=_client(handler))
+
+    with pytest.raises(AdapterError) as exc:
+        await adapter.synthesize("你好")
+
+    assert (exc.value.retryable, exc.value.status_code) == (True, 504)
+
+
+# ---------------------------------------------------------------------------
+# 既有实现：行为不变，只把「错误形态的输出」翻成可降级的错
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_duckduckgo_is_invoked_through_its_existing_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    import deerflow.community.ddg_search.tools as ddg
+
+    calls: list[dict] = []
+
+    class _Tool:
+        async def ainvoke(self, args: dict):
+            calls.append(args)
+            return json.dumps({"query": args["query"], "total_results": 1, "results": [{"title": "t", "url": "https://a.example/", "content": "c"}]}, ensure_ascii=False)
+
+    monkeypatch.setattr(ddg, "web_search_tool", _Tool())
+    adapter = legacy.DuckDuckGoSearchAdapter(_target("ddg_search", capability="search", upstream_model="DuckDuckGo", preset="ddg", base_url=None))
+
+    result = await adapter.search("q", max_results=7)
+
+    assert calls == [{"query": "q", "max_results": 7}], "参数原样交给既有工具（它自己再按 tools 段的配置决定条数）"
+    assert result.items == (SearchItem(title="t", url="https://a.example/", content="c"),), "输出形态与 yaml 时代一致"
+
+
+@pytest.mark.asyncio
+async def test_duckduckgos_error_output_becomes_a_degradable_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    import deerflow.community.ddg_search.tools as ddg
+
+    class _Tool:
+        async def ainvoke(self, args: dict):
+            return json.dumps({"error": "No results found", "query": "q"})
+
+    monkeypatch.setattr(ddg, "web_search_tool", _Tool())
+    adapter = legacy.DuckDuckGoSearchAdapter(_target("ddg_search", capability="search", upstream_model="DuckDuckGo", preset="ddg", base_url=None))
+
+    with pytest.raises(AdapterError) as exc:
+        await adapter.search("q")
+
+    assert exc.value.retryable is True, "它把网络失败与「确实没有结果」都回成同一句话：分不开，交给下一条绑定"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("preset", "adapter_class"), [("jina", legacy.JinaFetchAdapter), ("infoquest", legacy.InfoQuestFetchAdapter)])
+async def test_reader_fetch_runs_the_existing_web_fetch_tool(monkeypatch: pytest.MonkeyPatch, preset: str, adapter_class) -> None:
+    import deerflow.community.infoquest.tools as infoquest
+    import deerflow.community.jina_ai.tools as jina
+
+    calls: list[dict] = []
+    module = jina if preset == "jina" else infoquest
+
+    class _Tool:
+        async def ainvoke(self, args: dict):
+            calls.append(args)
+            return "# 标题\n\n正文"
+
+    monkeypatch.setattr(module, "web_fetch_tool", _Tool())
+    adapter = adapter_class(_target("reader_fetch", capability="fetch", upstream_model="Reader", preset=preset, base_url=None))
+
+    assert await adapter.fetch("https://a.example") == FetchResult(text="# 标题\n\n正文", pages=1)
+    assert calls == [{"url": "https://a.example"}]
+
+
+@pytest.mark.asyncio
+async def test_a_reader_error_line_becomes_a_degradable_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    import deerflow.community.jina_ai.tools as jina
+
+    class _Tool:
+        async def ainvoke(self, args: dict):
+            return "Error: Jina API returned status 451"
+
+    monkeypatch.setattr(jina, "web_fetch_tool", _Tool())
+    adapter = legacy.JinaFetchAdapter(_target("reader_fetch", capability="fetch", upstream_model="Reader", preset="jina", base_url=None))
+
+    with pytest.raises(AdapterError, match="451"):
+        await adapter.fetch("https://a.example")
+
+
+@pytest.mark.asyncio
+async def test_volcengine_tts_reuses_the_existing_client_with_the_bindings_own_credential(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.gateway.voice_twin.doubao_tts_client as client_module
+
+    seen: list[dict] = []
+
+    class _FakeClient:
+        def __init__(self, *, access_key: str) -> None:
+            seen.append({"access_key": access_key})
+
+        async def synthesize_sse_with_timestamps(self, **kwargs):
+            seen.append(kwargs)
+            return b"audio-bytes", [{"word": "你", "startTime": 0.1, "endTime": 0.2, "confidence": 0.9}]
+
+    monkeypatch.setattr(client_module, "DoubaoTTSClient", _FakeClient)
+    adapter = legacy.VolcengineTTSAdapter(_target("openspeech_tts", capability="tts", upstream_model="zh_female_qingxin", preset="volcengine", base_url="https://openspeech.bytedance.com"))
+
+    speech = await adapter.synthesize("你好", speed=1.2, section_id="s-1", emotion="happy")
+
+    assert seen[0] == {"access_key": KEY}, "用绑定自己的凭据，不读宿主 env"
+    assert seen[1] == {"speaker": "zh_female_qingxin", "text": "你好", "output_format": "mp3", "speed_ratio": 1.2, "section_id": "s-1", "emotion": "happy"}
+    assert speech == Speech(audio=b"audio-bytes", audio_format="mp3", words=({"word": "你", "startTime": 0.1, "endTime": 0.2, "confidence": 0.9},))
+    assert legacy.VolcengineTTSAdapter.self_records_ledger is True, "客户端自己会写 external_api_calls：分发层不再记一遍"

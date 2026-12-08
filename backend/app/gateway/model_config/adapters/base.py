@@ -9,7 +9,9 @@ adapter 只依赖协议（搜索 / 抓取 / 识别 / 合成），不依赖具体
 
 from __future__ import annotations
 
+import base64
 import json
+import mimetypes
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -110,6 +112,8 @@ class Adapter:
 
     #: 没有可用凭据时这条绑定还能不能用：无密钥的免费实现是 False
     credential_required: bool = True
+    #: 被包裹的既有实现自己会写 ``external_api_calls``（火山的客户端一直这么做）：分发层不再记一遍
+    self_records_ledger: bool = False
     timeout_seconds: float = 30.0
 
     def __init__(self, target: DispatchTarget, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
@@ -132,13 +136,19 @@ class Adapter:
     async def transcribe(self, audio: AudioInput) -> Transcript:
         raise self._unsupported("语音识别")
 
-    async def synthesize(self, text: str, *, speed: float = 1.0, output_format: str = "mp3") -> Speech:
+    async def synthesize(self, text: str, *, speed: float = 1.0, output_format: str = "mp3", section_id: str | None = None, emotion: str | None = None) -> Speech:
         raise self._unsupported("语音合成")
 
     def _unsupported(self, what: str) -> AdapterError:
         return AdapterError(f"绑定 {self.target.name} 的协议族 {self.target.protocol_family} 不支持{what}。")
 
     # ── HTTP ──
+
+    def _json(self, response: httpx.Response) -> Any:
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise AdapterError("上游返回的不是 JSON。", status_code=502, retryable=True) from exc
 
     def _excerpt(self, text: str | None) -> str:
         """上游报错正文：先擦掉密钥再截断（顺序不能反）。与探针共用同一段擦除，密钥与 ``Bearer …`` 形态都掩掉。"""
@@ -208,7 +218,7 @@ class Adapter:
                             await on_event(event)
         except AdapterError:
             raise
-        except httpx.TimeoutException as exc:
+        except (httpx.TimeoutException, TimeoutError) as exc:
             raise AdapterError(f"连接超时（{timeout:g} 秒内无响应）", status_code=504, retryable=True) from exc
         except httpx.HTTPError as exc:
             raise AdapterError(f"连接失败：{type(exc).__name__}", status_code=502, retryable=True) from exc
@@ -228,9 +238,6 @@ class _Stopwatch:
 
 def data_url(audio: AudioInput) -> str:
     """本地音频 → ``data:`` URL（字节走 base64）。"""
-    import base64
-    import mimetypes
-
     mime = mimetypes.guess_type(f"audio{audio.suffix}")[0] or "audio/mpeg"
     return f"data:{mime};base64,{base64.b64encode(audio.data or b'').decode('ascii')}"
 
