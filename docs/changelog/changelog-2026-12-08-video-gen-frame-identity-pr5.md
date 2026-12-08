@@ -113,6 +113,33 @@ PR #103（帧身份计划 PR4）的 AI 评审第 3 轮（上限轮）无 `high`�
 | `cd frontend && E2E_PORT=3257 pnpm test:e2e` | `Running 260 tests using 5 workers` → `3 skipped`、`257 passed (2.7m)`，`E2E_EXIT=0`（一遍过） |
 | `python3 scripts/check_docs_convention.py` | `OK 仓库治理约定全过（…）` |
 
+第 2 次推送的第一次尝试被 pre-push 钩子拦下：钩子里的全量单测 `Test Files  10 failed | 319 passed (329)`、`Tests  16 failed | 2705 passed (2721)`，耗时 1607 s（平时约 35 s）。16 条全是超时，全在与本批无关的文件上（threads / console / input-box / settings 等）；当时机器 1 分钟负载 27（别的会话在跑，本机 10 核）。没有绕过钩子：等负载回落后（7.5）限并发重推，`frontend tests + typecheck (pre-push)` 通过。
+
+**评审第 2 轮修复后（第 3 次推送前）**
+
+| 命令 | 实际输出关键行 |
+|---|---|
+| `cd frontend && pnpm exec vitest run tests/unit/core/video-gen/frameOps.test.ts tests/unit/components/workspace/video-gen/regen-op-protocol.dom.test.tsx tests/unit/components/workspace/video-gen/remotion-course-storyboard.dom.test.tsx tests/unit/components/workspace/video-gen/video-gen-frame-ops-panel-contract.dom.test.tsx` | `Test Files  4 passed (4)`、`Tests  133 passed (133)` |
+| `cd frontend && pnpm check` | `✖ 120 problems (0 errors, 120 warnings)` → `All matched files use Prettier code style!`，`CHECK_EXIT=0` |
+| `cd frontend && pnpm test` | `Test Files  332 passed (332)`、`Tests  2741 passed (2741)`，`TEST_EXIT=0`（这一轮只动了 E2E spec、mock 与一行注释，单测集不变） |
+| `make check`（仓库根） | `All checks passed!` → `✖ 120 problems (0 errors, 120 warnings)` → `All matched files use Prettier code style!` → knip 只有存量的 `Configuration hints (1) .css knip.json` → `i18n key 存活检测通过：829 个叶子全活。` → `OK 仓库治理约定全过（…）`，`MAKE_CHECK_EXIT=0`（三遍相同） |
+| `cd frontend && E2E_PORT=3257 pnpm exec playwright test tests/e2e/video-gen-frame-identity.spec.ts tests/e2e/video-gen-frame-regen.spec.ts tests/e2e/video-gen-frame-visual-isolation.spec.ts` | `Running 31 tests using 5 workers` → `31 passed`（三遍：39.3s / 49.6s / 59.6s） |
+| `… video-gen-frame-identity.spec.ts --workers=1 --repeat-each=2`（夹具修复前） | `2 failed`、`4 passed (25.4s)`：「服务端已受理但响应丢失…命中 replayed」两次重复都断言 `round` 期望 1、实得 2 |
+| 同上（夹具修复后） | `6 passed (31.9s)` |
+| 全量 E2E 第 1 遍（5 worker） | `1 failed`、`3 skipped`、`256 passed (4.1m)`。失败项是新加的 mock 自证用例：`page.evaluate: Test timeout of 30000ms exceeded`——用例先 `page.goto("/")` 加载落地页，高负载下把 30 秒总预算耗光；改成由路由直接回一页空文档、预算放宽到 90 秒 |
+| 全量 E2E 第 2 遍（5 worker） | `2 failed`、`3 skipped`、`255 passed (3.9m)`：`agent-new-chat-guide.spec.ts:464`（视频数量）、`:985`（视口），与本批无关 |
+| 全量 E2E 第 3 遍（`--workers=3`） | `1 failed`、`3 skipped`、`256 passed (3.6m)`：`chat-thread-recovery.spec.ts:961`（滚动锚定），与本批无关 |
+| 全量 E2E 第 4 遍（`--workers=1`） | `2 failed`、`3 skipped`、`255 passed (8.5m)`：`agent-new-chat-guide.spec.ts:464`（同上）；`video-gen-frame-identity.spec.ts:166`——这条是本批 PR4 遗留的 spec 问题，见下 |
+| 全量 E2E 第 5 遍（5 worker） | `2 failed`、`3 skipped`、`255 passed (4.3m)`：`chat-thread-recovery.spec.ts:961`、`:804`（滚动锚定），与本批无关 |
+| 全量 E2E 第 6 遍（`--workers=1`） | `1 failed`、`3 skipped`、`256 passed (7.7m)`：`agent-showcase-style-workflow.spec.ts:262`（落地页展示区版式基线），与本批无关 |
+| 今天红过的无关用例单独重跑（`--workers=1 --repeat-each=3`，42 条） | `1 failed`、`41 passed (1.1m)`：失败的仍是 `agent-showcase-style-workflow.spec.ts:262`（3 次里 1 次）——与本批无关，在本机上是偶发的 |
+| 全量 E2E 第 7 遍（`--workers=1 --retries=2`，CI 同款配置） | `Running 260 tests using 1 worker` → `3 skipped`、`257 passed (8.9m)`，`E2E_EXIT=0`；输出里没有一条 `retry #` / `flaky`——257 条都是首次通过，重试没有用上 |
+| `python3 scripts/check_docs_convention.py` | `OK 仓库治理约定全过（…）` |
+
+**第 4 遍里 `video-gen-frame-identity.spec.ts:166` 的失败不是偶发，是 PR4 留下的 spec 问题，已修。** 该 spec 的夹具 `STORYBOARD` 是模块级常量，并且与 mock 共用同一引用：「预览第 3 镜在途时删掉第 1 镜」那条用例经 mock 的 DELETE 处理器把 `STORYBOARD.frames` 原地改写成两帧（被保留的第 3 镜带着第 1 轮的 `preview_round`），同一个 worker 进程里后跑的「响应丢失 → replayed」再取 `frame(1)` 就拿到一个开过一轮的帧，于是 `round` 期望 1、实得 2。单 worker 必现、多 worker 看调度；CI 配了 `retries: 2`，失败后换 worker 重试会过——所以 CI 一直是绿的（CI 日志这次没取到，这一点是按配置推断的）。修法：`test.beforeEach` 重建夹具。另外两个帧 spec 用的是工厂函数，没有这个问题；`video-gen-storyboard-edit.spec.ts` 疑似同款，登记 backlog。
+
+其余几遍的失败都落在本批没碰过的 spec 上（聊天滚动锚定、落地页展示区版式、新聊天引导的视口与视频数量），每遍是不同的一条、单独重跑大多通过；当时机器 1 分钟负载在 7–24 之间（桌面渲染与别的会话），本批相关的 spec 在夹具修完之后的每一遍里都是通过的。
+
 ## 可感知变更
 
 - ① 点「重新生成」遇到网络或 5xx 失败：自动重试 3 次（约 7 秒），全部失败才提示「网络异常，未能确认是否已提交」；两个页面都不再有「正在确认是否已受理 / 请求未送达」的确认窗。
@@ -162,3 +189,27 @@ CI 六项全绿（`e2e-tests` 10m15s / `frontend-unit-tests` 2m52s / `lint-front
 |---|---|
 | 两页轮询谓词（#2） | 两条新 dom 用例先在未修的页面上跑红：详情页 `AssertionError: expected 105 to be greater than 105`（超时释放后 storyboard 的 GET 次数不再增加）；课程页 `AssertionError: expected false to be true`（轮询谓词返回 false）。修复后两条通过 |
 | mock 排队终态绑定轮次（#4 / #5） | 新 E2E「mock 自证」先在旧 mock 上跑红：被拒前排队的 `done` 在第 2 次 GET 就落到了之后那一轮（`regen_state` 期望 `running`、实际 `done`）。第一版修复后仍红——作废逻辑在帧定位之前只认 `X-Frame-Id`，而自证用例的被拒请求是「不带头 + key 不合法」的老客户端口径；改成「没带头就按路径下标在盘面上找」之后通过，三个帧 spec 回归 `31 passed` |
+
+### 第 2 轮（head `e4b0f06b`）
+
+CI 六项全绿（`e2e-tests` 12m20s / `frontend-unit-tests` 2m57s / `lint-frontend` 2m3s / `perf-budgets` 50s / `review` 3m17s / `quick-checks` 27s），PR 状态 CLEAN。`OpenCodeReview` 报 14 条：没有 `high`，2 条 `medium`、12 条 `low`。按合入条件此刻可以合；一条 `medium` 在 mock 里、是本 PR 的 mock 重写带进来的，修起来便宜，随第 3 轮（上限轮）推送修掉；另一条是第 1 轮 #1 在详情页上的复现，登记 backlog。
+
+| # | 级别 | 位置 | 发现 | 处置 |
+|---|---|---|---|---|
+| 1 | medium | `mock-video-api.ts` `upsertStoryboard` | 整盘替换时不清理该任务的两张在途表：旧帧 id 的登记残留为孤儿，之后同帧 id 的 POST 被判成 already_running / replayed，永远不写 running | **已修**：在途登记跟着盘面走——替换后盘上已找不到、或已不是那一轮 running 的帧，它的在途登记与排队终态一并作废；仍是那一轮 running 的帧（在途期间删了别的帧，`video-gen-frame-identity.spec.ts` 的删帧用例）原样保留 |
+| 2 | medium | `video-gen-detail.tsx` `onRegenUnconfirmed` | 重试用尽后立即删条目，只剩一次回读兜底；批量配音期间 D11 接回整块被跳过，那一轮的终态观察不到 | 登记 backlog：与第 1 轮 #1 同一条（这一轮换到详情页，并补了「批量配音期间接回被跳过」这个角度）。修法要跨三个页面给「释放后的保留」加时间上界，不属于低成本修复 |
+| 3 | low | `hooks.ts` `onUnconfirmed` 提示 | 5xx 也说「网络异常」 | **不改**（D9，同第 1 轮 #8） |
+| 4 | low | `mock-video-api.ts` 两个 handler 的 `reject` | 逐字重复，key 正则也各写一份 | 登记 backlog（与第 1 轮 #12 合并）；参数名 `body` 遮蔽外层的请求体 → **已改** `responseBody` |
+| 5 | low | `MockRegenAccepted` | `status` 是宽泛的 `string`，用例拿不到字面量提示 | **已修**（顺手）：收窄为 `started` / `already_running` / `replayed` |
+| 6 | low | `video-gen-detail.tsx` 乐观清空 | 按 `vars.frameIndex` 清缓存帧，重排 / 删帧后可能清到另一帧 | **不改**：与 PR #103 第 2 轮 #6 同一处——清空只作用在页面自己的缓存上、只为显示，判定只比 op id、不读这里。分镜页原有注释，详情页这一轮补上同口径的注释 |
+| 7 | low | 两页超时后保留的条目 | 批量标志先翻回 false 时轮询停、条目残留 | 登记 backlog（并入 #2 那条：释放后的保留需要收口规则；残留条目不会误弹，只有帧上出现本轮的 op 才结案） |
+| 8 | low | 两页 D11 接回块 | 几乎逐行相同 | 登记 backlog：抽 helper 要动 `frameOps.ts`，不在本 PR 允许路径 |
+| 9 | low | `video-gen-detail.tsx` 结案 effect 依赖 | `regenPending` 已不在 effect 体内读取，留着多跑一遍判定 | 登记 backlog |
+| 10 | low | `hooks.ts` `retryDelay` 兜底 | 走不到（`retry` 已限制 failureCount） | 登记 backlog（并入重试配置那条） |
+| 11 | low | `hooks.ts` `isSyncReject` | 408 / 429 被当成不可重试 | **不改**（D9，同第 1 轮 #8） |
+
+### 第 2 轮修复的证据
+
+| 改动 | 证据 |
+|---|---|
+| mock 整盘替换时在途登记跟着盘面走（#1） | 自证 E2E 补一段「重写夹具后同一帧的 POST 重新开轮」，先在未修的 mock 上跑红：`status` 期望 `started`、实际 `already_running`，`op_id` 还是上一轮的 `op-after-reject`。修后通过，三个帧 spec 回归 `31 passed`（含「预览在途时删帧、结果落原帧」那条——仍在 running 的那一轮没有被误清） |
