@@ -1,11 +1,11 @@
 # 管理员端「八能力多渠道模型配置」（model-config）changelog
 
-> **状态**：执行中（批次 1a 已实现，PR #105 评审中——正式评审第 1 轮已处置；1b / 2 / 3 / 4 未完成。执行计划 `docs/plans/pending/2026-12-08-model-config-plan.md`；未部署、未调用付费 API、未跑 live）。
+> **状态**：执行中（批次 1a 已实现，PR #105 评审中——正式评审第 1–2 轮已处置；1b / 2 / 3 / 4 未完成。执行计划 `docs/plans/pending/2026-12-08-model-config-plan.md`；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：
 > - 做了什么：模型渠道 / 渠道凭据 / 能力绑定三张表（外加审计、baseline、版本戳表）与幂等迁移；store / secrets / 引用点枚举 / 探针 / 首启 seed；管理员 API 19 个端点；控制台「模型渠道」「能力配置」两个管理员页签。
 > - 关键决策：不提供硬删（DELETE = 停用）；首条启用的对话模型绑定自动成为系统默认；探针不写成本账本、10 秒冷却挂进程；参数表单由后端导出的 JSON Schema 驱动。
 > - 影响面：**零运行时影响**——名册仍读 `config.yaml`，库里的绑定要到批次 1b（物化层）才作用于运行时；面板顶部据 `registry_source` 明示这一点。
-> - 验证：后端 217 条 + 前端 78 条定向用例；全量门禁与两轮评审处置（本地评审、PR 正式评审第 1 轮）见「验收记录」与对应小节；本批付费调用 0 笔。
+> - 验证：后端 220 条 + 前端 84 条定向用例；全量门禁与各轮评审处置（本地评审、PR 正式评审第 1–2 轮）见「验收记录」与对应小节；本批付费调用 0 笔。
 
 ## 批次 1a：底座
 
@@ -90,6 +90,9 @@
 20. **任何写请求在途时，面板锁住行内的其余写**（启停 / 强制停用 / 探活 / 凭据增删 / 重排）：两个写各带各的 `version`，后到的要么撞乐观锁、要么把先到的结果盖掉。
 21. **「保存后探活」的探活请求本身出错时**（网络 / 5xx，不是「协议族没接探针」），明确提示「绑定已创建但保持停用」并关表单——只转述探活的错，会让人以为没保存、再去建一条。
 22. **协议族已不可用的存量渠道**（未登记，或已没有任何能力组合）在编辑表单的下拉里保留原值并标注「已不可用」；少了这一项，受控下拉会显示成第一项，一保存就把存量值悄悄改掉。预设下拉此前已同样处理。
+23. **探针每日上限按 UTC 日界计**：审计行的 `created_at` 按 UTC 墙钟落库；日界取本地零点的话，SQLite 下比较用的墙钟会错出一个时区（Postgres 下又是另一个答案）。「今天」在管理台里没有承诺本地日，统一 UTC 最简单，两种后端等价。
+24. **能力面板的表单带会话号**：「保存后探活」是建 → 探 → 启用的异步链，回调回来时管理员可能已切到别的能力、开了另一张表单。每次打开 / 关闭表单会话号 +1，回调只关自己那张表单，请求本身照常走完（绑定不会因为切了页签停在停用）。渠道面板没有异步链（一步一个请求），未做同样处理，登记 backlog。
+25. **端点缺失是输入错误，不是探活失败**：渠道与绑定都没填 `base_url` 时探针回 422 `missing_base_url`，在冷却校验之前拒绝——不占冷却额度、不落探活结论。`ModelConfigError` 一律不在探针入口被兜底吞掉。
 
 ### 与计划的偏差
 
@@ -155,6 +158,24 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 
 对应提交：`d1206b3b`（后端 seed）、`bd7b5036`（前端五处 + 钉住整体替换的单测）。
 
+### 正式评审第 2 轮处置（PR #105，2026-12-09）
+
+第 1 轮的修复推送后 CI 全绿（含 `review` 与 `e2e-tests`）。AI 评审对全量 diff 重审，又留了 7 条行内意见：6 条成立并修掉（都是小改），1 条不成立。同样先写红测试再改。
+
+| 意见 | 位置 | 核实 | 处置 |
+|---|---|---|---|
+| 探针每日上限的日界取本地零点，与按 UTC 落库的 `created_at` 不一致 | `store.py` | 成立。本机是 UTC+8：把既有用例的日界改成 UTC 之后立刻变红（`DID NOT RAISE`）——原用例两边都用本地墙钟、互相自洽，把口径问题盖住了 | 日界改 UTC 日；用例固定 `TZ=Asia/Shanghai` 钉住（决定 23） |
+| 探针入口的 `except Exception` 把业务拒绝（`missing_base_url`）吞成一次「探活未通过」：200 + FAIL + 审计行，还占掉冷却 | `admin_model_config.py` | 成立（复现：返回 200，`error` 为 `探针执行失败：InvalidInput: 渠道没有默认端点…`） | `ModelConfigError` 原样抛出；端点缺失挪进 `probe.validate`（冷却校验之前）（决定 25） |
+| 编辑中的绑定从列表消失后，保存静默返回、表单不关 | `console-capabilities-panel.tsx` | 成立 | 派生 `editingId`（与渠道面板同一处理），列表里没有就关表单 |
+| 探活通过后的启用没有反馈：`probe_unsupported` 分支不提示；启用失败时表单不关；链式回调会关掉别的能力上新开的表单 | 同上 | 成立（复现：切到生图页签新开表单后放行探活，表单被关掉） | 表单会话号（决定 24）；启用失败关表单并提示「绑定已创建并保持停用」；照常启用后提示已保存 |
+| 回退可互相指回（A→B、B→A），下拉不过滤、后端不查环 | 同上 | **不成立** | 不改。回退只触发一跳，回退模型自身不再包裹（批次 1b 的 `registry_overlay.py`，`_building_fallback` 上下文标记 + 用例钉住）；A↔B 不会成环调用，是两条互为备援的合法配置 |
+| 停用的绑定仍显示「设为系统默认」，点了必然 422 | 同上 | 成立 | 停用的绑定上按钮禁用 |
+| `unwrap` 丢了 anyOf 外层的 `default` / `description` | `schema-form.ts` | 成立。受影响的都是 `default: null` 的可选字段，实际缺的是字段说明 | 取非 null 分支并与外层合并 |
+
+**未修、登记 backlog**：渠道面板没有异步链，但单步保存在途时切到另一张表单，迟到的成功回调同样会关掉新表单（窗口只有一次请求，未做会话号）。
+
+对应提交：`292e9441`（后端两条）、`516cd15b`（前端五处）。
+
 ### RED 清单
 
 - 迁移 / schemas / secrets / refs / store / seed / 路由：先写用例、确认红了再实现。路由测试首跑是收集错误（模块尚不存在），实现后转绿（现 67 条）。
@@ -164,6 +185,7 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 - 本地评审处置：后端新增 7 条、前端新增 18 条用例，首跑全部红（`7 failed` / `17 failed`，另一条「取消删除」是修完后补的）；其中探针半截密钥那条红的时候实测出现了 `fake-4b88f52`，seed 竞态那条红的时候抛的是 `UNIQUE constraint failed: model_channels.name`。
 - 未能严格先红的：前端 schema-form 逻辑与 API 层的用例和实现是同批写成、同批跑绿；没有留下红的证据。
 - 正式评审第 1 轮：后端新增 4 条、前端新增 8 条用例。seed 两条红的时候分别抛 `UNIQUE constraint failed: model_registry_baseline.name` 与 `UNIQUE constraint failed: capability_bindings.channel_id, capability_bindings.upstream_model`；把分渠道扩到三个注册名后又红了一次（同一个唯一索引，`if` 只够两个）；前端 7 条 DOM 用例首跑全红，断言失败原因逐条对得上意见（`expected false to be true` ×4、`expected 'openai_chat' to be 'sse_tts'`、PATCH 体缺 `enabled: false`）。「PATCH 清空参数」那条前端单测是钉现状的守卫，本来就把绿（对应的整体替换行为早有后端用例）。
+- 正式评审第 2 轮：后端新增 4 条、前端新增 6 条用例，首跑全红。后端 `DID NOT RAISE` ×3 + `assert (200 == 422)`（响应体里是 `探针执行失败：InvalidInput: 渠道没有默认端点…`）；其中日上限那条是在 `TZ=Asia/Shanghai` 下红的，印证了时区分析。前端 6 条的断言失败逐条对得上意见（`toast.success` 未调用、表单没关、别的能力的表单被关、按钮未禁用、`description` 丢失）。
 
 ## 验收记录
 
@@ -209,6 +231,14 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 - 前端全量 `cd frontend && pnpm exec vitest run` → `Test Files 336 passed (336)` / `Tests 2819 passed (2819)`
 - 后端全量 `cd backend && make test` → `11461 passed, 105 skipped, 636 warnings in 76.77s (0:01:16)`，退出码 0
 - 根 `make check` → 退出码 0：eslint `✖ 120 problems (0 errors, 120 warnings)`（warning 数与处置前相同，均为既有文件）、`All matched files use Prettier code style!`、knip 无未用导出、`i18n key 存活检测通过：927 个叶子全活。`（+2：`mcProbeErrorKeptDisabled`、`mcUnavailable`）、`OK 仓库治理约定全过`
+**正式评审第 2 轮处置之后重跑**（2026-12-09）
+
+- 后端定向七套合跑（migration / schemas / secrets / refs / store / probe_and_seed / router）→ `220 passed`（store 38、probe_and_seed 20、router 71）
+- 后端全量 `cd backend && make test` → `11464 passed, 105 skipped, 636 warnings in 81.29s (0:01:21)`，退出码 0
+- 前端定向 `console-model-config.dom.test.tsx` + `model-config-schema-form.test.ts` → `Test Files 2 passed (2)` / `Tests 71 passed (71)`（DOM 48、schema-form 23）
+- 既有控制台套件 `tests/unit/core/console` + `tests/unit/components/workspace/console` → `Test Files 17 passed (17)` / `Tests 204 passed (204)`
+- 前端全量 `cd frontend && pnpm exec vitest run` → `Test Files 336 passed (336)` / `Tests 2825 passed (2825)`
+- 根 `make check` → 退出码 0：eslint `✖ 120 problems (0 errors, 120 warnings)`（warning 数与处置前相同）、`All matched files use Prettier code style!`、knip 无未用导出、`i18n key 存活检测通过：928 个叶子全活。`（+1：`mcEnableFailedKeptDisabled`）、`OK 仓库治理约定全过`。第一次跑是退出码 2：新写的测试里三处 `expect(…), "说明"` 是逗号表达式（`no-unused-expressions`），解构丢弃 `anyOf` 多了一条 warning——都已改掉
 
 付费调用 → 0 笔
 
