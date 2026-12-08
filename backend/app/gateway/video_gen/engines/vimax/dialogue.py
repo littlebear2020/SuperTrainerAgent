@@ -295,8 +295,6 @@ def strip_unrecognized_tags(text: str) -> tuple[str, list[str]]:
 
 # ── P2: per-speaker voice assignment ───────────────────────────────────────
 
-from app.gateway.video_gen.orchestration.voices import CURATED_VOICES, visible_doubao_voice_ids  # noqa: E402
-
 
 @dataclass(frozen=True)
 class SpeakerVoiceMap:
@@ -320,8 +318,10 @@ class SpeakerVoiceMap:
 
 # Voice pools contain only same-gender zh-CN Doubao catalog entries.
 def _zh_voice_pool(gender: str) -> list[str]:
-    visible = set(visible_doubao_voice_ids())
-    return [v["id"] for v in CURATED_VOICES if v["gender"] == gender and v["id"] in visible and v.get("locale", "").startswith("zh") and v.get("provider") == "doubao"]
+    """取合并视图，但 ViMax 只用豆包音色：它的旁白合成（narration_generator）还不认渠道音色。"""
+    from app.gateway.video_gen.orchestration.voices import list_voices
+
+    return [v["id"] for v in list_voices() if v["gender"] == gender and v.get("locale", "").startswith("zh") and v.get("provider") == "doubao"]
 
 
 def _infer_gender(static_features: str) -> str | None:

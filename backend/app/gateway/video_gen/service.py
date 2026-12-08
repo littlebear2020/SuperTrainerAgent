@@ -205,11 +205,14 @@ def _tts_concurrency(voice_id: str) -> int:
     """Determine TTS concurrency based on voice provider.
 
     Paid cloud TTS providers (360 preset, doubao seed-tts-2.0) get concurrency 3
-    to avoid rate limits. Existing clone voices get 5.
+    to avoid rate limits. Existing clone voices get 5. 渠道音色按它那条绑定的限流档位
+    （``concurrency`` 参数，留空 3）：付费云 TTS 有限流，落 5 会系统性 429。
     """
     if voice_id.startswith(("preset:", "doubao:")):
         return 3
-    return 5
+    from app.gateway.model_config.tts_bridge import channel_voice_concurrency
+
+    return channel_voice_concurrency(voice_id) or 5
 
 
 def _aspect_to_size(aspect: str) -> tuple[int, int]:
@@ -2253,7 +2256,7 @@ class VideoGenService(BaseTaskService):
             raise ValueError("分镜数据缺失，无法重生配音")
         is_remotion = getattr(task, "task_type", "") == "remotion_course"
 
-        from .orchestration import tts as tts_mod
+        from app.gateway.model_config import tts_bridge as tts_mod
 
         payload = json.loads(task.payload) if isinstance(task.payload, str) else (task.payload or {})
         _section_id = payload.get("course_project_id")
@@ -3651,7 +3654,7 @@ class VideoGenService(BaseTaskService):
         Shared by _prepare_storyboard_video and _render_from_draft.
         Returns (audio_concat_path, subtitle_path).
         """
-        from .orchestration import tts as tts_mod
+        from app.gateway.model_config import tts_bridge as tts_mod
 
         # W2（2026-08-24 活性重构）：TTS 整批阶段挂滴答（60 帧健康最坏 60×n≈50min，
         # 帧间无写库远超 P1=120s）。阶段级包一层：gather/concat/SRT/字幕预切共享一个
@@ -4223,7 +4226,8 @@ class VideoGenService(BaseTaskService):
             else:
                 from .orchestration.voices import resolve_default_voice
 
-                default_voice = resolve_default_voice(lang)
+                # 豆包不可用时默认可以落到上架的渠道音色（ViMax 那一支不带这个开关：它的旁白合成还不认渠道音色）
+                default_voice = resolve_default_voice(lang, include_channel_voices=True)
                 if not default_voice and lang != "zh":
                     raise ValueError("非中文任务暂无默认字节直连音色，请使用中文或显式选择目录内音色")
                 if not default_voice:
@@ -4237,6 +4241,10 @@ class VideoGenService(BaseTaskService):
             from app.gateway.video_gen.engines.vimax.voice_policy import ensure_vimax_voice_allowed
 
             ensure_vimax_voice_allowed(voice_id)
+        if task_type == "vimax":
+            from app.gateway.model_config.tts_bridge import ensure_vimax_allows_voice
+
+            ensure_vimax_allows_voice(voice_id)
         return voice_id, source
 
     def _resolve_tts_speed(self, payload_speed, course_project_id, *, user_id: str = "default") -> float | None:
@@ -4728,6 +4736,10 @@ class VideoGenService(BaseTaskService):
         try:
             self._resolve_voice_with_vimax_gate(task.task_type, payload, user_id=user_id)
             ensure_vimax_voice_allowed(_cfg_voice)
+            if task.task_type == "vimax":
+                from app.gateway.model_config.tts_bridge import ensure_vimax_allows_voice
+
+                ensure_vimax_allows_voice(_cfg_voice)
         except ValueError as e:
             raise ValueError(str(e)) from None
 
@@ -5599,7 +5611,7 @@ class VideoGenService(BaseTaskService):
                 # TTS 仅在该帧 narration 内容变化时重跑（CAS 命中即复用）——P0-A2：
                 # 旧实现每次单帧重生都无条件重跑 TTS：浪费一次调用 + 慢 2-10s，且把 TTS
                 # 故障面引入纯画面修改（TTS 失败 → 400 → 视觉已落盘但 dirty 未标，用户困死）。
-                from .orchestration import tts as tts_mod
+                from app.gateway.model_config import tts_bridge as tts_mod
 
                 voice_id = storyboard.config.voice_id
                 audio_dir = task_dir / "audio"
