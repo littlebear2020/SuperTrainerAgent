@@ -1,0 +1,319 @@
+"""库 → 运行时名册的物化：把模型渠道 / 凭据 / 能力绑定折成 ``AppConfig.models`` 与 ``VideoGenConfig`` 的字段。
+
+只被 ``registry_clock`` 在 lifespan 里调用（首版构建与周期重建）；读侧（``get_app_config`` 的 overlay）
+只消费产出的不可变快照，永不触库。
+
+口径：
+
+- **整体成功或整体拒绝**：任何一处不成立都抛 :class:`RegistryBuildError`，运行时要么用完整的新名册、要么继续用
+  上一份，不存在「物化了一半」的名册。被判为不成立的是会让 yaml 加载也失败、或让 ``models[0]`` 语义变样的：
+  从没 seed、没有系统默认、注册名重复、``mode_defaults`` 指不到 / 档位不符、系统默认的密钥解析不出来。
+- **单条绑定的问题只影响它自己**：解析不出密钥的绑定不进名册并留一条提醒，不拖垮其余模型。
+- **管理元数据不进 ``ModelConfig``**：它是 ``extra="allow"``，没被 ``create_chat_model`` 排除的键都会进 provider
+  构造函数、上 wire。物化条目只含「声明的字段 + 绑定自己存的参数 + ``api_key`` / ``base_url``」。
+- 生图 / 生视频沿用启动快照：这里只产出要叠到 ``VideoGenConfig`` 上的字段，由 lifespan 在构建 provider registry
+  之前叠一次。主选 provider（``ai_image_provider`` / ``ai_video_provider``）仍由 yaml 决定。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.gateway.model_config import secrets as sec
+from app.gateway.model_config.refs import referenced_model_names
+from app.gateway.model_config.schemas import CAPABILITY_IMAGE, CAPABILITY_LLM, CAPABILITY_VIDEO, LLMParams, find_combo
+from app.gateway.video_gen.config import VideoGenConfig
+from deerflow.config.app_config import AppConfig
+from deerflow.config.model_config import ModelConfig
+from deerflow.persistence.model_channel.model import (
+    REGISTRY_VERSION_KEY,
+    SEED_MARKER_KEY,
+    CapabilityBindingRow,
+    ModelChannelCredentialRow,
+    ModelChannelRow,
+    ModelRegistryMetaRow,
+)
+
+#: 「按名取用」的 provider 槽位 → (凭据字段, 端点字段或 None, 模型字段或 None)，字段名都是 ``VideoGenConfig`` 上的。
+#: 必须与 ``video_gen/providers/registry.py`` 各 ``if name == "x" and config.<key>`` 分支读的属性一致（tests 钉死）。
+SLOT_FIELDS: dict[str, tuple[str, str | None, str | None]] = {
+    "seedream": ("ark_api_key", "ark_base_url", "seedream_image_model"),
+    "seedream-360": ("qihu_api_key", "qihu_base_url", "seedream_360_image_model"),
+    "gpt-image-2": ("qihu_api_key", "qihu_base_url", None),
+    "gpt-image-2.5-flare": ("qihu_api_key", "qihu_base_url", None),
+    "gpt-image-2.5-sunburst": ("qihu_api_key", "qihu_base_url", None),
+    "dashscope": ("dashscope_api_key", None, None),
+    "seedance-ark": ("ark_api_key", "ark_base_url", "seedance_ark_video_model"),
+    "seedance": ("qihu_api_key", "qihu_base_url", "seedance_video_model"),
+    "seedance-fast": ("qihu_api_key", "qihu_base_url", "seedance_fast_video_model"),
+    "minimax-h3": ("qihu_api_key", "qihu_base_url", "minimax_h3_video_model"),
+}
+
+#: 模型 id 由 provider 类写死的槽位 → 写死的值。绑定的 ``upstream_model`` 对这些槽位不生效。
+_HARDCODED_MODELS: dict[str, str] = {
+    "gpt-image-2": "openai/gpt-image-2",
+    "gpt-image-2.5-flare": "openai/gpt-image-2.5-flare",
+    "gpt-image-2.5-sunburst": "openai/gpt-image-2.5-sunburst",
+}
+
+#: ``ModelConfig`` 上端点键的两种写法（现役 yaml 名册里 deepseek 走 ``api_base``，其余走 ``base_url``）
+_ENDPOINT_KEYS = ("base_url", "api_base")
+_DEFAULT_USE = LLMParams.model_fields["use"].default
+#: 同一个凭据字段被多条绑定写入时，按这个顺序先到先得
+_MEDIA_ORDER = {CAPABILITY_IMAGE: 0, CAPABILITY_VIDEO: 1}
+
+
+class RegistryBuildError(Exception):
+    """这份快照不成立、整体拒绝。``code`` 给管理页与日志定位用。"""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class RegistrySnapshot:
+    """进程内的不可变名册快照：读侧只读它，重建由 registry_clock 整体替换引用。"""
+
+    version: int
+    #: 已启用的对话模型；系统默认恒在 index 0
+    models: tuple[ModelConfig, ...]
+    #: 注册名 → 回退目标的注册名（只含两端都启用的）
+    fallbacks: Mapping[str, str]
+    #: 生图 / 生视频绑定折成的 ``VideoGenConfig`` 字段；启动时叠到 yaml 的 video_gen 段上
+    video_gen: Mapping[str, Any]
+    #: 当前 video_gen 与进程启动时的不一致：生图 / 生视频沿用启动快照，要重启才生效
+    media_restart_pending: bool = False
+    #: 物化时跳过了什么（给管理页看；不含密钥值）
+    warnings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _Rows:
+    version: int
+    seeded: bool
+    channels: dict[str, ModelChannelRow]
+    #: 渠道 id → 当前 active 的凭据行；没有 active 的渠道不在表里
+    credentials: dict[str, ModelChannelCredentialRow]
+    bindings: list[CapabilityBindingRow]
+
+
+async def _load_rows(session_factory: async_sessionmaker[AsyncSession]) -> _Rows:
+    """一次会话读齐四张表：版本戳与 seed 标记、渠道、启用中的凭据、全部绑定。"""
+    async with session_factory() as session:
+        version_row = await session.get(ModelRegistryMetaRow, REGISTRY_VERSION_KEY)
+        seeded = await session.get(ModelRegistryMetaRow, SEED_MARKER_KEY) is not None
+        channels = (await session.execute(sa.select(ModelChannelRow))).scalars().all()
+        credentials = (await session.execute(sa.select(ModelChannelCredentialRow).where(ModelChannelCredentialRow.active.is_(True)).order_by(ModelChannelCredentialRow.created_at))).scalars().all()
+        bindings = (await session.execute(sa.select(CapabilityBindingRow).order_by(CapabilityBindingRow.priority, CapabilityBindingRow.created_at, CapabilityBindingRow.id))).scalars().all()
+    return _Rows(
+        version=int(version_row.int_value) if version_row is not None else 0,
+        seeded=seeded,
+        channels={channel.id: channel for channel in channels},
+        # 同渠道至多一条 active（部分唯一索引）；万一有多条，取最新的一条
+        credentials={credential.channel_id: credential for credential in credentials},
+        bindings=bindings,
+    )
+
+
+def _resolve_secret(channel: ModelChannelRow, credential: ModelChannelCredentialRow | None) -> tuple[str | None, str | None]:
+    """→ (密钥值, 解析不出来的原因)，二者恰有其一。**返回的密钥值不得进日志 / 提醒 / 审计。**"""
+    if credential is None:
+        return None, "渠道没有启用中的凭据"
+    if credential.source == "env":
+        value = sec.resolve_env_secret(credential.env_var or "")
+        return (value, None) if value else (None, f"环境变量 {credential.env_var} 未设置")
+    try:
+        return sec.decrypt_secret(credential.secret_enc or ""), None
+    except Exception:
+        return None, "加密凭据无法解密（主密钥未配置或已更换）"
+
+
+def _legacy_entries(config: AppConfig) -> dict[str, ModelConfig]:
+    """yaml 基线里的名册条目，按注册名取（同名多次出现取第一条，与运行时取法一致）。"""
+    legacy: dict[str, ModelConfig] = {}
+    for model in config.models:
+        legacy.setdefault(model.name, model)
+    return legacy
+
+
+def _legacy_endpoint(entry: ModelConfig | None) -> str | None:
+    if entry is None:
+        return None
+    return next((value for value in (getattr(entry, key, None) for key in _ENDPOINT_KEYS) if value), None)
+
+
+def _video_gen_section(config: AppConfig) -> dict[str, Any]:
+    raw = getattr(config, "video_gen", None)
+    if raw is None:
+        return {}
+    if hasattr(raw, "model_dump"):
+        return dict(raw.model_dump())
+    return dict(raw) if isinstance(raw, dict) else {}
+
+
+def _build_models(rows: _Rows, config: AppConfig, warnings: list[str]) -> tuple[list[ModelConfig], dict[str, str]]:
+    """启用的对话模型绑定 → 名册：系统默认强制 index 0，其余按绑定优先级。"""
+    enabled = [binding for binding in rows.bindings if binding.capability == CAPABILITY_LLM and binding.enabled]
+    duplicated = sorted({binding.name for binding in enabled if sum(other.name == binding.name for other in enabled) > 1})
+    if duplicated:
+        raise RegistryBuildError("duplicate_name", f"启用中的对话模型绑定注册名重复：{'、'.join(duplicated)}。")
+    defaults = [binding for binding in enabled if binding.is_system_default]
+    if enabled and len(defaults) != 1:
+        raise RegistryBuildError("system_default_missing", "启用中的对话模型里必须恰好有一条系统默认（它是运行时的 models[0]）。")
+
+    legacy = _legacy_entries(config)
+    # ``models[0]`` 是隐式默认的汇合点：系统默认必须排在最前，优先于一切排序
+    ordered = [*defaults, *sorted((binding for binding in enabled if not binding.is_system_default), key=lambda binding: (binding.priority, binding.id))]
+
+    models: list[ModelConfig] = []
+    skipped: dict[str, str] = {}
+    for binding in ordered:
+        channel = rows.channels.get(binding.channel_id)
+        params = dict(binding.params_json or {})
+        if channel is None or not channel.enabled:
+            skipped[binding.name] = "所属渠道已停用"
+            continue
+        if find_combo(CAPABILITY_LLM, channel.protocol_family, channel.preset) is None:
+            skipped[binding.name] = "渠道的协议族 × 预设已不支持对话模型"
+            continue
+        credential = rows.credentials.get(channel.id)
+        secret, reason = _resolve_secret(channel, credential)
+        yaml_entry = legacy.get(binding.name)
+        if secret is None and credential is None and yaml_entry is not None and getattr(yaml_entry, "api_key", None):
+            # seed 不复制 yaml 里的明文 key（只记 warning）：这类模型回退到 yaml 值，升级后不至于掉出可用名册。
+            # 渠道**有**凭据但解析不出来（env 未设置 / 主密钥换过）是故障，不回落——那会把配错的凭据悄悄换成旧的
+            secret, reason = yaml_entry.api_key, None
+        if secret is None:
+            skipped[binding.name] = reason or "没有可用凭据"
+            continue
+        # 端点：绑定参数里的覆盖 → 渠道默认端点 → yaml 条目里的端点（存量模型没在渠道上写端点时）
+        endpoint = params.pop("base_url", None) or channel.base_url or _legacy_endpoint(yaml_entry)
+        data: dict[str, Any] = {**params, "name": binding.name, "model": binding.upstream_model, "api_key": secret}
+        data.setdefault("use", _DEFAULT_USE)
+        if endpoint:
+            data["base_url"] = endpoint
+        try:
+            models.append(ModelConfig.model_validate(data))
+        except Exception as exc:
+            raise RegistryBuildError("invalid_entry", f"对话模型 {binding.name} 物化出的条目不合法。") from exc
+
+    for name, reason in skipped.items():
+        warnings.append(f"对话模型 {name} 未进运行时名册：{reason}。")
+    if defaults and defaults[0].name in skipped:
+        raise RegistryBuildError("system_default_unusable", f"系统默认 {defaults[0].name} 的凭据解析不出来（{skipped[defaults[0].name]}），运行时继续用上一份名册。")
+
+    by_name = {model.name: model for model in models}
+    # ``validate_mode_defaults`` 在 overlay 路径上不会重跑（model_copy 不校验）：这里补上，与 yaml 加载同口径
+    for mode, name in (config.mode_defaults or {}).items():
+        model = by_name.get(name)
+        if model is None:
+            raise RegistryBuildError("mode_default_missing", f"mode_defaults.{mode} 指向的模型 {name!r} 不在运行时名册里（已停用，或密钥解析不出来）。")
+        if mode not in model.modes:
+            raise RegistryBuildError("mode_default_mode_missing", f"mode_defaults.{mode} 指向 {name!r}，但该模型不属于 {mode} 档。")
+
+    # 其余引用点在 yaml 下也是「加载不拦、用到才报」：保持同样的口径，只提醒
+    disabled = {binding.name for binding in rows.bindings if binding.capability == CAPABILITY_LLM and not binding.enabled}
+    for name, refs in sorted(referenced_model_names(config).items()):
+        if name in by_name:
+            continue
+        fields = "、".join(ref.field for ref in refs[:5])
+        state = f"未进名册（{skipped[name]}）" if name in skipped else ("已停用" if name in disabled else "不在名册里")
+        warnings.append(f"配置里引用了运行时名册没有的模型 {name}（{fields}）：该绑定{state}，用到时会报「找不到模型」。")
+
+    # 存量名册里本来就有两个注册名共用一个 model：照常物化，但别名碰撞时这一组会退出计费映射，要提醒
+    first_owner: dict[str, str] = {}
+    for model in models:
+        owner = first_owner.setdefault(model.model, model.name)
+        if owner != model.name:
+            warnings.append(f"对话模型 {owner} 与 {model.name} 共用同一个 provider model {model.model}：别名碰撞时这一组整体退出计费映射。")
+
+    by_id = {binding.id: binding for binding in enabled}
+    fallbacks: dict[str, str] = {}
+    for binding in ordered:
+        target = by_id.get(binding.fallback_binding_id or "")
+        if target is not None and binding.name in by_name and target.name in by_name:
+            fallbacks[binding.name] = target.name
+    return models, fallbacks
+
+
+def _build_video_gen(rows: _Rows, config: AppConfig, warnings: list[str]) -> dict[str, Any]:
+    """启用的生图 / 生视频绑定 → ``VideoGenConfig`` 上要覆盖的字段。
+
+    没有启用绑定的槽位沿用 yaml（``VideoGenConfig`` 一个网关只有一组 key / 端点：两条绑定写出不同的值时后到的
+    跳过并提醒，不猜谁对）。``video_gen`` 没启用时不产出任何覆盖——没有 provider registry 可折。
+    """
+    if not _video_gen_section(config).get("enabled"):
+        return {}
+    overrides: dict[str, Any] = {}
+    writers: dict[str, str] = {}
+    media = sorted(
+        (binding for binding in rows.bindings if binding.capability in _MEDIA_ORDER and binding.enabled),
+        key=lambda binding: (_MEDIA_ORDER[binding.capability], binding.priority, binding.id),
+    )
+    for binding in media:
+        channel = rows.channels.get(binding.channel_id)
+        params = binding.params_json or {}
+        slot = params.get("provider")
+        fields = SLOT_FIELDS.get(slot) if isinstance(slot, str) else None
+        if channel is None or not channel.enabled or fields is None:
+            warnings.append(f"生图 / 生视频绑定 {binding.name} 未生效：所属渠道已停用，或 provider 槽位 {slot!r} 没有登记。")
+            continue
+        secret, reason = _resolve_secret(channel, rows.credentials.get(channel.id))
+        if secret is None:
+            warnings.append(f"生图 / 生视频绑定 {binding.name} 未生效：{reason}。")
+            continue
+        writes: dict[str, Any] = {fields[0]: secret}
+        endpoint = params.get("base_url") or channel.base_url
+        if fields[1] and endpoint:
+            writes[fields[1]] = endpoint
+        if fields[2]:
+            writes[fields[2]] = binding.upstream_model
+        conflicts = sorted(key for key, value in writes.items() if key in overrides and overrides[key] != value)
+        if conflicts:
+            owner = writers[conflicts[0]]
+            warnings.append(f"生图 / 生视频绑定 {binding.name} 未生效：{', '.join(conflicts)} 已由绑定 {owner} 写成另一个值（一个网关在 video_gen 里只有一组 key / 端点）。")
+            continue
+        for key, value in writes.items():
+            if key not in writers:
+                overrides[key] = value
+                writers[key] = binding.name
+        hardcoded = _HARDCODED_MODELS.get(slot)
+        if hardcoded and binding.upstream_model != hardcoded:
+            warnings.append(f"生图绑定 {binding.name}：槽位 {slot} 的模型 id 由 provider 写死为 {hardcoded}，绑定的 upstream_model {binding.upstream_model} 不生效。")
+    return overrides
+
+
+def apply_video_gen(video_gen: VideoGenConfig, overrides: Mapping[str, Any]) -> VideoGenConfig:
+    """把物化出的生图 / 生视频字段叠到 yaml 的 ``video_gen`` 段上（lifespan 构建 provider registry 之前调用一次）。"""
+    return video_gen.model_copy(update=dict(overrides)) if overrides else video_gen
+
+
+async def build_registry_snapshot(session_factory: async_sessionmaker[AsyncSession], config: AppConfig, *, startup_video_gen: Mapping[str, Any] | None = None) -> RegistrySnapshot:
+    """读库并物化一份完整快照；任何一处不成立都整体拒绝（抛 :class:`RegistryBuildError`）。
+
+    ``config`` 是 yaml 基线（未叠 overlay 的 ``AppConfig``）。``startup_video_gen`` 是进程启动时物化出的
+    生图 / 生视频字段，传了就据此算「待重启」。
+    """
+    rows = await _load_rows(session_factory)
+    if not rows.seeded:
+        raise RegistryBuildError("not_seeded", "库里的模型名册还没有首次导入（config.yaml seed 未完成），运行时继续用 yaml 基线。")
+    warnings: list[str] = []
+    models, fallbacks = _build_models(rows, config, warnings)
+    video_gen = _build_video_gen(rows, config, warnings)
+    return RegistrySnapshot(
+        version=rows.version,
+        models=tuple(models),
+        fallbacks=fallbacks,
+        video_gen=video_gen,
+        media_restart_pending=startup_video_gen is not None and dict(video_gen) != dict(startup_video_gen),
+        warnings=tuple(warnings),
+    )
+
+
+__all__ = ["SLOT_FIELDS", "RegistryBuildError", "RegistrySnapshot", "apply_video_gen", "build_registry_snapshot"]

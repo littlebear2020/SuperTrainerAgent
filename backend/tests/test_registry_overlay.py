@@ -281,6 +281,24 @@ def test_fallback_failure_is_raised_and_never_hops_twice(scripted_model_module, 
     assert isinstance(model.fallback, ScriptedChatModel), "回退模型本身不再包一层（只触发一次）"
 
 
+def test_mutual_fallback_is_one_hop_not_a_loop(scripted_model_module, clean_overlay) -> None:
+    """A→B、B→A 互为备援是合法配置：回退只跳一次，回退模型不再被包一层，不会成环调用。"""
+    ro.set_fallback_resolver(lambda name: {"primary": "backup", "backup": "primary"}.get(name))
+    config = _config(_model("primary", fail=True), _model("backup", fail=True))
+    model = create_chat_model("primary", app_config=config)
+
+    with pytest.raises(RuntimeError, match="up-backup unavailable"):
+        model.invoke("hi")
+    # 主模型试了 1 次、回退模型试了 1 次，没有再绕回主模型
+    assert (model.primary.calls, model.fallback.calls) == (["generate"], ["generate"])
+    assert type(model.fallback) is ScriptedChatModel, "回退模型自身不再包一层"
+
+    # 从另一头建也一样：B 的回退是 A，同样只跳一次
+    other = create_chat_model("backup", app_config=config)
+    assert (other.primary.model, other.fallback.model) == ("up-backup", "up-primary")
+    assert type(other.fallback) is ScriptedChatModel
+
+
 def test_without_a_fallback_the_bare_model_is_returned(scripted_model_module, clean_overlay) -> None:
     ro.set_fallback_resolver(lambda name: None)
     config = _config(_model("primary", replies=["照常回答"]))
