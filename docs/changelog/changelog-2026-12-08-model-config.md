@@ -249,7 +249,7 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 - 读侧唯一的入口是 `apply_overlay`，挂在 `get_app_config()` 的四条提前返回路径上；没注入 provider 时原样返回。harness 不 import app：实现由 app 层在 lifespan 里注入，停机时摘掉。
 - 叠不叠加：`ContextVar`（`push_current_app_config`）**不叠加**——run 内冻结，在途 run 不受名册变更影响；测试注入的 custom 配置、文件重载路径、显式 `reload_app_config()` **叠加**。
 - 读侧只读进程内的不可变快照，永不触库、永不 await；同一份（基线, 快照）只覆一次，返回同一个对象。
-- 对话模型的绑定级回退是 `create_chat_model` 末尾的一行钩子（`wrap_with_fallback`）：这条绑定配了回退才包一层，否则原样返回。回退只在主模型还没吐出任何输出时触发、只走一跳（经回退用到的模型不再看它自己的回退，A→B→A 不成环）；已经开始输出的流不切换；取消不被吞掉；回退也失败时原样抛出。回退模型建不起来（目标停用、类路径失效）记 error，主模型照常运行。
+- 对话模型的绑定级回退是 `create_chat_model` 末尾的一行钩子（`wrap_with_fallback`）：这条绑定配了回退才包一层，否则原样返回。回退只在主模型还没吐出任何输出时触发、只走一跳（经回退用到的模型不再看它自己的回退，A→B→A 不成环）；已经开始输出的流不切换；取消不被吞掉；回退也失败时原样抛出。回退模型建不起来（目标停用、类路径失效）记 error，主模型照常运行；两端的工具线上形态不同（OpenAI chat 家族 ↔ 其它）时也不包装——带工具调用的参数转不过去（决定 44）。
 
 **物化层**（`app/gateway/model_config/materialize.py`）
 
@@ -293,10 +293,11 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 37. **对话模型的顺序 = 系统默认在前，其余按绑定优先级；渠道的 `sort_order` 不参与**。渠道排序是给渠道列表看的；名册的顺序决定「隐式默认之后的备选次序」，跟着绑定走才与管理台里能力面板的上下移一致。
 38. **yaml 条目的 `api_key` 只在渠道一条凭据都没有时回落**。渠道有凭据但解析不出来（env 未设置、主密钥换过）是故障，这时回落等于把配错的凭据悄悄换成旧的；seed 不复制 yaml 明文 key，这类模型升级后才不至于掉出可用名册。
 39. **生图 / 生视频只在启动时物化**：`VideoGenConfig` 是一个网关一组 key / 端点，provider registry 在启动时折好；库里的相关改动之后只标记「待重启」，不做热生效。
-40. **回退只走一跳、只在没吐出输出前触发**：与 LLM 错误处理中间件的口径一致（半截输出之后换模型，用户会看到拼接的答案）；互指不会成环。「吐出输出」按「是否已经向下游交出过分片」判——流式响应的第一片往往只有 role、没有正文，这一片也算，之后出错不切换（保守：宁可让既有的错误处理兜底，也不冒险拼接）。带工具调用时回退沿用主模型类转换后的工具形态，跨协议族（OpenAI 兼容 ↔ Claude 之类）的回退目标在带工具时不保证可用——回退失败原样抛出，交给错误处理中间件。
+40. **回退只走一跳、只在没吐出输出前触发**：与 LLM 错误处理中间件的口径一致（半截输出之后换模型，用户会看到拼接的答案）；互指不会成环。「吐出输出」按「是否已经向下游交出过分片」判——流式响应的第一片往往只有 role、没有正文，这一片也算，之后出错不切换（保守：宁可让既有的错误处理兜底，也不冒险拼接）。带工具调用时回退沿用主模型类转换后的工具形态，所以两端必须是同一种工具线上形态（决定 44）。
 41. **overlay 的缓存按对象身份**（基线配置与快照都是 `is` 比较）：快照是不可变的、每次重建都是新对象，身份相同即内容相同，省掉逐条比对。
 42. **「实际 run」的口径**：run 路径上的模型解析（`make_lead_agent` 读 overlay 之后的 `get_app_config()`）+ 真实 provider 客户端的真实 HTTP 调用 + 真实的 agent 图；工具与中间件打桩——它们与「名册从哪来」无关。
-43. **拿不到密钥时用进程内假上游守住同一条路径**：本机没有 `.env`、shell 里没有任何模型 API key、`config.yaml` 的 `$QIHU_API_KEY` 在本机解析不出来，付费 live 无法执行；不去翻密钥文件，改为写一条默认运行的端到端用例（只把上游换成假的），live 用例写好、opt-in。
+44. **回退两端的工具线上形态要一致**（PR #106 评审第 1 轮）：带工具调用的回退是把主模型 `bind_tools` 转好的参数**原样**交给回退模型，形态不同时回退侧解析不了工具。按「是否同属 OpenAI chat 家族（`BaseChatOpenAI` 的子类）」判，而不是按类相同判——360（`PatchedChatOpenAI`）回退到 DeepSeek（`PatchedChatDeepSeek`）是最常见的组合，两个类不同但形态相同。形态不同的回退：物化时不进快照、管理页点名提醒是哪两条；包裹层再用模型实例判一次兜底（类路径解析不出来时不拦——判不了就不替管理员下结论）。
+45. **拿不到密钥时用进程内假上游守住同一条路径**：本机没有 `.env`、shell 里没有任何模型 API key、`config.yaml` 的 `$QIHU_API_KEY` 在本机解析不出来，付费 live 无法执行；不去翻密钥文件，改为写一条默认运行的端到端用例（只把上游换成假的），live 用例写好、opt-in。
 
 ### 与计划的偏差
 
@@ -310,6 +311,19 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 - 名册时钟：用例与实现是同批写成、同批跑绿，没有留下逐条先红的证据。之后做变异检查发现一处用例缺口——「基础设施抖动盖住定论性错误」没人守——补的用例先红后修。
 - 行为级三条（lifespan 下首个请求命中库名册 / 写库后可见 / 首发失败自愈）：首跑红在夹具——yaml 没带 `api_key`，系统默认解析不出凭据；引用了 `bootstrap.registry_status`（实际在 `registry_clock`）；测试 app 没挂 `/api/models` 路由——修夹具后转绿，没有红在产品行为上。
 - 端到端用例（1b-⑥）：第一次红也是测试自己的问题——覆盖了 `deps.get_config`，路由读到的是没叠 overlay 的配置（6.02 秒内 `/api/models` 不见新模型）；去掉覆盖后转绿。随后做变异检查：把 run 改成要 seed 的那条模型，红在鉴权头（`Bearer seed-…` ≠ `Bearer sk-fake-…`）。
+
+### 正式评审第 1 轮处置（PR #106，2026-12-09）
+
+2 条意见，都是 `medium`，都成立、都改。
+
+| 意见 | 位置 | 核实 | 处置 |
+|---|---|---|---|
+| 回退借主模型的 `bind_tools` 把工具参数转好再交给回退模型；回退目标只校验「同能力」，跨 provider（OpenAI 绑定回退到 Anthropic 系绑定）时回退侧解析不了工具 | `registry_overlay.py` `wrap_with_fallback` | 成立。这正是决定 40 里记为「不保证可用」的那条，当时只记了局限、没有拦 | 两端工具线上形态要一致（决定 44）：物化时不进快照并提醒，包裹层兜底。没有按意见限制「同渠道 / 同类」——360 回退到 DeepSeek 是最常见的组合，按类判会把它误杀 |
+| 名册来源提示处在四层嵌套三元链里，这次又在链中间插了 JSX 子节点 | `console-model-config-form.tsx` `ModelConfigNotices` | 可读性成立；「违反项目不允许嵌套三元规则」不成立——仓库文档里没有这条规则 | 抽成 `SourceNotice`，四种状态各走一个提前返回；行为不变，52 条 DOM 用例原样通过 |
+
+**这一轮暴露的盲区**：决定 40 把「跨形态回退在带工具时不保证可用」当成已知局限记下了事，没有把它变成一条守卫。已知局限如果会让管理员配置 silently 失效，应当要么拦、要么在管理页说出来。
+
+对应提交：`d0dbebc8`（回退的工具线上形态守卫）、`1088f2e1`（名册来源提示抽取）。
 
 ## 验收记录
 
@@ -393,6 +407,14 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 - 前端全量 `cd frontend && pnpm exec vitest run` → `Test Files 336 passed (336)` / `Tests 2831 passed (2831)`
 - 根 `make check` → 退出码 0：eslint `✖ 120 problems (0 errors, 120 warnings)`（warning 数不变）、`All matched files use Prettier code style!`、knip 无未用导出、`i18n key 存活检测通过：932 个叶子全活。`（+4：`mcRegistryErrorDetail`、`mcRegistryStale`、`mcMaterializeWarnings`、`mcMediaRestartPending`）、`OK 仓库治理约定全过`
 - 路径审计（`git diff --name-only origin/main...HEAD`）→ 29 个文件全部落在计划的 allow 内；ban 清单与 vendored 区零触碰
+**PR #106 正式评审第 1 轮处置之后重跑**（2026-12-09）
+
+- 后端定向 registry_overlay + materialize + registry_clock + router 四套合跑 → `133 passed`（registry_overlay 19 = 17 + 2、materialize 25 = 24 + 1）
+- 第 1 轮新增的 3 条用例先红：包裹层那条红在 `AssertionError: 工具线上形态不同：不包装`（实际包了），物化层那条红在 `assert {'m-a': 'm-b'} == {}`；「OpenAI 家族跨类仍包装」那条本来就把绿（钉现状的守卫）
+- 前端 `pnpm exec tsc --noEmit` 退出码 0；控制台 DOM 套件 `tests/unit/components/workspace/console` → `Test Files 11 passed (11)` / `Tests 147 passed (147)`
+- 后端全量 `cd backend && make test` → `11549 passed, 106 skipped, 636 warnings in 77.79s (0:01:17)`，退出码 0
+- 前端全量 `cd frontend && pnpm exec vitest run` → `Test Files 336 passed (336)` / `Tests 2831 passed (2831)`
+- 根 `make check` → 退出码 0：eslint `✖ 120 problems (0 errors, 120 warnings)`（warning 数不变）、`All matched files use Prettier code style!`、knip 无未用导出、`i18n key 存活检测通过：932 个叶子全活。`、`OK 仓库治理约定全过`
 
 付费调用 → 0 笔（1a、1b 都是）
 
