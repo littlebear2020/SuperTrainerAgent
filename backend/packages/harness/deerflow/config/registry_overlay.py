@@ -13,7 +13,6 @@ harness 不 import app：app 层在 lifespan 里把实现注入进来（overlay 
 
 from __future__ import annotations
 
-import functools
 import logging
 from collections.abc import Callable, Sequence
 from contextvars import ContextVar
@@ -91,15 +90,23 @@ def _tool_wire_family(cls: type) -> str:
     return f"{cls.__module__}.{cls.__name__}"
 
 
-@functools.cache
+#: 类路径 → 工具线上形态。只缓存解析成功的：一时解析不出来（循环导入、模块暂时不可导入）
+#: 不该被永久记成「判不了」——那等于把一条配坏的回退永远按兼容放行
+_wire_families: dict[str, str] = {}
+
+
 def _tool_wire_family_of_use(use: str) -> str | None:
     """类路径 → 工具线上形态；解析不出来返回 None（不替管理员下结论，运行时的包裹层会再判一次）。"""
+    if use in _wire_families:
+        return _wire_families[use]
     try:
         from deerflow.reflection import resolve_class
 
-        return _tool_wire_family(resolve_class(use, BaseChatModel))
+        family = _tool_wire_family(resolve_class(use, BaseChatModel))
     except Exception:
         return None
+    _wire_families[use] = family
+    return family
 
 
 def fallback_uses_are_compatible(primary_use: str, target_use: str) -> bool:

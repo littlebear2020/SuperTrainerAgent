@@ -23,6 +23,7 @@ from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+from langchain_openai import ChatOpenAI
 from pydantic import Field
 
 from deerflow.config import registry_overlay as ro
@@ -51,6 +52,8 @@ class ScriptedChatModel(BaseChatModel):
     model: str = ""
     replies: list[str] = Field(default_factory=list)
     fail: bool = False
+    # 调用方经 create_chat_model 传下来的按次覆盖参数（用它看回退模型拿到了什么）
+    reasoning_effort: str | None = None
     after: int = 0
     calls: list[str] = Field(default_factory=list)
     seen: list[dict[str, Any]] = Field(default_factory=list)
@@ -407,3 +410,40 @@ def test_run_lifecycle_fires_once_per_logical_call(scripted_model_module, clean_
     model.invoke("hi", config={"callbacks": [counter]})
 
     assert (counter.starts, counter.ends) == (1, 1), "一次逻辑调用只发一次 start / end：用量不会被重复计数"
+
+
+def test_the_fallback_gets_the_callers_unmodified_kwargs(scripted_model_module, clean_overlay) -> None:
+    """主模型按自己的能力摘掉的调用参数不该连带扣在回退模型身上：回退支不支持什么由回退自己决定。"""
+    ro.set_fallback_resolver(lambda name: {"primary": "backup"}.get(name))
+    # 主模型不支持 reasoning_effort → create_chat_model 会把它从调用参数里摘掉
+    config = _config(_model("primary", fail=True, supports_reasoning_effort=False), _model("backup", replies=["备用"], supports_reasoning_effort=True))
+
+    model = create_chat_model("primary", app_config=config, reasoning_effort="high")
+
+    assert isinstance(model, ro.FallbackChatModel)
+    assert model.primary.reasoning_effort is None, "主模型不支持：主模型自己不带"
+    assert model.fallback.reasoning_effort == "high", "回退模型支持：调用方显式给的参数要在，不继承主模型的裁剪"
+
+
+def test_a_transient_class_lookup_failure_is_not_cached_forever(clean_overlay, monkeypatch: pytest.MonkeyPatch) -> None:
+    """类路径一时解析不出来（循环导入 / 模块暂时不可导入）只影响这一次：不能把「判不了」永久缓存成「兼容」。"""
+    import deerflow.reflection as reflection
+
+    real_resolve = reflection.resolve_class
+    attempts = {"count": 0}
+
+    real_classes = {"mc_flaky_models:ChatOpenAI": ChatOpenAI, "mc_flaky_models:ScriptedChatModel": ScriptedChatModel}
+
+    def flaky(path: str, base: type):
+        if path not in real_classes:
+            return real_resolve(path, base)
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise ImportError("module temporarily unavailable")
+        return real_classes[path]
+
+    monkeypatch.setattr(reflection, "resolve_class", flaky)
+    openai_path, other_path = "mc_flaky_models:ChatOpenAI", "mc_flaky_models:ScriptedChatModel"
+
+    assert ro.fallback_uses_are_compatible(openai_path, other_path) is True, "第一次解析失败：判不了就不拦"
+    assert ro.fallback_uses_are_compatible(openai_path, other_path) is False, "解析恢复后要按真实形态判"
