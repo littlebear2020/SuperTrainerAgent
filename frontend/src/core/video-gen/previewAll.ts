@@ -1,5 +1,3 @@
-import { isTerminalOfRound } from "./regenTrack";
-
 export type FrameLite = {
   index: number;
   visual_url?: string | null;
@@ -63,62 +61,8 @@ export function failedPreviewCount(frames: FrameLite[]): number {
 }
 
 /**
- * 单帧预览已结案（终态）→ tracker 可 release 停转圈。
- * 2026-09-07 preview_state 状态机：只认终态 done/error；移除「visual_url 存在」腿——
- * 重生已有预览图的帧时旧 visual_url 在生成期间后端不清（UX 定案：失败仍显旧图），
- * 用它判结案会在点击瞬间误结案（spinner 秒停+假成功 toast+停轮询，新图永远拉不回）。
- * preview_error 腿保留作存量/批量兜底（批量路径不写 preview_state）。
- *
- * 2026-12-04（预览按轮次结案 D2）：传入本轮 `startedAt`（202 响应里的服务端时间戳）时按轮次判——
- * 只有 `preview_state_at ≥ startedAt` 的终态才属于本轮；上一轮的 done/error 不再提前结案或触发成功提示
- * （与 isRegenResolved 同款 ≥ 判代）。不传 / 为 null（already_running 读不到 running 时间戳）→ 旧语义；
- * 帧缺 `preview_state_at`（旧后端终态）→ 旧语义。两个时间戳都来自服务端时钟，从不与浏览器时间比大小。
- * 判据本体在 `isTerminalOfRound`（与 isRegenResolved / decideRoundStep 共用），这里只负责「预览是否终态」。
- */
-export function isPreviewResolved(
-  f: FrameLite | undefined,
-  startedAt?: string | null,
-): boolean {
-  return isTerminalOfRound(
-    !!f &&
-      (f.preview_state === "done" ||
-        f.preview_state === "error" ||
-        !!f.preview_error),
-    f?.preview_state_at,
-    startedAt,
-  );
-}
-
-/**
- * 帧画面指纹（visual_url + local_visual_path 串接）——条目 34 旧后端探测基线。
- */
-export function frameVisualFingerprint(f: FrameLite | undefined): string {
-  return `${f?.visual_url ?? ""}|${f?.local_visual_path ?? ""}`;
-}
-
-/**
- * 旧后端（无 preview_state 状态机，2026-09-07 c69e5721a 之前）探测
- * （条目 34，2026-09-12 缺陷批）：新前端 + 旧后端混部时 isPreviewResolved 恒假
- * → spinner 转满 5min（PREVIEW_TIMEOUT_MS）后误报「预览超时」。
- *
- * 行为式探测（静态判「键缺失=旧后端」不可行——新后端上从未预览过的帧同样无
- * preview_state 键；可靠信号是行为式的）：跟踪开始时记画面指纹（baseline），
- * 轮询中**指纹变化**且 preview_state 持续缺席（新后端 POST 202 后立即写
- * running，routers/video_gen.py:1988）→ 旧后端已把新图写回 → 按画面已更新结案。
- * 同版部署（新后端）永远走 isPreviewResolved 正常结案，本分支零触发。
- */
-export function isLegacyBackendPreviewUpdate(
-  baseline: string | undefined,
-  f: FrameLite | undefined,
-): boolean {
-  if (!f) return false;
-  if (f.preview_state) return false; // 新后端：走正常状态机结案
-  return baseline !== undefined && frameVisualFingerprint(f) !== baseline;
-}
-
-/**
  * 真正「未结案」的帧数（无 visual_url 且无 preview_error）——批量预览结案判定。
- * 与 isPreviewResolved 同语义（成功有图 OR 失败有 error 均算结案）。
+ * 与单帧预览的结案同语义（成功有图 OR 失败有 error 均算结案；单帧的判定在 frameOps 的 decideOpStep）。
  * 批量结案若用 pendingPreviewCount===0（!visual_url），失败帧会被永远计入
  * pending → 批量永不结案、5 分钟后误报超时（2026-07-28 评审修复）。
  */
@@ -143,8 +87,8 @@ export function isPreviewTimedOut(
  * 重试预览时乐观清除缓存中该帧的旧 preview_error（不可变更新）。
  *
  * 不修这个的话：后端只在生成成功后才 pop 旧 preview_error，重试进行中途旧值仍挂在帧上，
- * release effect 用缓存旧数据判 isPreviewResolved → 立即 true → spinner 秒停并弹出上一次
- * 陈旧错误 toast。track 时同步清掉后，isPreviewResolved 变 false，新结果随轮询到达再结案。
+ * 帧条会一直显示上一次的错误；track 时同步清掉，新结果随轮询到达再显示。
+ * 只为显示：结案判定看帧上的 preview_op_id（frameOps 的 decideOpStep）。
  */
 export function clearFramePreviewError<T extends { frames?: FrameLite[] }>(
   data: T | undefined,
@@ -163,8 +107,8 @@ export function clearFramePreviewError<T extends { frames?: FrameLite[] }>(
  * 重新生成预览时乐观清除缓存中该帧的旧 preview_state（不可变更新，2026-09-07）。
  *
  * 与 clearFramePreviewError 成对（track 双清）：上次尝试留下的 done/error 不清的话，
- * release effect 下一渲染周期即以缓存旧 state 判 isPreviewResolved → 立即 true →
- * 误结案（与旧 preview_error 同一类缺陷）。清掉后由后端 running→终态驱动正常结案。
+ * 帧条会一直显示上一次的终态；清掉后由后端 running→终态驱动正常显示。
+ * 只为显示：结案判定看帧上的 preview_op_id（frameOps 的 decideOpStep）。
  */
 export function clearFramePreviewState<T extends { frames?: FrameLite[] }>(
   data: T | undefined,
@@ -177,57 +121,4 @@ export function clearFramePreviewState<T extends { frames?: FrameLite[] }>(
       f.index === index ? { ...f, preview_state: null } : f,
     ),
   };
-}
-
-/** 帧身份输入（2026-12-07 加固批 D4）：帧数变化时据此判「该 index 是否还是点击时的那一帧」。 */
-export type FrameIdentityInput = {
-  index: number;
-  narration?: string | null;
-  image_prompt?: string | null;
-};
-
-/**
- * 帧身份：`narration` + `image_prompt` 的稳定拼接。
- * 不含 `duration`（批量配音会写回，后端提交指纹也不含它）；不含 `index`（它正是要对冲的东西）。
- */
-export function frameIdentity(
-  f: { narration?: string | null; image_prompt?: string | null } | undefined,
-): string | null {
-  if (!f) return null;
-  return JSON.stringify([f.narration ?? "", f.image_prompt ?? ""]);
-}
-
-/** 点击时的帧数 + 目标帧身份快照。 */
-export type FrameSnapshot = { count: number; identity: string | null };
-
-export function snapshotFrame(
-  frames: FrameIdentityInput[] | undefined,
-  index: number,
-): FrameSnapshot {
-  return {
-    count: frames?.length ?? 0,
-    identity: frameIdentity(frames?.find((f) => f.index === index)),
-  };
-}
-
-/**
- * 帧漂移判定（D4 / D5）：跟踪条目按帧 index 存，分镜增删帧后会指到另一帧上。
- * - 数据未加载（`frames` 为 undefined，如 `{status:"generating"}` 占位被组件层归一）→ 不判——「未加载」不是「已删除」；
- * - index 消失 → 漂移（帧自身被删）；
- * - 帧数不变 → 视为同一帧（在途改旁白 / 改画面描述照常跟踪，由后端决定提交与否）；
- * - 点击时读不到该帧身份（快照 `identity` 为 null：那一刻查询缓存里没有分镜）→ 无从比对，不判——
- *   否则首次拿到真实帧数据就被当成「帧数变了 + 身份不符」，在途轮次被静默丢弃；
- * - 帧数变化且该 index 身份与快照不符 → 漂移（删前面的帧导致重排）。
- */
-export function hasFrameDrifted(
-  snapshot: FrameSnapshot | undefined,
-  frames: FrameIdentityInput[] | undefined,
-  index: number,
-): boolean {
-  if (!frames) return false;
-  const f = frames.find((fr) => fr.index === index);
-  if (!f) return true;
-  if (!snapshot || frames.length === snapshot.count) return false;
-  if (snapshot.identity === null) return false;
-  return frameIdentity(f) !== snapshot.identity;
 }
