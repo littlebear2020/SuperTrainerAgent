@@ -241,6 +241,33 @@ async def test_later_build_failure_keeps_the_previous_snapshot_and_surfaces_the_
 
 
 @pytest.mark.asyncio
+async def test_fixing_the_yaml_baseline_retries_a_data_related_build_failure(db, clock_app, monkeypatch: pytest.MonkeyPatch) -> None:
+    """数据性的构建失败不改库版本戳：管理员改 config.yaml 修正之后，下个周期要重试——而不是等到库里下一次写入。"""
+    monkeypatch.setenv("QIHU_TEST_KEY_B", "sk-yaml-b-" + pysecrets.token_hex(8))
+    store = ModelConfigStore(db)
+    # flash 档的默认是 m-a；m-a 的凭据是另一个 env 引用（单独一个渠道，待会儿删掉它的凭据）
+    config = await _seeded(store, {"models": [_model("m-b", "up-b", modes=["flash"]), {**_model("m-a", "up-a", modes=["flash"]), "api_key": "$QIHU_TEST_KEY_B"}], "mode_defaults": {"flash": "m-a"}})
+    set_app_config(config)
+    await clock.start_registry_clock(clock_app, config)
+    assert _live_names() == ["m-b", "m-a"]
+
+    m_a = next(binding for binding in await store.list_bindings("llm") if binding["name"] == "m-a")
+    (credential,) = (await store.get_channel(m_a["channel_id"]))["credentials"]
+    monkeypatch.delenv("QIHU_TEST_KEY_B")  # m-a 的 env 凭据解析不出来了（渠道有凭据行、值取不到：不回落 yaml）
+    await store.update_credential(m_a["channel_id"], credential["id"], version=credential["version"], label="改个备注")  # 库里的一次写入：版本戳变了
+
+    assert await clock.refresh_if_stale(config) is False, "m-a 的凭据取不到、flash 的默认指着它：重建失败，继续用上一份名册"
+    assert clock.registry_status()["registry_error_code"] == "mode_default_missing"
+    assert await clock.refresh_if_stale(config) is False, "版本戳没变、yaml 没动：不反复试"
+
+    set_app_config(config.model_copy(update={"mode_defaults": {"flash": "m-b"}}))  # 管理员把 config.yaml 里的引用改到还能用的模型（yaml 热重载后基线换人）
+
+    assert await clock.refresh_if_stale(config) is True, "基线变了就该重试"
+    assert clock.registry_status()["registry_error"] is None
+    assert _live_names() == ["m-b"], "m-a 的凭据取不到，不在名册里；flash 的默认跟着基线指向 m-b"
+
+
+@pytest.mark.asyncio
 async def test_a_transient_blip_does_not_mask_a_definitive_build_error(db, clock_app, monkeypatch: pytest.MonkeyPatch) -> None:
     """数据性的构建失败之后又抖了一下库：抖动过去要重新给出真正的原因，不能把管理页停在「库不可用」上。"""
 
