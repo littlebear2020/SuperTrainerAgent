@@ -38,7 +38,8 @@ export function useIsConsoleAdmin(): boolean {
   return useAuth().isAdmin;
 }
 
-function useConsoleDataScope(): string {
+/** 当前数据范围：管理员看全平台，普通用户按自己的 id 隔离缓存（model-config 的 hooks 复用）。 */
+export function useConsoleDataScope(): string {
   const { isAdmin, user } = useAuth();
   return isAdmin ? "admin" : `user:${user?.id ?? "anonymous"}`;
 }
