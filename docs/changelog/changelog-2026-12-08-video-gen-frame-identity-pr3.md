@@ -1,6 +1,6 @@
 # Video-gen 帧稳定身份 PR3：前端单帧请求带 X-Frame-Id
 
-> **状态**：已执行（2026-12-08；执行计划 `docs/plans/pending/2026-12-08-video-gen-frame-op-identity-plan.md` Task 3；分支 `video-gen-frame-identity-pr3` → main，PR 号与合入信息随合入回填；未部署、未调用付费 API、未跑 live）。
+> **状态**：已执行（2026-12-08；执行计划 `docs/plans/pending/2026-12-08-video-gen-frame-op-identity-plan.md` Task 3；分支 `video-gen-frame-identity-pr3` → PR #102 → main，rebase 合入 `f3a1134a`（2026-12-08T07:17:59Z）；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：前端所有「不涉及轮次」的单帧写请求——保存 / 切视觉来源 / 改版式（同一个 PUT 帧端点）、删除帧、重排、上传替换、放弃重生、重生画面描述——都带上用户点的那一帧的 `X-Frame-Id`。过期页面上（另一个标签页删过帧）这些操作现在被后端以 409 固定文案拒绝，不再改到别的帧；遇到这个 409 时页面自动重新拉取分镜。
 > **关键决策**：帧缺 id 时不发请求头（composing 期打开的旧分镜仍按 index，旧行为不变）；删除在点删除的那一刻定格帧 id（确认弹层期间分镜可能已被重拉）；三个原本以帧序号为 variables 的 hook 改成 `{ frameIndex, frameId }`。
 > **影响面**：`frontend/src/core/video-gen/{types,api,hooks}.ts` 与 6 个调用点组件；新增 3 个测试文件（33 条）；3 个既有测试文件随签名迁移（只改调用形状与断言里的参数，不删用例）；E2E mock 的帧夹具补 id、PUT / DELETE 帧按 `x-frame-id` 定位。后端、预览 / 重生的判定逻辑一行未动。
@@ -111,4 +111,17 @@
 
 ## 评审处置
 
-随评审回填。
+**第 1 轮**（head `32b9a1e5`，CI 六项 pass：`e2e-tests` 11m19s / `frontend-unit-tests` 2m14s / `lint-frontend` 1m29s / `perf-budgets` 1m13s / `quick-checks` 21s / `review` 2m19s；PR 状态 CLEAN）：`OpenCodeReview` → `found 8 issue(s)`，无 `high`。以「无 `high` + CI 绿」合入的就是这个 head，没有为本 PR 再推一轮——4 条 `medium` 涉及的文件（`api.ts`、E2E mock）都在 PR4 的允许路径内，而且 PR4 本来就要改这两个文件，修复作为 PR4 开头的两笔 commit 落地（见 `changelog-2026-12-08-video-gen-frame-identity-pr4.md`「PR3 评审跟进」）。处置评论：https://github.com/littlebear2020/SuperTrainerAgent/pull/102#issuecomment-7509341376
+
+| # | 级别 | 发现 | 处置 |
+|---|---|---|---|
+| 1 | medium | `isFrameGoneError` 按错误文案匹配，且对不带状态码的普通 `Error` 也放行——因为 `updateStoryboardFrame` 等 5 个 API 函数 `throw new Error(detail)` 丢了 status；建议后端在响应里带稳定错误码 | 部分采纳，随 PR4 修：7 个函数改为抛 `VideoApiError(detail, status)`，判定收紧为「`VideoApiError` 且 409 且文案等于固定文案」（评审列了 5 个，`reorderFrames` / `dismissFrameRegen` 同样丢 status，一并改）。错误码婉拒：计划 D3 与 Global Constraints 把固定文案定为契约，后端不在前端批次的范围内；登记 backlog（收尾批次） |
+| 2 | medium | E2E mock 的 PUT 帧在不带头且 index 越界时回 200 + 原分镜，线上回 400 | 随 PR4 修（越界回 400 `frame_index N out of range`） |
+| 3 | medium | E2E mock 只在 PUT / DELETE 帧上解析 `X-Frame-Id`；reorder / upload-visual / dismiss / regenerate 的处理器忽略该头，过期页面上的 409 路径在 E2E 里成了盲区 | 随 PR4 修 reorder / upload-visual / dismiss，并补「过期页面上传替换」E2E 钉住；`preview` 路由是 PR4 的计划项、`regenerate` 路由是 PR5 的计划项（协议 §3.4） |
+| 4 | medium | E2E mock 的 DELETE 帧在 index 越界时回 200 `deleted`（假成功），线上回 400 `Invalid frame index` | 随 PR4 修 |
+| 5 | low | mock 里 `4096` 是魔法数字，正确性依赖「夹具帧数 < 4096」 | 登记 backlog（收尾批次） |
+| 6 | low | mock 里 `frameDeleteRequests` 的类型在接口与实现里重复声明 | 登记 backlog（收尾批次） |
+| 7 | low | `{ frameIndex; frameId? }` 这一形状在 hooks.ts 里重复声明 8 次，可抽 `FrameRef` | 登记 backlog（收尾批次）；PR4 / PR5 改 hook 签名时一并评估 |
+| 8 | low | mock 的 `frame.id ??= mockFrameId(i)` 不补显式的 `id: null`，与注释「mock 的帧一律有 id」不符 | 登记 backlog（收尾批次）：显式 `null` 是为了模拟未迁移的帧，属有意保留，该改的是注释 |
+
+合入信息与本节随 PR4 的批次回填（PR 已关闭，分支侧无法再推）。
