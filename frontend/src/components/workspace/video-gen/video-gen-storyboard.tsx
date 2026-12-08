@@ -912,8 +912,14 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
     [],
   );
   // 同步 4xx 与重试用尽共用：收口，并告诉 hook 是否仍在跟踪（false → 跳过该次 toast）。
+  // 只收口发出这次请求的那一轮：超时释放后用户已重新点击时，旧 op 迟到的失败回调不得动同帧的新 op
+  //（非 4xx 自动重试最长约 7 秒，再加请求本身的耗时，完全可能晚于一次 5 分钟超时）。
   const settleTrackedVars = useCallback(
-    (vars: FrameOpVars) => settlePreview(vars.frameId),
+    (vars: FrameOpVars): boolean => {
+      const tracked = previewOpsRef.current.get(vars.frameId);
+      if (tracked?.opId !== vars.opId) return false;
+      return settlePreview(vars.frameId);
+    },
     [settlePreview],
   );
   // 2026-12-03 分镜画面隔离：POST 同步 4xx（如同帧画面重生在途的 409）时立即解除跟踪——服务端确未启动、
@@ -1067,7 +1073,9 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
           frameId: f.id,
           opId: view.opId,
           round: view.round,
-          since: now,
+          // 起算点用墙钟（与点击路径一致）：previewClock 只在有预览工作时推进，而接回恰恰发生在本地没有在途预览的时候
+          //（页面闲置后切回标签页）——拿它当起点，下一拍时钟跳到真实时间就会把刚接回的这一轮判成「已超 5 分钟」
+          since: Date.now(),
           awaiting: true,
         });
         trackPreviewRaw(f.id);
