@@ -293,7 +293,7 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 37. **对话模型的顺序 = 系统默认在前，其余按绑定优先级；渠道的 `sort_order` 不参与**。渠道排序是给渠道列表看的；名册的顺序决定「隐式默认之后的备选次序」，跟着绑定走才与管理台里能力面板的上下移一致。
 38. **yaml 条目的 `api_key` 只在渠道一条凭据都没有时回落**。渠道有凭据但解析不出来（env 未设置、主密钥换过）是故障，这时回落等于把配错的凭据悄悄换成旧的；seed 不复制 yaml 明文 key，这类模型升级后才不至于掉出可用名册。
 39. **生图 / 生视频只在启动时物化**：`VideoGenConfig` 是一个网关一组 key / 端点，provider registry 在启动时折好；库里的相关改动之后只标记「待重启」，不做热生效。
-40. **回退只走一跳、只在没吐出输出前触发**：与 LLM 错误处理中间件的口径一致（半截输出之后换模型，用户会看到拼接的答案）；互指不会成环。「吐出输出」按「是否已经向下游交出过分片」判——流式响应的第一片往往只有 role、没有正文，这一片也算，之后出错不切换（保守：宁可让既有的错误处理兜底，也不冒险拼接）。带工具调用时回退沿用主模型类转换后的工具形态，所以两端必须是同一种工具线上形态（决定 44）。
+40. **回退只走一跳、只在没吐出输出前触发**：与 LLM 错误处理中间件的口径一致（半截输出之后换模型，用户会看到拼接的答案）；互指不会成环。「吐出输出」按「是否已经向下游交出过带内容的东西」判：正文、工具调用片段、推理内容、**用量**任一出现之后出错就不切换。只有 role、没有正文的首帧不算——OpenAI 兼容接口的首帧几乎都是这样，用户什么都没看到，之后出错照样换回退模型（PR #106 评审第 3 轮改；此前按「任何分片」判，等于首帧一出回退就失效）。用量算输出的理由是账：Anthropic 系的首帧就带输入 token，切过去会把两边的用量并进同一条消息、多算一遍。判不了的分片按「已输出」处理（保守：宁可让既有的错误处理兜底，也不冒险拼接）。带工具调用时回退沿用主模型类转换后的工具形态，所以两端必须是同一种工具线上形态（决定 44）。
 41. **overlay 的缓存按对象身份**（基线配置与快照都是 `is` 比较）：快照是不可变的、每次重建都是新对象，身份相同即内容相同，省掉逐条比对。
 42. **「实际 run」的口径**：run 路径上的模型解析（`make_lead_agent` 读 overlay 之后的 `get_app_config()`）+ 真实 provider 客户端的真实 HTTP 调用 + 真实的 agent 图；工具与中间件打桩——它们与「名册从哪来」无关。
 44. **回退两端的工具线上形态要一致**（PR #106 评审第 1 轮）：带工具调用的回退是把主模型 `bind_tools` 转好的参数**原样**交给回退模型，形态不同时回退侧解析不了工具。按「是否同属 OpenAI chat 家族（`BaseChatOpenAI` 的子类）」判，而不是按类相同判——360（`PatchedChatOpenAI`）回退到 DeepSeek（`PatchedChatDeepSeek`）是最常见的组合，两个类不同但形态相同。形态不同的回退：物化时不进快照、管理页点名提醒是哪两条；包裹层再用模型实例判一次兜底（类路径解析不出来时不拦——判不了就不替管理员下结论）。
@@ -336,6 +336,22 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 | React Query 失败时保留上一次的 data：错误条与按旧快照渲染的「待重启 / 物化提醒」并排出现 | `console-model-config-form.tsx` `ModelConfigNotices` | 成立（DOM 用例复现了） | 读失败时不再采用旧快照，只留错误条 |
 | `registry_error` 把基础设施异常的原文透给管理端点，可能带 SQL 片段与库地址 | `routers/admin_model_config.py`、`registry_clock.py` | 成立（仅管理员可见，定级 low 合理） | 管理页只回首行、截到 200 字；原文仍进日志。没有改成「只回 `error_code`」——管理员要靠这条原因在界面里修配置 |
 | `materialize_warnings` 是后端拼好的中文句子，绕过 i18n | `console-model-config-form.tsx` | 成立，但不是本批能改的 | 与本控制台其余「网关返回的说明」同一取舍，代码里注明；改成结构化 `code + params` 记 `findings-backlog` |
+
+### 正式评审第 3 轮处置（PR #106，2026-12-09）
+
+7 条意见：3 条 `medium` 行内、4 条 `low` 汇总到摘要。`medium` 都成立、都改；`low` 按「第 3 轮起默认不修」批量记 backlog。
+
+| 意见 | 位置 | 核实 | 处置 |
+|---|---|---|---|
+| 流式路径把「产出过分片」当成已输出：很多 provider 的首帧只有 role、没有正文，主模型随后出错就不切换了（同步 / 异步各一条） | `registry_overlay.py` `FallbackChatModel._stream` / `_astream` | 成立，且推翻的是决定 40 里有意做的保守取舍——当时只想到「不冒险拼接」，没算到 OpenAI 兼容接口的首帧几乎都是空正文 | 「已输出」改成看分片里有没有正文 / 工具调用片段 / 推理内容 / 用量；只有 role 的首帧不算。比建议多认了用量：Anthropic 系的首帧带输入 token，切过去会把两边用量并进同一条消息、多算一遍。判不了的分片按已输出处理。决定 40 已改写 |
+| 数据性的构建失败后 `attempted_version` 记成当前版本戳，但基线取的是 yaml 热重载后的配置：管理员改 `config.yaml`（如把 `mode_defaults` 指回存在的模型）不会让版本戳变化，名册一直停在失败态，直到库里发生任意一次写入 | `registry_clock.py` `refresh_if_stale` | 成立 | 记下上一次构建对着哪一份生效配置；失败态下配置对象换了人（yaml 改过）就重建。只在失败态比较——健康时 yaml 热重载由 overlay 自己吸收，不必重建 |
+| 「修好后再保存一次即恢复」的文案对基础设施抖动不成立；`registry_error_code` 在前端没有消费方 | `console-model-config-form.tsx`、`types.ts` | 成立 | 本 PR 不改，记 backlog：按 `registry_error_code` 区分「自动重试」与「要人工修」两种文案 |
+| 主模型异常只记了类型名；回退也失败时主模型的 traceback 丢失 | `registry_overlay.py` `_switched` | 成立 | 记 backlog（`exc_info` 会把每次切换都变成一条带栈的 WARNING，要配采样再上） |
+| 物化提醒与首次导入提醒两个渲染块结构重复 | `console-model-config-form.tsx` | 成立 | 记 backlog（抽 `WarningList`） |
+
+**这一轮的教训**：决定 40 把「首帧只有 role」当成了要防的风险，其实它是常态。保守取舍也要对着真实接口的帧形态过一遍，不能只凭「保守总没错」。
+
+对应提交：`7dd3c5c9`（首帧判定）、`30c1029e`（基线重试）。
 
 ## 验收记录
 
@@ -434,6 +450,14 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 - 控制台 DOM 套件 `console-model-config.dom.test.tsx` → `Tests 55 passed (55)`（54 + 1）
 - 后端全量 `cd backend && make test` → `11552 passed, 106 skipped, 636 warnings in 112.68s (0:01:52)`，退出码 0
 - 前端全量 `cd frontend && pnpm exec vitest run` → `Test Files 336 passed (336)` / `Tests 2832 passed (2832)`
+- 根 `make check` → 退出码 0：eslint `✖ 120 problems (0 errors, 120 warnings)`（warning 数不变）、`All matched files use Prettier code style!`、knip 无未用导出、`i18n key 存活检测通过：932 个叶子全活。`、`OK 仓库治理约定全过`
+**PR #106 正式评审第 3 轮处置之后重跑**（2026-12-09）
+
+- 第 3 轮新增的用例先红（把两处实现临时撤回到上一轮的版本后复跑）：只有 role 的首帧那条红在 `RuntimeError: up-primary unavailable`（主模型出错后没被切换，`tests/test_registry_overlay.py:108`）；基线重试那条红在 `AssertionError: 基线变了就该重试`（`assert False is True`，`tests/test_model_config_registry_clock.py:265`）。合跑结果 `2 failed, 3 passed`——那 3 条是「首帧已经带了东西」的参数化用例，旧实现把每一片都算已输出，它们在旧实现下本来就绿：守的是新规则不被放宽，靠下面的变异检查验证
+- 变异检查（改一处 → 跑 overlay + clock 两套 → 还原）：`_carries_output` 改回「出了任何分片就算」→ `test_a_role_only_first_chunk_does_not_count_as_output - RuntimeError: up-primary unavailable`；去掉用量判定 → `…counts_as_output[usage] - Failed: DID NOT RAISE <class 'RuntimeError'>`；`refresh_if_stale` 不再比较基线 → `test_fixing_the_yaml_baseline_retries_a_data_related_build_failure - AssertionError: 基线变了就该重试`。三处还原后两套合跑 `41 passed`
+- 后端定向 registry_overlay + registry_clock + router + 端到端 + materialize 五套合跑 → `142 passed, 1 warning in 9.82s`（registry_overlay 25 = 21 + 2 个测试函数、其一参数化为 3 例；registry_clock 16 = 15 + 1）
+- 本轮没有前端改动：`make check` 里的 eslint / tsc / prettier / knip / i18n 原样过；推送时 pre-push 钩子再跑一遍前端测试 + typecheck
+- 后端全量 `cd backend && make test` → `11557 passed, 106 skipped, 634 warnings in 84.82s (0:01:24)`，退出码 0
 - 根 `make check` → 退出码 0：eslint `✖ 120 problems (0 errors, 120 warnings)`（warning 数不变）、`All matched files use Prettier code style!`、knip 无未用导出、`i18n key 存活检测通过：932 个叶子全活。`、`OK 仓库治理约定全过`
 
 付费调用 → 0 笔（1a、1b 都是）
