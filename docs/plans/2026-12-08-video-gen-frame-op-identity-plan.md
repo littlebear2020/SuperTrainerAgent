@@ -1,6 +1,6 @@
 # Video-gen 帧稳定身份与单帧操作轮次协议（根治索引漂移与受理确认补丁链）
 
-> **状态**：未执行（2026-12-08 定稿，待用户授权；基准 commit `5522128e`）。来源：`docs/plans/2026-12-04-video-gen-preview-round-and-task-guard-plan.md` §7 第 5 项与 `docs/plans/2026-12-07-video-gen-preview-round-hardening-plan.md` §10.1 / §10.12 推迟的「分镜稳定 ID」（两处都写「另立计划」，此前从未立项），加上 2026-12-08 复核的新发现（预览在途时增删帧 → 批量预览重复扣费、错误落到邻帧）。执行前先跑 `git diff 5522128e --stat -- backend/app/gateway/video_gen backend/app/gateway/routers/video_gen.py frontend/src/core/video-gen frontend/src/components/workspace/video-gen frontend/src/components/workspace/messages/storyboard-confirm-card.tsx frontend/tests/e2e/utils/mock-video-api.ts` 评估漂移。不部署、不调付费 API。**r2（2026-12-08，独立复核后修订）**：`ensure_frame_ids` 改为 updater 前后各跑一次（两处 updater 整表替换帧表，只补前面会写出 `id: null`）；明确保留提交点指纹复核、op_id 缺失按「继续」处理（D16 / D17）；PR1 拆成 PR1a（帧 id 基础设施，零行为变更）与 PR1b（按 id 受理）；GET 迁移补「已齐不写盘」断言；补拆帧 / 重解析两条回归用例。复核指出但经核实不成立的一条：`qc_repair` 写盘期间不可能有在途单帧操作（该行只处理 `qc_repair` 状态，三个渲染入口预检都对在途预览 / 重生 409），真实窗口在草稿期拆帧，见 D17。
+> **状态**：已执行（2026-12-08 定稿并当日执行；基准 commit `5522128e`；Task 0–6 全部勾选，各 PR 的 RED → GREEN → 变异与门禁记录见 changelog）。**执行结果**：六个 PR 依次 `gh pr merge --rebase` 合入 main——PR1a #99 → `690f28b0`、PR1b #100 → `f947ec79`、PR2 #101 → `23e9981c`、PR3 #102 → `f3a1134a`、PR4 #103 → `2ac2f9c5`、PR5 #104 → `0a659f07`；changelog：`docs/changelog/changelog-2026-12-08-video-gen-frame-identity-pr{1a,1b,2,3,4,5}.md`（收尾时本文件从 `docs/plans/pending/` 移入 `docs/plans/`，六份 changelog 状态头里的计划路径同步改过）。门禁汇总：backend `cd backend && make test` → 11241 passed, 108 skipped, 568 warnings in 147.20s (0:02:27)；frontend `pnpm check && pnpm test` → `pnpm check` 0 errors（120 warnings，与基线相同）、`pnpm test` 332 文件 / 2741 条全过；根 `make check` 通过；`python3 scripts/check_docs_convention.py` 通过——终态门禁跑在 PR5 合入后的 main 上；PR3–PR5 的全量 E2E 见各自 changelog。旧前端兼容判据：PR1a / PR1b / PR2 不改前端（前端树与基准逐哈希相同），各自在后端分支上本地跑了基准的旧前端套件全绿（单测 332 文件 / 2736 条，E2E 250 passed / 3 skipped）——该套件 mock 了全部后端 API，证明的是「前端不改照常自洽」，协议层面的兼容由后端响应契约用例承担（见各 changelog「旧前端套件」一节）。未验证边界：未部署、未调用付费 API、未跑 live；部署顺序与生效验证见 §5（后端先行；新前端在线时不能回退后端）；已知遗留与评审未修项登记在 `docs/findings-backlog.md`（2026-12-08 帧身份条目）。来源：`docs/plans/2026-12-04-video-gen-preview-round-and-task-guard-plan.md` §7 第 5 项与 `docs/plans/2026-12-07-video-gen-preview-round-hardening-plan.md` §10.1 / §10.12 推迟的「分镜稳定 ID」（两处都写「另立计划」，此前从未立项），加上 2026-12-08 复核的新发现（预览在途时增删帧 → 批量预览重复扣费、错误落到邻帧）。执行前先跑 `git diff 5522128e --stat -- backend/app/gateway/video_gen backend/app/gateway/routers/video_gen.py frontend/src/core/video-gen frontend/src/components/workspace/video-gen frontend/src/components/workspace/messages/storyboard-confirm-card.tsx frontend/tests/e2e/utils/mock-video-api.ts` 评估漂移。不部署、不调付费 API。**r2（2026-12-08，独立复核后修订）**：`ensure_frame_ids` 改为 updater 前后各跑一次（两处 updater 整表替换帧表，只补前面会写出 `id: null`）；明确保留提交点指纹复核、op_id 缺失按「继续」处理（D16 / D17）；PR1 拆成 PR1a（帧 id 基础设施，零行为变更）与 PR1b（按 id 受理）；GET 迁移补「已齐不写盘」断言；补拆帧 / 重解析两条回归用例。复核指出但经核实不成立的一条：`qc_repair` 写盘期间不可能有在途单帧操作（该行只处理 `qc_repair` 状态，三个渲染入口预检都对在途预览 / 重生 409），真实窗口在草稿期拆帧，见 D17。
 > **TL;DR**：把「这是哪一帧」「这是哪一轮」从推断改成显式标识——分镜帧加持久 `id`，单帧接口按请求头 `X-Frame-Id` 定位、后台写回按 id；预览 / 重生每轮带客户端生成的 `Idempotency-Key`（= 本轮 `op_id`）与服务端递增的 `round`，都写在帧上。
 > 关键决策 = 前端判「是否本轮」只比对 op_id；响应丢失靠同一 key 自动重试（服务端去重、不重复扣费）。由此整套删除点击基线 / 受理闸门 / 确认期限 / 补读 / 帧漂移快照。后端先行，且对旧前端完全兼容。
 > 影响面 = 后端 video_gen 路由与 service、分镜数据（新增帧字段、懒迁移）、前端分镜页 + 重生页 + 课程分镜页 + hooks + E2E mock；6 个串行 PR（后端起手拆 PR1a / PR1b）；不改 config / 数据库 / worker / 模板，不部署。
@@ -304,14 +304,14 @@ export const FRAME_OP_RETRY_DELAYS_MS: readonly [1000, 2000, 4000];
 - [x] **Step 4 静态核对**：`grep -rnE "AcceptGate|decideRoundStep|isAcceptedAfterBaseline|hasFrameDrifted|ACCEPT_CONFIRM|nudgeConfirmRead|nudgeRegenConfirmRead" frontend/src` 无输出。
 - [x] **Step 5 E2E**：`video-gen-frame-regen.spec.ts` 随 mock 更新后通过；`video-gen-frame-visual-isolation.spec.ts` 不改，照常通过。
 - [x] **Step 6 变异**：D12 判据去掉 `regen_mode` 条件 → S10「配音已更新」用例红；接回时不跳过「无 op_id」→ S11 的「不接回」断言红。
-- [ ] **Step 7 门禁 + PR**：同 Task 4 Step 7；`FRONTEND_MODULE_NOTES.md` 写一节「单帧操作跟踪」（只写协议与判定入口，指向本计划）；PR5 changelog；draft → ready → 评审 → 合入。
+- [x] **Step 7 门禁 + PR**：同 Task 4 Step 7；`FRONTEND_MODULE_NOTES.md` 写一节「单帧操作跟踪」（只写协议与判定入口，指向本计划）；PR5 changelog；draft → ready → 评审 → 合入。
 
 ## Task 6（C，收尾，纯 docs 直推 main）
 
-- [ ] **Step 1 终态门禁**（在最新 main 上后台串行跑）：`cd backend && make test`、`cd frontend && pnpm check && pnpm test`、根目录 `make check`、`python3 scripts/check_docs_convention.py`。
-- [ ] **Step 2 backlog 勾销**（每条写明「已由 2026-12-08 帧身份计划 PRn 处理」并给出指针）：课程分镜页没有点击闸门 / 确认窗；帧身份重定位；闸门补读限频没有 dom 用例；补读回调未挡组件卸载；受理闸门的有状态管道有两份；两页「数据未加载」口径不一；「何为终态」的投影写了三处；分镜跟踪条目按 index 存（重排串帧）；以及用户工作区中 2026-12-08 的「`hasFrameDrifted` 反向误判」「重生乐观清空抹掉基线」两条（如已入库）。新增 3 条：① D7 的已知边界（join 响应丢失且轮次已结束时会开新轮）；② 整文件 `to_dict()` 写盘会丢 `preview_state` / `regen_state` / `visual_committed` / 本批新增的 `*_op_id` / `*_round` 等原始键（拆帧、qc_repair、重解析三条路径都受影响）——本批靠 D5「缺失即继续」与 D16 指纹复核收口，未来若要让整文件写盘保留原始键需引入 raw-merge helper；③ 草稿期拆帧写盘与在途单帧预览的真实窗口（D17，本批不新增互斥机制）。
-- [ ] **Step 3** 本计划移到 `docs/plans/`，状态头改为「已执行」并填入各 PR 号、合入 commit、changelog 链接、门禁汇总与未验证边界（只改原状态行，不新增状态行）。
-- [ ] **Step 4** 主 clone 的 `docs/findings-backlog.md` 有用户未提交的改动：本步在 worktree 里改，合入后由用户同步（stash → ff → pop，冲突按日期保留双方）。
+- [x] **Step 1 终态门禁**（在最新 main 上后台串行跑）：`cd backend && make test`、`cd frontend && pnpm check && pnpm test`、根目录 `make check`、`python3 scripts/check_docs_convention.py`。
+- [x] **Step 2 backlog 勾销**（每条写明「已由 2026-12-08 帧身份计划 PRn 处理」并给出指针）：课程分镜页没有点击闸门 / 确认窗；帧身份重定位；闸门补读限频没有 dom 用例；补读回调未挡组件卸载；受理闸门的有状态管道有两份；两页「数据未加载」口径不一；「何为终态」的投影写了三处；分镜跟踪条目按 index 存（重排串帧）；以及用户工作区中 2026-12-08 的「`hasFrameDrifted` 反向误判」「重生乐观清空抹掉基线」两条（如已入库）。新增 3 条：① D7 的已知边界（join 响应丢失且轮次已结束时会开新轮）；② 整文件 `to_dict()` 写盘会丢 `preview_state` / `regen_state` / `visual_committed` / 本批新增的 `*_op_id` / `*_round` 等原始键（拆帧、qc_repair、重解析三条路径都受影响）——本批靠 D5「缺失即继续」与 D16 指纹复核收口，未来若要让整文件写盘保留原始键需引入 raw-merge helper；③ 草稿期拆帧写盘与在途单帧预览的真实窗口（D17，本批不新增互斥机制）。
+- [x] **Step 3** 本计划移到 `docs/plans/`，状态头改为「已执行」并填入各 PR 号、合入 commit、changelog 链接、门禁汇总与未验证边界（只改原状态行，不新增状态行）。
+- [x] **Step 4** 主 clone 的 `docs/findings-backlog.md` 有用户未提交的改动：本步在 worktree 里改，合入后由用户同步（stash → ff → pop，冲突按日期保留双方）。
 
 ## 5. 部署与回退（不在本计划执行范围内，供部署时参考）
 
@@ -321,4 +321,17 @@ export const FRAME_OP_RETRY_DELAYS_MS: readonly [1000, 2000, 4000];
 
 ## 6. 执行记录（执行时填写）
 
-（空）
+2026-12-08 一日内执行完毕，单执行者串行，每个 PR 独立 worktree、基于上一个合入后的 `origin/main`。
+
+| 批次 | PR | 合入 commit | AI 评审 | changelog |
+|---|---|---|---|---|
+| PR1a 后端·帧 id 基础设施 | #99 | `690f28b0` | 3 轮 | `docs/changelog/changelog-2026-12-08-video-gen-frame-identity-pr1a.md` |
+| PR1b 后端·按 id 受理与写回 | #100 | `f947ec79` | 2 轮 | `…-pr1b.md` |
+| PR2 后端·轮次协议 | #101 | `23e9981c` | 1 轮（0 条发现） | `…-pr2.md` |
+| PR3 前端·单帧请求带身份 | #102 | `f3a1134a` | 1 轮 | `…-pr3.md` |
+| PR4 前端·预览通道 | #103 | `2ac2f9c5` | 3 轮（上限轮合入） | `…-pr4.md` |
+| PR5 前端·重生通道 + 删除旧机制 | #104 | `0a659f07` | 3 轮（上限轮合入） | `…-pr5.md` |
+
+- **与计划的偏差**：各 PR 的 changelog 都有「与计划的偏差」一节；影响面较大的四条——PR1 拆成 PR1a / PR1b（r2 已并入本计划）、PR5 多删一个旧测试文件并把 `roundSettle.ts` 的删除提前、PR5 的 `useRegenVars` 收成 hook、§4「旧前端兼容」写的证据形态（CI 前端全绿）不成立（不改前端的 PR 不触发 CI 前端任务），改为在三个后端分支上本地跑基准的旧前端套件。
+- **评审处置**：每个 PR 的 changelog 都有「评审处置」一节，逐轮逐条写明已修 / 不改的理由 / 登记 backlog；PR #103、#104 以「无 `high` + CI 绿」在第 3 轮（上限轮）合入，未修的 medium / low 全部登记 `docs/findings-backlog.md`。
+- **未修的已知项**（都在 backlog）：D7 的已知边界、整文件写盘丢原始键、D17 的拆帧窗口、「重试用尽 / 本地超时之后继续跟到终态」的几个窄边界，以及评审 low。

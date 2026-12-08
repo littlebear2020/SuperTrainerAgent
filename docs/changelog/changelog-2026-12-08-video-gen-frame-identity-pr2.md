@@ -1,6 +1,6 @@
 # Video-gen 帧稳定身份 PR2：单帧预览 / 重生轮次协议
 
-> **状态**：已执行（2026-12-08；执行计划 `docs/plans/pending/2026-12-08-video-gen-frame-op-identity-plan.md` Task 2；分支 `video-gen-frame-identity-pr2` → PR #101 → main，rebase 合入 `23e9981c`（2026-12-08T06:17:22Z）；未部署、未调用付费 API、未跑 live）。
+> **状态**：已执行（2026-12-08；执行计划 `docs/plans/2026-12-08-video-gen-frame-op-identity-plan.md` Task 2；分支 `video-gen-frame-identity-pr2` → PR #101 → main，rebase 合入 `23e9981c`（2026-12-08T06:17:22Z）；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：「这是哪一轮」从响应里的时间戳改成显式标识——`…/preview` 与 `…/regenerate` 接受 `Idempotency-Key`（= 本轮 `op_id`），写 running 的同一次落盘里给帧开一轮（`<通道>_op_id` / `<通道>_round`，重生另记 `regen_mode`）；202 响应带 `op_id` / `round`。同一个 key 重发返回 `replayed`、不开新轮、不调 Provider（修前会再开一轮、重复扣费）；别的 key 撞上在途轮次返回 `already_running`，并拿到那一轮的 op_id / round。
 > **关键决策**：旧前端零改动——不带 key 照常受理、`started_at` 照旧；批量预览不写 running、在终态写入时开轮（登记时 `round` 为 null，D8）；终态守卫沿用 PR1b 评审后的口径（帧上记着**仍在途**的别的轮才不写，缺失继续）。
 > **影响面**：新增 `frame_rounds.py` 与 `test_frame_op_protocol.py`（12 个用例函数 / 14 条用例）；改 `service.py`、`routers/video_gen.py`；13 个既有测试文件随签名迁移（只改桩的返回值与响应断言里的键，不删用例）；`backend/docs/VIDEO_GEN_NOTES.md` 新增一节。前端、worker、config 一行未动。

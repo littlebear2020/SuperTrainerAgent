@@ -1,6 +1,6 @@
 # Video-gen 帧稳定身份 PR5：重生通道迁到轮次协议，旧机制删除
 
-> **状态**：已执行（2026-12-08；执行计划 `docs/plans/pending/2026-12-08-video-gen-frame-op-identity-plan.md` Task 5；分支 `video-gen-frame-identity-pr5` → main，PR 待开；未部署、未调用付费 API、未跑 live）。
+> **状态**：已执行（2026-12-08；执行计划 `docs/plans/2026-12-08-video-gen-frame-op-identity-plan.md` Task 5；分支 `video-gen-frame-identity-pr5` → main，PR 待开；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：重生通道（详情页、课程分镜页）改按「帧 id + 本轮 op_id」结案，与 PR4 的预览通道同一套协议；判定入口统一为 `decideOpStep`。按时间戳判代、受理确认窗与闸门、折算窗口、旧后端探测、帧漂移快照全部删除。另含 PR4 评审第 3 轮的 3 条 mock 修复。
 > **关键决策**：重生页本地超时只提示、不删跟踪项（终态到达仍提示一次）；课程分镜页超时静默、不加新文案；「画面是否本轮更新」看帧上的 `regen_mode` + `visual_committed`，不再由前端记账。
 > **影响面**：`api.ts` / `hooks.ts` / `regenTrack.ts` / `previewAll.ts`，删除 `roundSettle.ts`；`video-gen-detail.tsx`、`remotion-course-storyboard.tsx` 与三个透传组件；E2E mock 的重生路由重写；删 1 个模块 + 4 个旧测试文件，迁移 / 精简 12 个既有单测文件。后端未动。

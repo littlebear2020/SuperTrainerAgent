@@ -1,6 +1,6 @@
 # Video-gen 帧稳定身份 PR3：前端单帧请求带 X-Frame-Id
 
-> **状态**：已执行（2026-12-08；执行计划 `docs/plans/pending/2026-12-08-video-gen-frame-op-identity-plan.md` Task 3；分支 `video-gen-frame-identity-pr3` → PR #102 → main，rebase 合入 `f3a1134a`（2026-12-08T07:17:59Z）；未部署、未调用付费 API、未跑 live）。
+> **状态**：已执行（2026-12-08；执行计划 `docs/plans/2026-12-08-video-gen-frame-op-identity-plan.md` Task 3；分支 `video-gen-frame-identity-pr3` → PR #102 → main，rebase 合入 `f3a1134a`（2026-12-08T07:17:59Z）；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：前端所有「不涉及轮次」的单帧写请求——保存 / 切视觉来源 / 改版式（同一个 PUT 帧端点）、删除帧、重排、上传替换、放弃重生、重生画面描述——都带上用户点的那一帧的 `X-Frame-Id`。过期页面上（另一个标签页删过帧）这些操作现在被后端以 409 固定文案拒绝，不再改到别的帧；遇到这个 409 时页面自动重新拉取分镜。
 > **关键决策**：帧缺 id 时不发请求头（composing 期打开的旧分镜仍按 index，旧行为不变）；删除在点删除的那一刻定格帧 id（确认弹层期间分镜可能已被重拉）；三个原本以帧序号为 variables 的 hook 改成 `{ frameIndex, frameId }`。
 > **影响面**：`frontend/src/core/video-gen/{types,api,hooks}.ts` 与 6 个调用点组件；新增 3 个测试文件（33 条）；3 个既有测试文件随签名迁移（只改调用形状与断言里的参数，不删用例）；E2E mock 的帧夹具补 id、PUT / DELETE 帧按 `x-frame-id` 定位。后端、预览 / 重生的判定逻辑一行未动。

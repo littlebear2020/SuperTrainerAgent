@@ -1,6 +1,6 @@
 # Video-gen 帧稳定身份 PR4：分镜页单帧预览迁到轮次协议
 
-> **状态**：已执行（2026-12-08；执行计划 `docs/plans/pending/2026-12-08-video-gen-frame-op-identity-plan.md` Task 4；分支 `video-gen-frame-identity-pr4` → main，PR #103，`gh pr merge --rebase` 于 2026-12-08T09:15:04Z 合入，合入 commit `2ac2f9c5`；评审三轮，逐轮处置见「评审处置」；未部署、未调用付费 API、未跑 live）。
+> **状态**：已执行（2026-12-08；执行计划 `docs/plans/2026-12-08-video-gen-frame-op-identity-plan.md` Task 4；分支 `video-gen-frame-identity-pr4` → main，PR #103，`gh pr merge --rebase` 于 2026-12-08T09:15:04Z 合入，合入 commit `2ac2f9c5`；评审三轮，逐轮处置见「评审处置」；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：分镜页的单帧预览改按「帧 id + 本轮 op_id」结案——点击时前端生成 op id、经 `Idempotency-Key` 发出，服务端把它和轮次号写在帧上，页面只把「帧上 op_id 等于本轮」的终态当结案。网络 / 5xx 失败用同一个 key 自动重试 3 次；刷新后仍在生成的预览会被接回。原先的时间戳锚点、点击基线、受理闸门、10 秒确认期限、补读、帧漂移快照、旧后端指纹腿全部删除。
 > **关键决策**：`awaiting` 沿用旧语义「仍在等这一轮的结论」（已受理但卡住的预览 5 分钟后照样超时）；超时收口过的 op 不再接回；数据未加载时只等、不收口。
 > **影响面**：新建 `frameOps.ts`（判定纯函数，PR5 复用）；`api.ts` / `hooks.ts` / `usePreviewTracker.ts` / `previewAll.ts`；`video-gen-storyboard.tsx`；E2E mock 加单帧预览路由；删 2 个旧测试文件、迁移 3 个既有文件的用例。另含 PR3 评审跟进两笔 commit。重生页、课程页、后端未动。

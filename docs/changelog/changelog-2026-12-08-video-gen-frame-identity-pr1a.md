@@ -1,6 +1,6 @@
 # Video-gen 帧稳定身份 PR1a：分镜帧 id 基础设施（零行为变更）
 
-> **状态**：已执行（2026-12-08；执行计划 `docs/plans/pending/2026-12-08-video-gen-frame-op-identity-plan.md` Task 0 + Task 1a；分支 `video-gen-frame-identity-pr1a` → **PR #99**，三轮评审后 `gh pr merge --rebase` 合入 main `690f28b0`（2026-12-08；本文件内的分支侧提交哈希是合入前的，rebase 合入后 main 上对应 `c4a6d3c5` … `690f28b0` 共 7 笔）；未部署、未调用付费 API、未跑 live）。
+> **状态**：已执行（2026-12-08；执行计划 `docs/plans/2026-12-08-video-gen-frame-op-identity-plan.md` Task 0 + Task 1a；分支 `video-gen-frame-identity-pr1a` → **PR #99**，三轮评审后 `gh pr merge --rebase` 合入 main `690f28b0`（2026-12-08；本文件内的分支侧提交哈希是合入前的，rebase 合入后 main 上对应 `c4a6d3c5` … `690f28b0` 共 7 笔）；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：单帧接口全靠路径 index 定位，在途预览遇到前面的帧被删会把结果写到邻帧、批量预览会重复扣费。根治的第一步是给分镜帧一个持久身份：`StoryboardFrame` 新增 `id`，`ensure_frame_ids` 在 `_update_storyboard` 的 updater **前后各补一次**，6 处整文件写盘统一走 `write_storyboard_file`，GET 在可编辑态懒迁移。
 > **关键决策**：不做全量离线迁移、不用 `default_factory`（未落盘的对象不该凭空有身份）；updater 之后那次补齐是必需的——拆帧 / 课程重解析两个 updater 整表替换帧表，只补前面会写出 `id: null`。
 > **影响面**：`backend/app/gateway/video_gen/storyboard.py`、`service.py`（`_update_storyboard` / `_frame_ids_ready` / 6 处写盘）、`routers/video_gen.py`（仅 GET）；新增 `backend/tests/test_frame_identity.py`（13 条），3 个既有测试文件的夹具补帧 id。前端、worker、config 一行未动——**唯一可观察差异是 storyboard JSON 每帧多一个 `id` 字段**。

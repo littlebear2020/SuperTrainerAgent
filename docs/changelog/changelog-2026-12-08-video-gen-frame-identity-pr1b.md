@@ -1,6 +1,6 @@
 # Video-gen 帧稳定身份 PR1b：单帧接口按 X-Frame-Id 定位，在途登记与写回按帧 id
 
-> **状态**：已执行（2026-12-08；执行计划 `docs/plans/pending/2026-12-08-video-gen-frame-op-identity-plan.md` Task 1b；分支 `video-gen-frame-identity-pr1b` → PR #100 → main，rebase 合入 `f947ec79`（2026-12-08T05:36:56Z）；未部署、未调用付费 API、未跑 live）。
+> **状态**：已执行（2026-12-08；执行计划 `docs/plans/2026-12-08-video-gen-frame-op-identity-plan.md` Task 1b；分支 `video-gen-frame-identity-pr1b` → PR #100 → main，rebase 合入 `f947ec79`（2026-12-08T05:36:56Z）；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：PR1a 给了每帧一个持久 id，这一批把单帧操作全部改成按 id 走——8 个单帧接口带 `X-Frame-Id` 时按 id 定位（找不到 409、文案固定），受理之后在途登记、后台、提交、错误写回、过期重置一律按帧 id。修前的三条缺陷（过期页面改到别的帧、在途预览遇到删帧把错误写到邻帧、批量预览排队中重复生成邻帧）各有一条行为用例钉住。
 > **关键决策**：重生后台的内部逻辑（音频拼接、`pending_regen_frames`、`dirty_frames`、文件名）仍按 index，代价是给增删 / 重排加一道「同任务有重生在途 → 409」；本轮 `op_id` 由服务端生成并写在帧上，终态写入三重守卫里「op_id 缺失按继续」；提交点指纹复核保留。
 > **影响面**：`backend/app/gateway/video_gen/service.py`、`backend/app/gateway/routers/video_gen.py`；新增 `test_frame_id_addressing.py`（14 条）、`test_preview_frame_identity.py`（11 条）、`test_regen_frame_identity.py`（5 条）；28 个既有测试文件随签名迁移（只改键与签名、夹具落盘即带 id，不删用例）。前端、worker、config 一行未动；用户可感知的变更是计划的 ④（过期页面上的操作返回「该镜已被删除或位置已变化，请刷新后重试」，不再改到别的帧）。
