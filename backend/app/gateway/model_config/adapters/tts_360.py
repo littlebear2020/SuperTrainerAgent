@@ -47,7 +47,10 @@ class TTS360Adapter(Adapter):
                 raise AdapterError(f"语音合成返回错误 {code}：{self._excerpt(str(event.get('message', '')))}")
             data = event.get("data")
             if isinstance(data, str) and data:
-                chunks.append(base64.b64decode(data))
+                try:
+                    chunks.append(base64.b64decode(data))
+                except ValueError as exc:  # binascii.Error 是它的子类
+                    raise AdapterError("语音合成返回的音频片段不是合法 base64。", status_code=502, retryable=True) from exc
             sentence = event.get("sentence")
             for word in (sentence.get("words") or []) if isinstance(sentence, dict) else []:
                 if isinstance(word, dict) and word.get("word"):

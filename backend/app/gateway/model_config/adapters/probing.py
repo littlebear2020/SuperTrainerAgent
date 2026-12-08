@@ -118,17 +118,19 @@ def _cost(target: DispatchTarget, usage: dict[str, Any]) -> float | None:
 
 async def _probe_via_adapter(session_factory, target: probe.ProbeTarget) -> probe.ProbeOutcome:
     dispatch_target = _dispatch_target(target)
-    adapter = adapters.build(dispatch_target)
+    adapter: Adapter | None = None
     started = time.monotonic()
     try:
+        # build 也在 try 里：组合登记了、adapter 却没接上时回一条失败结论，不让 AdapterError 穿出探针
+        adapter = adapters.build(dispatch_target)
         async with asyncio.timeout(probe.GENERATE_TIMEOUT_SECONDS):
             usage = await _MINIMAL[dispatch_target.capability](adapter)
     except EmptyResult:
         usage = {"duration": SILENCE_MS / 1000}
     except AdapterError as exc:
-        return probe.ProbeOutcome(False, exc.status_code, _elapsed_ms(started), endpoint=adapter.endpoint, error=str(exc))
+        return probe.ProbeOutcome(False, exc.status_code, _elapsed_ms(started), endpoint=adapter.endpoint if adapter else dispatch_target.base_url, error=str(exc))
     except TimeoutError:
-        return probe.ProbeOutcome(False, 504, _elapsed_ms(started), endpoint=adapter.endpoint, error=f"探针超时（{probe.GENERATE_TIMEOUT_SECONDS:g} 秒内没有完成）")
+        return probe.ProbeOutcome(False, 504, _elapsed_ms(started), endpoint=adapter.endpoint if adapter else None, error=f"探针超时（{probe.GENERATE_TIMEOUT_SECONDS:g} 秒内没有完成）")
     return probe.ProbeOutcome(True, 200, _elapsed_ms(started), endpoint=adapter.endpoint, estimated_cost=_cost(dispatch_target, usage))
 
 
