@@ -288,6 +288,9 @@ export function VideoGenDetailPage() {
         awaiting: true,
         frameIndex: vars.frameIndex,
       });
+      // 乐观清空只为显示（旧错 / 旧「已更新」不等回读就先撤掉），按点击时的帧序号寻址：作用在页面自己那份缓存上，
+      // 与渲染是同一份序号模型，清的就是用户点的那一帧；别的标签页删帧后的新序号要等回读才进缓存，即便撞上，
+      // 清错的也只是邻帧的显示状态、下一次回读即恢复。判定只比 op_id，不读这里（口径同分镜页）。
       qc.setQueryData<StoryboardData>([STORYBOARD_KEY, params.taskId], (old) =>
         clearFrameRegenState(old, vars.frameIndex),
       );
