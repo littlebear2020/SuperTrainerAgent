@@ -5,6 +5,7 @@ from langchain.chat_models import BaseChatModel
 
 from deerflow.config import get_app_config
 from deerflow.config.app_config import AppConfig
+from deerflow.config.registry_overlay import wrap_with_fallback
 from deerflow.reflection import resolve_class
 from deerflow.tracing import build_tracing_callbacks
 
@@ -227,4 +228,4 @@ def create_chat_model(name: str | None = None, thinking_enabled: bool = False, *
             existing_callbacks = model_instance.callbacks or []
             model_instance.callbacks = [*existing_callbacks, *callbacks]
             logger.debug(f"Tracing attached to model '{name}' with providers={len(callbacks)}")
-    return model_instance
+    return wrap_with_fallback(model_instance, name, thinking_enabled=thinking_enabled, app_config=config, attach_tracing=attach_tracing, kwargs=kwargs)
