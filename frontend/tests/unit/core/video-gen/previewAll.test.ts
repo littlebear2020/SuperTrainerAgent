@@ -7,14 +7,8 @@ import {
   clearFramePreviewError,
   clearFramePreviewState,
   failedPreviewCount,
-  frameIdentity,
-  frameVisualFingerprint,
-  hasFrameDrifted,
-  isLegacyBackendPreviewUpdate,
-  isPreviewResolved,
   isPreviewTimedOut,
   pendingPreviewFrames,
-  snapshotFrame,
   unresolvedPreviewCount,
   PREVIEW_TIMEOUT_MS,
 } from "@/core/video-gen/previewAll";
@@ -40,38 +34,6 @@ describe("pendingPreviewFrames (M1-2)", () => {
   });
 });
 
-describe("isPreviewResolved（preview_state 状态机，2026-09-07）", () => {
-  it("核心修复：有旧 visual_url 但 preview_state 缺失 → 未结案（重生旧图帧不再点击瞬间误结案）", () => {
-    expect(
-      isPreviewResolved({ index: 0, visual_url: "http://x/old.png" }),
-    ).toBe(false);
-  });
-  it("有旧 visual_url + running → 未结案（生成中）", () => {
-    expect(
-      isPreviewResolved({
-        index: 0,
-        visual_url: "http://x/old.png",
-        preview_state: "running",
-      }),
-    ).toBe(false);
-  });
-  it("done → 结案", () => {
-    expect(isPreviewResolved({ index: 0, preview_state: "done" })).toBe(true);
-  });
-  it("error → 结案（失败也算结案，停止转圈）", () => {
-    expect(isPreviewResolved({ index: 0, preview_state: "error" })).toBe(true);
-  });
-  it("无 state 但有 preview_error → 结案（存量/批量兜底腿）", () => {
-    expect(
-      isPreviewResolved({ index: 0, preview_error: "RuntimeError: boom" }),
-    ).toBe(true);
-  });
-  it("皆无 / undefined → 未结案", () => {
-    expect(isPreviewResolved({ index: 0 })).toBe(false);
-    expect(isPreviewResolved(undefined)).toBe(false);
-  });
-});
-
 describe("isPreviewTimedOut（后台预览超时兜底）", () => {
   it("超过 300s → true", () => {
     expect(isPreviewTimedOut(1000, 1000 + PREVIEW_TIMEOUT_MS + 1)).toBe(true);
@@ -94,8 +56,8 @@ describe("clearFramePreviewError（重试时乐观清旧错）", () => {
     expect(next?.frames?.[0]?.preview_error).toBeNull();
     expect(next?.frames?.[1]?.preview_error).toBe("keep");
     expect(data.frames[0]?.preview_error).toBe("old boom"); // 不可变
-    // 清除后 isPreviewResolved 变 false（无 visual_url）→ spinner 持续
-    expect(isPreviewResolved(next?.frames?.[0])).toBe(false);
+    // 只清目标帧的 preview_error（结案判定看帧上的 preview_op_id，与此无关）
+    expect(next?.frames?.[0]).toEqual({ index: 0, preview_error: null });
   });
 
   it("undefined / 无 frames 安全返回", () => {
@@ -118,8 +80,8 @@ describe("clearFramePreviewState（重生时乐观清旧状态，2026-09-07）",
     expect(next?.frames?.[0]?.preview_state).toBeNull();
     expect(next?.frames?.[1]?.preview_state).toBe("running");
     expect(data.frames[0]?.preview_state).toBe("done"); // 不可变
-    // 双清后（error+state 皆清）不再误结案 → spinner 持续到新终态
-    expect(isPreviewResolved(next?.frames?.[0])).toBe(false);
+    // 只清目标帧的 preview_state：帧条不再显示上一次的终态
+    expect(next?.frames?.[0]).toEqual({ index: 0, preview_state: null });
   });
 
   it("undefined / 无 frames 安全返回", () => {
@@ -222,233 +184,5 @@ describe("上传帧保护", () => {
       local_visual_path: "visuals/img_0003.png",
     };
     expect(pendingPreviewFrames([localizedNoUrl])).toEqual([3]);
-  });
-});
-
-describe("isLegacyBackendPreviewUpdate（条目 34：旧后端探测）", () => {
-  it("指纹变化且 preview_state 缺席 → 旧后端已写回新图（结案）", () => {
-    const baseline = frameVisualFingerprint({
-      index: 0,
-      visual_url: "http://x/old.png",
-    });
-    expect(
-      isLegacyBackendPreviewUpdate(baseline, {
-        index: 0,
-        visual_url: "http://x/new.png",
-      }),
-    ).toBe(true);
-  });
-
-  it("local_visual_path 变化同样算指纹变化（预览图本地化路径换新）", () => {
-    const baseline = frameVisualFingerprint({
-      index: 0,
-      local_visual_path: "visuals/img_0001.png",
-    });
-    expect(
-      isLegacyBackendPreviewUpdate(baseline, {
-        index: 0,
-        local_visual_path: "visuals/img_0002.png",
-      }),
-    ).toBe(true);
-  });
-
-  it("preview_state 存在（新后端）→ 恒 false（走正常状态机结案，含 running）", () => {
-    const baseline = frameVisualFingerprint({ index: 0 });
-    expect(
-      isLegacyBackendPreviewUpdate(baseline, {
-        index: 0,
-        visual_url: "http://x/new.png",
-        preview_state: "running",
-      }),
-    ).toBe(false);
-    expect(
-      isLegacyBackendPreviewUpdate(baseline, {
-        index: 0,
-        preview_state: "done",
-      }),
-    ).toBe(false);
-  });
-
-  it("指纹未变（旧后端尚未写回）→ false（继续等，不误结案）", () => {
-    const baseline = frameVisualFingerprint({
-      index: 0,
-      visual_url: "http://x/old.png",
-    });
-    expect(
-      isLegacyBackendPreviewUpdate(baseline, {
-        index: 0,
-        visual_url: "http://x/old.png",
-      }),
-    ).toBe(false);
-  });
-
-  it("无基线（未 track）或帧缺失 → false", () => {
-    expect(isLegacyBackendPreviewUpdate(undefined, { index: 0 })).toBe(false);
-    const baseline = frameVisualFingerprint({ index: 0 });
-    expect(isLegacyBackendPreviewUpdate(baseline, undefined)).toBe(false);
-  });
-});
-
-describe("isPreviewResolved 按轮次判代（2026-12-04 预览按轮次结案 D2）", () => {
-  const started = "2026-12-04T05:00:00.000000+00:00";
-
-  it("传 startedAt：preview_state_at ≥ startedAt 的终态 → 结案（等于也算：≥ 判代，同 isRegenResolved）", () => {
-    expect(
-      isPreviewResolved(
-        {
-          index: 0,
-          preview_state: "done",
-          preview_state_at: "2026-12-04T05:00:00.000000+00:00",
-        },
-        started,
-      ),
-    ).toBe(true);
-    expect(
-      isPreviewResolved(
-        {
-          index: 0,
-          preview_state: "error",
-          preview_state_at: "2026-12-04T05:00:30.123456+00:00",
-        },
-        started,
-      ),
-    ).toBe(true);
-  });
-
-  it("传 startedAt：上一轮终态（preview_state_at < startedAt）→ 未结案，不得触发成功提示", () => {
-    expect(
-      isPreviewResolved(
-        {
-          index: 0,
-          preview_state: "done",
-          preview_state_at: "2026-12-04T04:59:00.000000+00:00",
-        },
-        started,
-      ),
-    ).toBe(false);
-    expect(
-      isPreviewResolved(
-        {
-          index: 0,
-          preview_state: "error",
-          preview_error: "old",
-          preview_state_at: "2026-12-04T04:59:00.000000+00:00",
-        },
-        started,
-      ),
-    ).toBe(false);
-  });
-
-  it("传 startedAt：running → 未结案", () => {
-    expect(
-      isPreviewResolved(
-        { index: 0, preview_state: "running", preview_state_at: started },
-        started,
-      ),
-    ).toBe(false);
-  });
-
-  it("帧无 preview_state_at（旧后端终态）→ 结案：兼容腿只在拿到 202 的正常跟踪里生效", () => {
-    expect(
-      isPreviewResolved({ index: 0, preview_state: "done" }, started),
-    ).toBe(true);
-    expect(isPreviewResolved({ index: 0, preview_error: "old" }, started)).toBe(
-      true,
-    );
-  });
-
-  it("不传 startedAt / startedAt 为 null（already_running 读不到 running 时间戳）→ 旧语义：任一终态即结案", () => {
-    const stale = {
-      index: 0,
-      preview_state: "done",
-      preview_state_at: "2026-12-04T04:00:00.000000+00:00",
-    };
-    expect(isPreviewResolved(stale)).toBe(true);
-    expect(isPreviewResolved(stale, null)).toBe(true);
-    expect(isPreviewResolved(stale, undefined)).toBe(true);
-  });
-});
-
-describe("帧漂移判定 frameIdentity / snapshotFrame / hasFrameDrifted（2026-12-07 加固批 D4/D5）", () => {
-  const fr = (index: number, narration: string, image_prompt: string) => ({
-    index,
-    narration,
-    image_prompt,
-  });
-  const f0 = fr(0, "镜头一", "画面一");
-  const f1 = fr(1, "镜头二", "画面二");
-  const f2 = fr(2, "镜头三", "画面三");
-  const frames = [f0, f1, f2];
-
-  it("frameIdentity：narration + image_prompt 的稳定拼接——不含 index（它正是要对冲的）、不含 duration（批量配音会写回）", () => {
-    expect(frameIdentity(fr(1, "镜头二", "画面二"))).toBe(
-      frameIdentity(fr(7, "镜头二", "画面二")),
-    );
-    expect(frameIdentity(fr(1, "镜头二", "画面二"))).not.toBe(
-      frameIdentity(fr(1, "镜头二", "改画面")),
-    );
-    expect(frameIdentity(fr(1, "改旁白", "画面二"))).not.toBe(
-      frameIdentity(fr(1, "镜头二", "画面二")),
-    );
-    // null 与缺省按空串归一
-    expect(frameIdentity({ narration: null })).toBe(
-      frameIdentity({ narration: "", image_prompt: "" }),
-    );
-    expect(frameIdentity(undefined)).toBeNull();
-  });
-
-  it("snapshotFrame：记点击时的帧数与目标帧身份；缓存未加载 → count 0 / identity null", () => {
-    expect(snapshotFrame(frames, 1)).toEqual({
-      count: 3,
-      identity: frameIdentity(f1),
-    });
-    expect(snapshotFrame(frames, 9)).toEqual({ count: 3, identity: null });
-    expect(snapshotFrame(undefined, 1)).toEqual({ count: 0, identity: null });
-  });
-
-  it("数据未加载（frames 为 undefined，如 generating 占位被归一）→ 不判漂移：「未加载」不是「已删除」", () => {
-    expect(hasFrameDrifted(snapshotFrame(frames, 1), undefined, 1)).toBe(false);
-  });
-
-  it("index 消失 → 漂移（帧自身被删）", () => {
-    expect(hasFrameDrifted(snapshotFrame(frames, 1), [f0], 1)).toBe(true);
-    expect(hasFrameDrifted(undefined, [f0], 1)).toBe(true);
-  });
-
-  it("帧数不变 → 不判漂移（在途改旁白 / 改画面描述照常跟踪，由后端决定提交与否）", () => {
-    const edited = [f0, fr(1, "改了旁白", "改了画面"), f2];
-    expect(hasFrameDrifted(snapshotFrame(frames, 1), edited, 1)).toBe(false);
-  });
-
-  it("帧数变化且该 index 身份与快照不符 → 漂移（删前面的帧导致重排，index 指向另一帧）", () => {
-    // 删掉第 0 帧：原第 2 帧重排到 index 1
-    const shifted = [fr(0, "镜头二", "画面二"), fr(1, "镜头三", "画面三")];
-    expect(hasFrameDrifted(snapshotFrame(frames, 1), shifted, 1)).toBe(true);
-    // 末尾追加一帧：index 1 仍是点击时的那一帧 → 不漂移
-    expect(
-      hasFrameDrifted(
-        snapshotFrame(frames, 1),
-        [...frames, fr(3, "四", "四")],
-        1,
-      ),
-    ).toBe(false);
-  });
-
-  it("帧数变化但该 index 身份一致（删的是别的帧、本帧未移位）→ 不判漂移", () => {
-    const dropped = [f0, f2]; // 删掉第 1 帧自身 → index 1 消失，已在上面判
-    expect(hasFrameDrifted(snapshotFrame(frames, 0), dropped, 0)).toBe(false);
-  });
-
-  it("没有快照（旧跟踪条目 / 首见 running 登记的帧）→ 只在 index 消失时判漂移", () => {
-    expect(hasFrameDrifted(undefined, [f0], 0)).toBe(false);
-    expect(hasFrameDrifted(undefined, frames, 2)).toBe(false);
-  });
-
-  it("点击时查询缓存里没有分镜（identity 无依据）→ 帧数无从比对、不判漂移：首次拿到真实帧数据不得把在途轮次静默丢弃", () => {
-    const noBasis = snapshotFrame(undefined, 1); // { count: 0, identity: null }
-    expect(noBasis).toEqual({ count: 0, identity: null });
-    expect(hasFrameDrifted(noBasis, frames, 1)).toBe(false);
-    // index 消失仍然判（不依赖快照）
-    expect(hasFrameDrifted(noBasis, [f0], 1)).toBe(true);
   });
 });

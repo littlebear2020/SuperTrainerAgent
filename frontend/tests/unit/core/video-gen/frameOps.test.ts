@@ -331,15 +331,15 @@ describe("FRAME_OP_RETRY_DELAYS_MS", () => {
   });
 });
 
-describe("验收：分镜页的判定只来自 decideOpStep（按「谁负责判定」划线）", () => {
-  // 源码级守卫，同 roundSettle.test.ts 的同名验收：行为断言验不出「判定写在哪」。
-  // 帧身份计划 PR4 把分镜页的判定从 decideRoundStep 换成 decideOpStep，旧机制的时间戳 / 基线 / 闸门 helper 不得回潮。
-  const page = resolve(
-    __dirname,
-    "../../../..",
-    "src/components/workspace/video-gen/video-gen-storyboard.tsx",
-  );
-  const src = readFileSync(page, "utf-8");
+describe("验收：三个页面的单帧操作判定只来自 decideOpStep（按「谁负责判定」划线）", () => {
+  // 源码级守卫：行为断言验不出「判定写在哪」。帧身份计划 PR4 / PR5 把分镜页（预览）、
+  // 详情页（重生）、课程分镜页（重生）的判定统一换成 decideOpStep——时间戳 / 基线 / 闸门 /
+  // 帧漂移那一套 helper 不得回潮。
+  const PAGES = [
+    ["分镜页（预览）", "video-gen-storyboard.tsx"],
+    ["详情页（重生）", "video-gen-detail.tsx"],
+    ["课程分镜页（重生）", "remotion-course-storyboard.tsx"],
+  ] as const;
   const LEGACY_DECISION_HELPERS = [
     "decideRoundStep",
     "isAcceptedAfterBaseline",
@@ -347,6 +347,7 @@ describe("验收：分镜页的判定只来自 decideOpStep（按「谁负责判
     "shouldNudgeConfirmRead",
     "isPreviewResolved",
     "isRegenResolved",
+    "isRegenRoundFresh",
     "isRegenTimedOut",
     "isTerminalOfRound",
     "isLegacyBackendPreviewUpdate",
@@ -354,27 +355,38 @@ describe("验收：分镜页的判定只来自 decideOpStep（按「谁负责判
     "hasFrameDrifted",
   ];
 
-  it("分镜页不再 import 旧机制的判定 helper，只 import decideOpStep", () => {
-    const imported = ["regenTrack", "previewAll", "roundSettle", "frameOps"]
-      .map((moduleName) => {
-        const m = new RegExp(
-          String.raw`import\s*\{([^}]*)\}\s*from\s*"@/core/video-gen/${moduleName}"`,
-        ).exec(src);
-        return m ? m[1] : "";
-      })
-      .join(",");
-    for (const helper of LEGACY_DECISION_HELPERS) {
-      expect(imported, `分镜页仍 import ${helper}`).not.toMatch(
-        new RegExp(`\\b${helper}\\b`),
-      );
-    }
-    expect(imported).toMatch(/\bdecideOpStep\b/);
-  });
-
-  it("分镜页的 action 分支带编译期穷举检查", () => {
-    // OpStep 是封闭联合类型：decideOpStep 将来新增 action 而页面没接时 tsc 报错，不会静默等下一拍。
-    expect(src).toMatch(
-      /const _exhaustive: never = step;\s*return _exhaustive;/,
+  for (const [label, file] of PAGES) {
+    const src = readFileSync(
+      resolve(
+        __dirname,
+        "../../../..",
+        `src/components/workspace/video-gen/${file}`,
+      ),
+      "utf-8",
     );
-  });
+
+    it(`${label}不再 import 旧机制的判定 helper，只 import decideOpStep`, () => {
+      const imported = ["regenTrack", "previewAll", "roundSettle", "frameOps"]
+        .map((moduleName) => {
+          const m = new RegExp(
+            String.raw`import\s*\{([^}]*)\}\s*from\s*"@/core/video-gen/${moduleName}"`,
+          ).exec(src);
+          return m ? m[1] : "";
+        })
+        .join(",");
+      for (const helper of LEGACY_DECISION_HELPERS) {
+        expect(imported, `${label}仍 import ${helper}`).not.toMatch(
+          new RegExp(`\\b${helper}\\b`),
+        );
+      }
+      expect(imported).toMatch(/\bdecideOpStep\b/);
+    });
+
+    it(`${label}的 action 分支带编译期穷举检查`, () => {
+      // OpStep 是封闭联合类型：decideOpStep 将来新增 action 而页面没接时 tsc 报错，不会静默等下一拍。
+      expect(src).toMatch(
+        /const _exhaustive: never = step;\s*return _exhaustive;/,
+      );
+    });
+  }
 });
