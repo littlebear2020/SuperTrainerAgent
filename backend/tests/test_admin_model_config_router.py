@@ -600,6 +600,27 @@ async def test_probe_cooldown_rejects_second_call_within_ten_seconds(db, monkeyp
     assert len(upstream.requests) == 1, "被冷却拦下的请求不打上游"
 
 
+async def test_save_then_probe_then_enable_survives_the_probe_writing_its_result(db, monkeypatch: pytest.MonkeyPatch, upstream: _Upstream) -> None:
+    """「保存后探活 → 通过才启用」是跨三个请求的流程：启用时用的是创建返回的 version。
+    探活落结论若抬绑定版本戳，这条流程每一步都成功、合起来必然 409——探活通过的绑定反而永远停在停用。"""
+    monkeypatch.setenv("PROBE_TEST_KEY", "fake-abc")
+    with _client() as client:
+        channel = _channel(client)
+        _env_credential(client, channel["id"])
+        created = client.post("/api/admin/capability-bindings", json={"channel_id": channel["id"], "capability": "llm", "name": "m-a", "upstream_model": "up-a", "enabled": False})
+        assert created.status_code == 201, created.text
+        created = created.json()
+        assert created["enabled"] is False and created["probe_status"] == "unverified"
+
+        probe = client.post(f"/api/admin/capability-bindings/{created['id']}/probe")
+        assert probe.status_code == 200 and probe.json()["ok"] is True, probe.text
+
+        enabled = client.patch(f"/api/admin/capability-bindings/{created['id']}", json={"version": created["version"], "enabled": True})
+        assert enabled.status_code == 200, enabled.text
+        assert (enabled.json()["enabled"], enabled.json()["probe_status"]) == (True, "pass"), "探活结论不能被启用这一步冲掉"
+        assert enabled.json()["version"] == created["version"] + 1, "只有管理员的编辑抬版本戳"
+
+
 async def test_channel_probe_records_a_channel_level_audit_row(db, monkeypatch: pytest.MonkeyPatch, upstream: _Upstream) -> None:
     monkeypatch.setenv("PROBE_TEST_KEY", "fake-abc")
     with _client() as client:

@@ -876,7 +876,9 @@ class ModelConfigStore:
                 binding.probe_status = PROBE_STATUS_PASS if ok else PROBE_STATUS_FAIL
                 binding.probe_at = _now()
                 binding.last_probe_error = sec.scrub(error, secrets)[:1024] if error else None
-                self._touch(binding)
+                # 不走 _touch：探活结论是系统写入，不是管理员的编辑。「保存后探活 → 通过才启用」拿的是创建时
+                # 返回的 version，这里若 +1，那条流程每步都成功、合起来必然 409；别的页签里一次无关的编辑也会
+                # 被探活撞成版本冲突。探活只写自己这三列，管理员的 PATCH 不碰它们，两边互不覆盖
             row = audit.append(
                 session,
                 actor=self.actor,
