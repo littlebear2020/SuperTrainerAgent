@@ -307,6 +307,8 @@ export const zhCN: Translations = {
     mcProbe: "探活",
     mcProbeConnect: "探活（连通 / 鉴权）",
     mcProbeCost: (cost: number) => `估算花费 ${cost}`,
+    mcProbeErrorKeptDisabled: (error: string) =>
+      `探活请求出错，绑定已创建但保持停用：${error}。可在列表里重新探活或手动启用。`,
     mcProbeFailed: (error: string) => `探活未通过：${error}`,
     mcProbeFirst: "保存后探活；未通过则保持停用",
     mcProbeFirstFailed: (error: string) =>
@@ -338,6 +340,7 @@ export const zhCN: Translations = {
     mcSourceYamlNotice:
       "运行时名册当前来自 config.yaml：这里的改动暂不作用于运行时。",
     mcSystemDefault: "系统默认",
+    mcUnavailable: "已不可用",
     mcUnpriced: "未定价",
     mcUnpricedWarning: (count: number) =>
       `${count} 条绑定未定价，成本报表会标黄；请在「定价管理」里补价。`,

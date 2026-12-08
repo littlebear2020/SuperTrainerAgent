@@ -435,6 +435,14 @@ export function ParamEditor({
   );
 }
 
+/** 网关带了拒绝理由就原样转述；识别不了的错不猜原因，给一句通用的。 */
+export function modelConfigErrorDetail(
+  error: unknown,
+  c: ModelConfigCopy,
+): string {
+  return error instanceof ModelConfigApiError ? error.message : c.mcSaveError;
+}
+
 /** 写入失败的统一提示：409 版本冲突刷新后让用户重试，其余原样转述网关的拒绝理由。 */
 export function reportModelConfigError(
   error: unknown,
@@ -447,10 +455,8 @@ export function reportModelConfigError(
       onConflict?.();
       return;
     }
-    toast.error(error.message);
-    return;
   }
-  toast.error(c.mcSaveError);
+  toast.error(modelConfigErrorDetail(error, c));
 }
 
 /** 读取失败的统一行：一句话 + 重试。两个面板的表单 schema / 审计 / 渠道列表共用。 */

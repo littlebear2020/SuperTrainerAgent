@@ -272,6 +272,7 @@ export interface Translations {
     mcProbe: string;
     mcProbeConnect: string;
     mcProbeCost: (cost: number) => string;
+    mcProbeErrorKeptDisabled: (error: string) => string;
     mcProbeFailed: (error: string) => string;
     mcProbeFirst: string;
     mcProbeFirstFailed: (error: string) => string;
@@ -299,6 +300,7 @@ export interface Translations {
     mcSourceEnv: string;
     mcSourceYamlNotice: string;
     mcSystemDefault: string;
+    mcUnavailable: string;
     mcUnpriced: string;
     mcUnpricedWarning: (count: number) => string;
     mcUpstreamModel: string;

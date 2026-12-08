@@ -818,6 +818,76 @@ describe("model-config panels", () => {
     ).toBeNull();
   });
 
+  it("探活进行中：行内启停与探活按钮一并禁用，避免并发写互相覆盖", async () => {
+    let releaseProbe!: (value: unknown) => void;
+    mocks.api.probeModelChannel.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releaseProbe = resolve;
+        }),
+    );
+    await render(<ConsoleChannelsPanel enabled />);
+    await click('[data-testid="mc-channel-probe-c1"]');
+
+    const toggle = () =>
+      one<HTMLInputElement>(container, '[data-testid="mc-channel-enabled-c1"]');
+    expect(toggle().disabled).toBe(true);
+    expect(
+      one<HTMLButtonElement>(container, '[data-testid="mc-channel-probe-c1"]')
+        .disabled,
+    ).toBe(true);
+
+    releaseProbe({
+      ok: true,
+      probe_status: "pass",
+      http_status: 200,
+      duration_ms: 1,
+      estimated_cost: null,
+      error: null,
+    });
+    await tick(4);
+    expect(toggle().disabled).toBe(false);
+  });
+
+  it("删除凭据的请求进行中：启停复选框禁用", async () => {
+    let releaseDelete!: () => void;
+    mocks.api.deleteModelChannelCredential.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseDelete = resolve;
+        }),
+    );
+    await render(<ConsoleChannelsPanel enabled />);
+    await click('[data-testid="mc-credential-delete-k1"]');
+    await clickGlobal(buttonWithText("确定")!);
+
+    const toggle = () =>
+      one<HTMLInputElement>(container, '[data-testid="mc-channel-enabled-c1"]');
+    expect(toggle().disabled).toBe(true);
+
+    releaseDelete();
+    await tick(4);
+    expect(toggle().disabled).toBe(false);
+  });
+
+  it("编辑协议族已不可用的存量渠道：下拉保留它并标注，不显示成另一项", async () => {
+    mocks.api.fetchModelChannels.mockResolvedValue({
+      channels: [makeChannel({ protocol_family: "sse_tts", preset: null })],
+      registry_version: 4,
+    });
+    await render(<ConsoleChannelsPanel enabled />);
+    await click('[data-testid="mc-channel-edit-c1"]');
+    const select = one<HTMLSelectElement>(
+      container,
+      '[data-testid="mc-field-family"] select',
+    );
+    expect(select.value).toBe("sse_tts");
+    expect(
+      [...select.options].find((option) => option.value === "sse_tts")
+        ?.textContent,
+    ).toContain("已不可用");
+  });
+
   it("编辑中的渠道已从列表消失：关掉表单，不拿 version=0 去撞乐观锁", async () => {
     await render(<ConsoleChannelsPanel enabled />);
     await click('[data-testid="mc-channel-edit-c1"]');
@@ -1237,6 +1307,7 @@ describe("model-config panels", () => {
       visible_to_users: false,
       is_system_default: false,
       fallback_binding_id: null,
+      enabled: true,
     });
   });
 
@@ -1393,6 +1464,145 @@ describe("model-config panels", () => {
       enabled: true,
       is_system_default: true,
     });
+  });
+
+  it("编辑已有绑定：表单里的「启用」开关随保存一起提交，不被静默丢弃", async () => {
+    mocks.api.patchCapabilityBinding.mockResolvedValue({
+      ...BINDINGS[1],
+      enabled: false,
+      version: 3,
+    });
+    await render(<ConsoleCapabilitiesPanel enabled />);
+    await click('[data-testid="mc-binding-edit-b2"]');
+    await act(async () => {
+      one<HTMLInputElement>(
+        container,
+        '[data-testid="mc-binding-enabled-input"]',
+      ).click();
+    });
+    await click('[data-testid="mc-binding-save"]');
+    expect(mocks.api.patchCapabilityBinding.mock.calls[0]?.[1]).toMatchObject({
+      version: 2,
+      enabled: false,
+    });
+  });
+
+  it("新建时关掉「启用」：系统默认开关一并禁用，提交体不带默认位（后端拒绝停用的系统默认）", async () => {
+    mocks.api.createCapabilityBinding.mockResolvedValue(
+      makeBinding("b3", { priority: 3, enabled: false, version: 1 }),
+    );
+    await render(<ConsoleCapabilitiesPanel enabled />);
+    await click('[data-testid="mc-binding-new"]');
+    await act(async () => {
+      one<HTMLInputElement>(
+        container,
+        '[data-testid="mc-binding-default-input"]',
+      ).click();
+      one<HTMLInputElement>(
+        container,
+        '[data-testid="mc-binding-enabled-input"]',
+      ).click();
+      setValue(
+        one<HTMLInputElement>(
+          container,
+          '[data-testid="mc-binding-name-input"]',
+        ),
+        "m-new",
+      );
+      setValue(
+        one<HTMLInputElement>(
+          container,
+          '[data-testid="mc-binding-model-input"]',
+        ),
+        "up-new",
+      );
+    });
+    expect(
+      one<HTMLInputElement>(
+        container,
+        '[data-testid="mc-binding-default-input"]',
+      ).disabled,
+      "停用的绑定不能当系统默认，开关随之禁用",
+    ).toBe(true);
+
+    await click('[data-testid="mc-binding-save"]');
+
+    expect(mocks.api.createCapabilityBinding.mock.calls[0]?.[0]).toMatchObject({
+      enabled: false,
+      is_system_default: false,
+    });
+  });
+
+  it("「保存后探活」的探活请求本身出错：明确告知绑定已创建但保持停用", async () => {
+    mocks.api.createCapabilityBinding.mockResolvedValue(
+      makeBinding("b3", { priority: 3, enabled: false, version: 1 }),
+    );
+    mocks.api.probeCapabilityBinding.mockRejectedValue(
+      new ModelConfigApiError(503, "凭据无法解密", "secret_unavailable"),
+    );
+    await render(<ConsoleCapabilitiesPanel enabled />);
+    await click('[data-testid="mc-binding-new"]');
+    await act(async () => {
+      setValue(
+        one<HTMLInputElement>(
+          container,
+          '[data-testid="mc-binding-name-input"]',
+        ),
+        "m-new",
+      );
+      setValue(
+        one<HTMLInputElement>(
+          container,
+          '[data-testid="mc-binding-model-input"]',
+        ),
+        "up-new",
+      );
+    });
+    await click('[data-testid="mc-binding-save"]');
+    await tick(6);
+
+    expect(mocks.api.patchCapabilityBinding).not.toHaveBeenCalled();
+    const warnings = mocks.toast.warning.mock.calls.map((call) =>
+      String(call[0]),
+    );
+    expect(
+      warnings.some(
+        (text) => text.includes("保持停用") && text.includes("凭据无法解密"),
+      ),
+      "要说明绑定已经建出来了、只是保持停用",
+    ).toBe(true);
+    expect(
+      container.querySelector('[data-testid="mc-binding-form"]'),
+    ).toBeNull();
+  });
+
+  it("强制停用的请求进行中：行内启停禁用", async () => {
+    let releaseDisable!: (value: unknown) => void;
+    mocks.api.patchCapabilityBinding.mockRejectedValue(
+      new ModelConfigApiError(409, "是别人的回退目标", "fallback_in_use"),
+    );
+    mocks.api.disableCapabilityBinding.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releaseDisable = resolve;
+        }),
+    );
+    await render(<ConsoleCapabilitiesPanel enabled />);
+    await act(async () => {
+      one<HTMLInputElement>(
+        container,
+        '[data-testid="mc-binding-enabled-b2"]',
+      ).click();
+    });
+    await clickGlobal(buttonWithText("确定")!);
+
+    const toggle = () =>
+      one<HTMLInputElement>(container, '[data-testid="mc-binding-enabled-b2"]');
+    expect(toggle().disabled).toBe(true);
+
+    releaseDisable({ ...BINDINGS[1], enabled: false, version: 3 });
+    await tick(4);
+    expect(toggle().disabled).toBe(false);
   });
 
   it("表单 schema 读取失败：显示错误与重试，不是「没有渠道」的空态", async () => {
