@@ -10,6 +10,7 @@ ACP agent（``acp_agents.*.model``）、受管 agent（``.deer-flow/agents/*/con
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -93,66 +94,84 @@ def _seed_agent_models(seed_dir: Path | None = None) -> list[tuple[str, str | No
     return out
 
 
-def find_model_references(model_name: str, config: AppConfig | None = None) -> list[ModelReference]:
-    """列出 ``config`` 里所有把 ``model_name`` 当模型名用的地方；没有引用返回空列表。"""
-    if not model_name or config is None:
-        return []
+def iter_model_references(config: AppConfig | None) -> Iterator[ModelReference]:
+    """列出 ``config`` 里所有「把某个名字当模型名用」的地方：不去重、不按名字过滤。"""
+    if config is None:
+        return
     refs: list[ModelReference] = []
 
     for mode, name in (config.mode_defaults or {}).items():
-        if name == model_name:
-            refs.append(ModelReference(f"mode_defaults.{mode}", model_name, "config.yaml mode_defaults 段"))
+        if name:
+            refs.append(ModelReference(f"mode_defaults.{mode}", name, "config.yaml mode_defaults 段"))
 
     for field, section, attr, source in _SCALAR_FIELDS:
-        if getattr(getattr(config, section, None), attr, None) == model_name:
-            refs.append(ModelReference(field, model_name, source))
+        model = getattr(getattr(config, section, None), attr, None)
+        if model:
+            refs.append(ModelReference(field, model, source))
 
     video_gen = _section(config, "video_gen")
     for key in _VIDEO_GEN_FIELDS:
-        if video_gen.get(key) == model_name:
-            refs.append(ModelReference(f"video_gen.{key}", model_name, "config.yaml video_gen 段"))
+        if video_gen.get(key):
+            refs.append(ModelReference(f"video_gen.{key}", video_gen[key], "config.yaml video_gen 段"))
 
     for agent_name, override in sorted((getattr(config.subagents, "agents", None) or {}).items()):
         model = getattr(override, "model", None)
-        if model and model != INHERIT and model == model_name:
-            refs.append(ModelReference(f"subagents.{agent_name}.model", model_name, "config.yaml subagents 段"))
+        if model and model != INHERIT:
+            refs.append(ModelReference(f"subagents.{agent_name}.model", model, "config.yaml subagents 段"))
 
     for agent_name, spec in sorted(_builtin_subagents().items()):
         model = getattr(spec, "model", None)
-        if model and model != INHERIT and model == model_name:
-            refs.append(ModelReference(f"subagents.builtin.{agent_name}.model", model_name, "内置子代理定义（代码）"))
+        if model and model != INHERIT:
+            refs.append(ModelReference(f"subagents.builtin.{agent_name}.model", model, "内置子代理定义（代码）"))
 
     for agent_name, agent_cfg in sorted(_section(config, "acp_agents").items()):
         model = agent_cfg.get("model") if isinstance(agent_cfg, dict) else getattr(agent_cfg, "model", None)
-        if model == model_name:
-            refs.append(ModelReference(f"acp.{agent_name}.model", model_name, "config.yaml acp_agents 段"))
+        if model:
+            refs.append(ModelReference(f"acp.{agent_name}.model", model, "config.yaml acp_agents 段"))
     # 配置加载时 acp_agents 已灌进单例；直接传入的 AppConfig（未走 from_file）只能读 extra 键，
     # 走过 from_file 的则两边同值。单例里有而 config 上没有的也要算。
     seen_acp = {ref.field for ref in refs if ref.field.startswith("acp.")}
     for agent_name, agent_cfg in sorted(get_acp_agents().items()):
         field = f"acp.{agent_name}.model"
-        if field not in seen_acp and getattr(agent_cfg, "model", None) == model_name:
-            refs.append(ModelReference(field, model_name, "config.yaml acp_agents 段"))
+        model = getattr(agent_cfg, "model", None)
+        if field not in seen_acp and model:
+            refs.append(ModelReference(field, model, "config.yaml acp_agents 段"))
 
     try:
         managed = list_custom_agents()
     except Exception:  # agents 目录缺失 / 配置损坏不该让停用守卫整个失效
         managed = []
     for agent_cfg in managed:
-        if getattr(agent_cfg, "model", None) == model_name:
-            refs.append(ModelReference(f"agent.{agent_cfg.name}.model", model_name, "受管 agent（.deer-flow/agents）"))
+        model = getattr(agent_cfg, "model", None)
+        if model:
+            refs.append(ModelReference(f"agent.{agent_cfg.name}.model", model, "受管 agent（.deer-flow/agents）"))
 
     for agent_name, model in _seed_agent_models():
-        if model == model_name:
-            refs.append(ModelReference(f"seed_agent.{agent_name}.model", model_name, "seed/agents 预置 agent"))
+        if model:
+            refs.append(ModelReference(f"seed_agent.{agent_name}.model", model, "seed/agents 预置 agent"))
 
-    return refs
+    yield from refs
 
 
-def describe_references(refs: list[ModelReference]) -> str:
-    """给 422 响应用的一句话：列出引用点，要求先改引用再停用。"""
+def find_model_references(model_name: str, config: AppConfig | None = None) -> list[ModelReference]:
+    """列出 ``config`` 里所有把 ``model_name`` 当模型名用的地方；没有引用返回空列表。"""
+    if not model_name:
+        return []
+    return [reference for reference in iter_model_references(config) if reference.model == model_name]
+
+
+def referenced_model_names(config: AppConfig | None) -> dict[str, list[ModelReference]]:
+    """引用目标 → 引用点。物化名册时用来核对每个被引用的模型是否还在运行时名册里。"""
+    grouped: dict[str, list[ModelReference]] = {}
+    for reference in iter_model_references(config):
+        grouped.setdefault(reference.model, []).append(reference)
+    return grouped
+
+
+def describe_references(refs: list[ModelReference], *, action: str = "停用") -> str:
+    """给 422 响应用的一句话：列出引用点，要求先改引用再做这件事（默认是停用，改名也用它）。"""
     if not refs:
         return ""
     shown = "、".join(ref.field for ref in refs[:8])
     more = f" 等 {len(refs)} 处" if len(refs) > 8 else ""
-    return f"该模型仍被引用（{shown}{more}），请先把引用改到其他模型再停用。"
+    return f"该模型仍被引用（{shown}{more}），请先把引用改到其他模型再{action}。"
