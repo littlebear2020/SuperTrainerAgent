@@ -239,6 +239,122 @@ export const enUS: Translations = {
     tabRuns: "Agent Runs",
     tabCost: "Usage & Cost",
     tabPricing: "Pricing",
+    // 模型渠道 / 能力配置（model-config 批次 1a）
+    tabChannels: "Model channels",
+    tabCapabilities: "Capabilities",
+    mcActions: "Actions",
+    mcAddCredential: "Credentials",
+    mcAddCredentialFor: (channel: string) => `Add a credential to “${channel}”`,
+    mcAdvancedJson: "Advanced parameters (JSON)",
+    mcAdvancedJsonHint:
+      "Parameters not listed above go here as a JSON object and are passed through to the provider. Secret fields are not allowed.",
+    mcAdvancedJsonInvalid: "Not a valid JSON object.",
+    mcAdvancedJsonDeclared: (keys: string) =>
+      `Edit these in the fields above: ${keys}.`,
+    mcAdvancedJsonSecret: (keys: string) =>
+      `Secret-like fields are not allowed: ${keys}. Store secrets as channel credentials.`,
+    mcAuditActor: "by",
+    mcAuditEmpty: "No audit entries yet.",
+    mcAuditTitle: "Audit trail",
+    mcAuthBearer: "Bearer token",
+    mcAuthHeader: "Custom header",
+    mcAuthHeaderName: "Header name",
+    mcAuthNone: "No auth",
+    mcAuthRaw: "Raw key (Authorization without Bearer)",
+    mcAuthStyle: "Auth",
+    mcBaseUrl: "Default endpoint",
+    mcBindingName: "Binding name",
+    mcBindingNameHint:
+      "For chat models this is the roster name (referenced by mode_defaults etc.); for other capabilities it is a display name.",
+    mcCancel: "Cancel",
+    mcCapabilitiesSubtitle:
+      "Each of the eight capabilities can bind several channels and falls back by priority. Create a channel first, then bind it to a capability.",
+    mcCapabilitiesTitle: "Capabilities",
+    mcCapabilityUnavailable:
+      "No usable channel exists for this capability yet (protocol family not wired up), so no binding can be created.",
+    mcChannel: "Model channel",
+    mcChannelDisabled: "Channel disabled",
+    mcChannelsSubtitle:
+      "A channel = one account / one key + a default endpoint + a protocol family. Credentials are stored as env references or encrypted ciphertext; only the last four characters are ever shown.",
+    mcChannelsTitle: "Model channels",
+    mcCredentialActivate:
+      "Activate on save (only one active credential per channel)",
+    mcCredentialEnvVar: "Environment variable",
+    mcCredentialEnvVarHint:
+      "Only the variable name is stored; the value is read from the host environment at runtime. No plaintext is copied.",
+    mcCredentialLabel: "Note",
+    mcCredentialSecret: "Secret value",
+    mcCredentialSource: "Source",
+    mcCredentials: "Credentials",
+    mcDeleteCredential: "Delete",
+    mcEdit: "Edit",
+    mcEnabled: "Enabled",
+    mcFallback: "Fall back to",
+    mcFallbackHint:
+      "Triggers once, only when the call fails before any output is produced; never switches mid-stream.",
+    mcFallbackNone: "No fallback",
+    mcFieldDefault: "Default",
+    mcHiddenFromUsers: "Internal only",
+    mcMasterKeyMissing:
+      "CREDENTIAL_ENCRYPTION_KEY is not configured, so encrypted credentials cannot be saved. Use an env reference instead.",
+    mcMoveDown: "Move down",
+    mcMoveUp: "Move up",
+    mcName: "Name",
+    mcNewBinding: "New binding",
+    mcNewChannel: "New channel",
+    mcNoBindings: "No bindings under this capability yet.",
+    mcNoChannels:
+      "No model channels yet. The roster is imported from config.yaml on first startup; you can also create one here.",
+    mcOpenCapabilities: "Open capabilities",
+    mcParams: "Parameters",
+    mcPreset: "Preset",
+    mcPresetAny: "Any preset",
+    mcPriority: "Priority",
+    mcProbe: "Probe",
+    mcProbeConnect: "Probe (connect / auth)",
+    mcProbeCost: (cost: number) => `estimated cost ${cost}`,
+    mcProbeFailed: (error: string) => `Probe failed: ${error}`,
+    mcProbeFirst: "Probe after saving; keep disabled if it fails",
+    mcProbeFirstFailed: (error: string) =>
+      `Probe failed; the binding was saved as disabled: ${error}`,
+    mcProbeGenerate: "Real call (billable)",
+    mcProbePassed: "Probe passed",
+    mcProbeStatusFail: "Probe failed",
+    mcProbeStatusPass: "Probe passed",
+    mcProbeStatusUnverified: "Not probed",
+    mcProtocolFamily: "Protocol family",
+    mcRegistryLive:
+      "Runtime reads the database: everything except image / video takes effect within about 3 seconds.",
+    mcRestartRequired: "Restart required",
+    mcSave: "Save",
+    mcSaveError: "Save failed. Please try again.",
+    mcSaved: "Saved",
+    mcSecretNeverShown:
+      "Only the last four characters are shown after saving; the secret is never echoed back.",
+    mcSeedFromYaml: "from config.yaml",
+    mcSeedWarnings: (count: number) =>
+      `${count} note(s) from the initial import:`,
+    mcSetActive: "Activate",
+    mcSetSystemDefault: "Set as system default",
+    mcSkillExports:
+      "Export this channel's credential under an env name skills recognise (the vendor used inside a skill is decided by the skill)",
+    mcSortOrder: "Sort order",
+    mcSourceDegraded:
+      "The model registry could not be built from the database; the runtime is using the config.yaml baseline. It retries automatically and this notice clears once it succeeds.",
+    mcSourceEncrypted: "Encrypted",
+    mcSourceEnv: "env reference",
+    mcSourceYamlNotice:
+      "The runtime roster currently comes from config.yaml: changes made here do not affect the runtime yet.",
+    mcSystemDefault: "System default",
+    mcUnpriced: "Unpriced",
+    mcUnpricedWarning: (count: number) =>
+      `${count} binding(s) have no price; cost reports flag them. Add prices under Pricing.`,
+    mcUpstreamModel: "Upstream model / voice id",
+    mcUpstreamVoiceHint:
+      "A speech binding is one voice: enter the channel's voice id here.",
+    mcVersionConflict:
+      "Someone else modified this data. It has been refreshed — please try again.",
+    mcVisibleToUsers: "Visible to users",
     dataFreshness: "Updated {n} ago",
     refreshNow: "Refresh",
     justNow: "just now",
