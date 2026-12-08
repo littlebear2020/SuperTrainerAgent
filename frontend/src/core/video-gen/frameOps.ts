@@ -39,7 +39,8 @@ export function newFrameOpVars(frame: {
 
 /**
  * 页面上正在跟踪的一次操作。
- * `awaiting` = 仍在等这一轮的结论（未被本地超时收口）；超时提示后置 false 的条目不再计时、不再判到期。
+ * `awaiting` = 仍在等这一轮的结论。两页的用法不同：分镜页（预览）超时即释放并删掉跟踪项，所以它的条目恒为 true；
+ * 重生页超时只提示、继续跟到服务端终态，提示后把它置 false——此后的条目不再计时、不再判到期，只等终态。
  */
 export type TrackedOp = {
   frameId: string;
@@ -77,6 +78,8 @@ export function frameOpView(
  * 可接回的 running 帧（D11）：帧在 running、带 op_id、本地没有跟踪它——刷新后丢的跟踪、
  * 或「重试全部失败但服务端其实已受理」的那一轮，靠它接回来。没有 op_id 的 running
  * （部署前旧后端遗留）不接回，由服务端 10 分钟折算收口。
+ * 批量预览不会被逐帧接回：后端批量不写 running、在终态写入时才开轮（`frame_rounds.py`），
+ * 批量期间的帧不带 running，走不到这里。
  */
 export function adoptableRunning(
   frames: StoryboardFrameData[] | undefined,
@@ -118,6 +121,8 @@ export function decideOpStep(
     if (view.state === "running" && op.round === null) {
       return { action: "adopt", round: view.round };
     }
+    // 帧上仍是本轮的 op、状态却被清空（放弃重生 / 上传 / 整文件写回）→ 这一轮已没有终态可等，静默收口。
+    // 点击时的乐观清空不会落到这里：那一刻帧上记的还是上一轮的 op（≠ 本轮 opId），进不了这个分支。
     if (view.state === null) return { action: "gone" };
   }
   if (

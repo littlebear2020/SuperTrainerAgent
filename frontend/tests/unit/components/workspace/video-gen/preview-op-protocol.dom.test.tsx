@@ -637,6 +637,25 @@ describe("分镜页单帧预览：按帧 id + op 结案（帧身份计划 §3.5 
     await flush();
   }
 
+  /** 启动批量预览（「生成全部预览」→ 确认框）。 */
+  async function startBulk() {
+    const bulkBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      (b.textContent ?? "").includes("生成全部预览"),
+    );
+    expect(bulkBtn, "应存在批量预览入口").toBeTruthy();
+    await act(async () => {
+      bulkBtn?.click();
+    });
+    const confirmBtn = Array.from(document.querySelectorAll("button")).find(
+      (b) => (b.textContent ?? "").trim().startsWith("确认生成"),
+    );
+    expect(confirmBtn, "确认框应有确认按钮").toBeTruthy();
+    await act(async () => {
+      confirmBtn?.click();
+    });
+    await flush();
+  }
+
   function expectNoToast() {
     expect(h.toastSuccess).not.toHaveBeenCalled();
     expect(h.toastError).not.toHaveBeenCalled();
@@ -1141,6 +1160,21 @@ describe("分镜页单帧预览：按帧 id + op 结案（帧身份计划 §3.5 
     expect(h.toastSuccess).not.toHaveBeenCalled();
   });
 
+  it("本轮 error 而没有文案 → 提示「分镜 N 预览失败：未知错误」，不冒「画面已更新」", async () => {
+    await mount();
+    await clickPreview(0);
+    await advance(3000);
+
+    finish(); // 帧上的 op 不动
+    setServerFrame(fid(0), { preview_state: "error", preview_error: null });
+    await advance(3000);
+
+    expect(isTracked(0)).toBe(false);
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+    expect(h.toastError).toHaveBeenCalledTimes(1);
+    expect(h.toastError).toHaveBeenCalledWith("分镜 1 预览失败：未知错误");
+  });
+
   it("⑩ 页面闲置超过 5 分钟后再启动批量预览：陈旧预览时钟不得把批量误判为「5 分钟无进展」", async () => {
     h.board = board([frame(0), frame(1)]); // 两帧待生成（无图、无状态）
     await mount();
@@ -1149,21 +1183,7 @@ describe("分镜页单帧预览：按帧 id + op 结案（帧身份计划 §3.5 
     // 闲置 5 分 10 秒：没有预览工作 → 5s 预览时钟不推进，previewClock 仍停在挂载时刻
     await advance(310_000);
 
-    const bulkBtn = Array.from(container.querySelectorAll("button")).find((b) =>
-      (b.textContent ?? "").includes("生成全部预览"),
-    );
-    expect(bulkBtn, "应存在批量预览入口").toBeTruthy();
-    await act(async () => {
-      bulkBtn?.click();
-    });
-    const confirmBtn = Array.from(document.querySelectorAll("button")).find(
-      (b) => (b.textContent ?? "").trim().startsWith("确认生成"),
-    );
-    expect(confirmBtn, "确认框应有确认按钮").toBeTruthy();
-    await act(async () => {
-      confirmBtn?.click();
-    });
-    await flush();
+    await startBulk();
 
     // 批量已激活（进度起点 = 点击时的真实时间）
     expect(container.textContent ?? "").toContain("批量生成预览中");
@@ -1180,5 +1200,29 @@ describe("分镜页单帧预览：按帧 id + op 结案（帧身份计划 §3.5 
     expect(h.toastError).not.toHaveBeenCalledWith(
       "批量预览超时（5 分钟无进展），请重试",
     );
+  });
+
+  it("批量预览进行中：帧不带 running（后端批量在终态写入时才开轮）→ 不逐帧接回、终态不弹单帧提示", async () => {
+    h.board = board([frame(0), frame(1)]); // 两帧待生成（无图、无状态）
+    await mount();
+    await startBulk();
+    expect(container.textContent ?? "").toContain("批量生成预览中");
+
+    // 批量逐帧出图：帧直接落终态并带上批量那一轮的 op（全程没有 running）
+    for (const id of [fid(0), fid(1)]) {
+      setServerFrame(id, {
+        visual_url: `http://x/bulk-${id.slice(-2)}.png`,
+        preview_state: "done",
+        preview_state_at: T_END,
+        preview_op_id: "bulk-op",
+        preview_round: 3,
+      });
+      await advance(3000);
+    }
+
+    // 没有任何一帧被当成单帧 op 结案，也没有发起单帧请求；批量由它自己的分支收口
+    expectNoToast();
+    expect(h.previewRequests).toHaveLength(0);
+    expect(container.textContent ?? "").not.toContain("批量生成预览中");
   });
 });
