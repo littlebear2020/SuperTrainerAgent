@@ -215,7 +215,7 @@
 - [x] **Step 12 静态核对** `grep -nE '_inflight[^#]*\(task_id, (frame_index|idx)\)|key = \(task_id, (frame_index|idx)\)' backend/app/gateway/routers/video_gen.py` 无输出（基准时 8 处：2661 / 2757 / 2859 / 2905 / 3147 / 3379–3381）。`add_dirty_frame(task_id, frame_index)` 等 repo 调用按 index 是本计划的预期形态，不在检查范围。
 - [x] **Step 13 变异（临时改，跑红后 `git checkout --` 还原）**：提交 updater 改回按 index → `test_inflight_preview_survives_earlier_frame_delete` 红；批量 `_one` 改回按 index 重读 → `test_bulk_preview_queued_frames_follow_ids_after_delete` 红；`resolve_frame` 忽略头 → `test_put_frame_with_frame_id_edits_that_frame_even_if_index_moved` 红；去掉重生在途检查 → `test_structural_edits_409_while_regen_inflight` 红；终态守卫改成「op key 缺失即跳过」→ `test_preview_terminal_write_proceeds_when_op_key_missing` 红；去掉提交点指纹复核 → `test_upload_during_preview_is_not_overwritten` 与既有 `test_frame_preview_writeback_isolation.py` 红。
 - [x] **Step 14 门禁** 后台跑 `cd backend && make test` 全绿；`make check` 通过。
-- [ ] **Step 15** 写 PR1b changelog；draft PR → 自查 → ready → 评审 → 合入。
+- [x] **Step 15** 写 PR1b changelog；draft PR → 自查 → ready → 评审 → 合入。
 
 ## Task 2（PR2，后端）：轮次协议
 
@@ -226,7 +226,7 @@
 - `InflightOp` 增加 `round: int | None = None`、`aliases: set[str] = field(default_factory=set)`；占位 `_RegenStarting` 改为以 `RoundStart | None` 落定。
 - `_set_preview_state(…, *, op_id) -> RoundStart`（state 为 running 时开轮）；`_generate_frame_preview(…, *, op_id, open_round_on_terminal: bool)` 与 `_write_preview_error(…, *, op_id, open_round_on_terminal: bool)`（批量传 True）；`_set_regen_state(…, *, op_id, mode: str | None = None) -> RoundStart`（running 时开轮并写 `regen_mode`）。
 
-- [ ] **Step 1（RED）** `test_frame_op_protocol.py`：
+- [x] **Step 1（RED）** `test_frame_op_protocol.py`：
   - `test_running_write_begins_round_with_idempotency_key`：依次用 k1、k2 做两轮 → `preview_round` 为 1 → 2，`preview_op_id` 为 k1 → k2；202 带 `op_id` / `round` / `started_at`。
   - `test_replay_while_in_flight_returns_replayed_without_second_dispatch`：桩挂起时用 k1 发两次 → 第二次 `status == "replayed"`、op_id 为 k1；`generate_image` 只调用 1 次；登记里只有 1 个后台任务。
   - `test_replay_after_completion_does_not_start_new_round`：k1 跑完后再发 k1 → `replayed`，`preview_round` 不变，Provider 仍只调用 1 次。
@@ -237,9 +237,9 @@
   - `test_invalid_idempotency_key_400`：参数化 65 个字符 / 含 `_` / 空串 → 400。
   - `test_legacy_request_without_key_still_works`：不带两个头 → 202，`started_at` 非空，`op_id` 匹配 `^[0-9a-f]{32}$`。
   - `test_fold_and_expire_keep_round_identity`：滞留 running → GET 折算后 op / round 不变；新一轮受理时过期重置写 error 不改 op / round，新一轮 round = 旧值 + 1。
-- [ ] **Step 2** 实现 §3.3 / §3.4 与 D5–D8；`VIDEO_GEN_NOTES.md` 新增「帧身份与单帧操作轮次协议」一节（只写字段、头、响应、§1 不变量，指向本计划）。
-- [ ] **Step 3（GREEN）** `PYTHONPATH=. uv run pytest tests/test_frame_op_protocol.py tests/test_preview_frame_identity.py tests/test_regen_frame_identity.py -q`；提交 `feat(video-gen): 单帧预览/重生轮次协议——op_id + round 写在帧上，Idempotency-Key 幂等重放`。
-- [ ] **Step 4 变异**：去掉第 4、5 步的重放判定 → 两条 replay 用例红；批量终态不开轮 → `test_bulk_terminal_begins_round_and_click_joins_queued_frame` 红。
+- [x] **Step 2** 实现 §3.3 / §3.4 与 D5–D8；`VIDEO_GEN_NOTES.md` 新增「帧身份与单帧操作轮次协议」一节（只写字段、头、响应、§1 不变量，指向本计划）。
+- [x] **Step 3（GREEN）** `PYTHONPATH=. uv run pytest tests/test_frame_op_protocol.py tests/test_preview_frame_identity.py tests/test_regen_frame_identity.py -q`；提交 `feat(video-gen): 单帧预览/重生轮次协议——op_id + round 写在帧上，Idempotency-Key 幂等重放`。
+- [x] **Step 4 变异**：去掉第 4、5 步的重放判定 → 两条 replay 用例红；批量终态不开轮 → `test_bulk_terminal_begins_round_and_click_joins_queued_frame` 红。
 - [ ] **Step 5 门禁 + PR**：后台 `make test`；`make check`；PR2 changelog；draft → ready → 评审 → 合入。
 
 ## Task 3（PR3，前端）：单帧请求带帧身份（不涉及轮次的接口）
