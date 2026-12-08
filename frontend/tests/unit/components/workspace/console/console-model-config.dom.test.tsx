@@ -942,6 +942,46 @@ describe("model-config panels", () => {
     ).toContain("m-bare");
   });
 
+  it("名册状态刷新失败：只留错误条，不拿上一次读到的旧状态继续提示「待重启 / 有绑定被跳过」", async () => {
+    mocks.api.fetchModelConfigRegistry.mockResolvedValue(
+      makeRegistry({
+        registry_source: "db",
+        media_restart_pending: true,
+        materialize_warnings: [
+          "对话模型 m-bare 未进运行时名册：渠道没有启用中的凭据。",
+        ],
+      }),
+    );
+    await render(<ConsoleChannelsPanel enabled />);
+    expect(
+      container.querySelector('[data-testid="mc-notice-restart"]'),
+    ).not.toBeNull();
+
+    // React Query 失败时保留上一次的 data：此刻 isError=true，而 data 还是旧快照。
+    // 「读不到」与「读到了的旧状态」不能并排出现——只留错误条
+    mocks.api.fetchModelConfigRegistry.mockRejectedValue(
+      new Error("gateway down"),
+    );
+    await act(async () => {
+      await queryClient.invalidateQueries();
+    });
+    await tick();
+
+    expect(shows("mcRegistryError")).toBe(true);
+    for (const testid of [
+      "mc-notice-restart",
+      "mc-notice-materialize",
+      "mc-notice-stale",
+      "mc-notice-degraded",
+      "mc-notice-live",
+    ]) {
+      expect(
+        container.querySelector(`[data-testid="${testid}"]`),
+        testid,
+      ).toBeNull();
+    }
+  });
+
   it("表单 schema 读取失败：显示错误与重试，不渲染成「还没有渠道」的空态", async () => {
     mocks.api.fetchModelConfigForms.mockRejectedValue(
       new Error("gateway down"),
