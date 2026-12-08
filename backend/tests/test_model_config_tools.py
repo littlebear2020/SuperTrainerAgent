@@ -435,6 +435,32 @@ async def test_transcribe_audio_refuses_files_it_should_not_read(store: ModelCon
 
 
 @pytest.mark.asyncio
+async def test_recognition_tools_refuse_outside_paths_and_oversized_files_before_reading(
+    store: ModelConfigStore, seeded: AppConfig, stub_legacy_adapters: None, clock_app: FastAPI, no_mcp: None, thread_files: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """两道前置守卫各自可辨：目录外的路径在碰线程目录之前就被拒（文案是目录清单，不是沙箱校验的那句）；超过大小上限的文件不读、不送识别。"""
+    asr = await _asr_channel(store)
+    await store.create_binding(channel_id=asr["id"], capability="asr", name="360 识别", upstream_model="volcengine/asr-turbo")
+    set_app_config(seeded)
+    await clock.start_registry_clock(clock_app, seeded)
+    outside = ("/etc/passwd", "/mnt/sandbox/other-thread/uploads/meeting.wav", "/mnt/user-data")
+
+    for path in outside:
+        for tool, argument in ((mc_tools.transcribe_audio, "audio_path"), (mc_tools.ocr_document, "file_path")):
+            result = await tool.coroutine(runtime=_runtime(thread_files), **{argument: path})
+            assert result == f"Error: Only files under {mc_tools._ALLOWED_ROOTS_TEXT} can be read", (tool.name, path)
+
+    monkeypatch.setattr(mc_tools, "_MAX_AUDIO_BYTES", 12)
+    monkeypatch.setattr(mc_tools, "_MAX_DOCUMENT_BYTES", 12)
+    too_big = await mc_tools.transcribe_audio.coroutine(runtime=_runtime(thread_files), audio_path="/mnt/user-data/uploads/meeting.wav")
+    too_big_doc = await mc_tools.ocr_document.coroutine(runtime=_runtime(thread_files), file_path="/mnt/user-data/uploads/scan.pdf")
+
+    assert too_big == "Error: 音频 / 视频太大（0.0MB），无法处理。请压缩到 0MB 以内后重试。"
+    assert too_big_doc == "Error: 文档太大（0.0MB），无法处理。请压缩到 0MB 以内后重试。"
+    assert _Stub.calls == [], "一个字节都没送去识别"
+
+
+@pytest.mark.asyncio
 async def test_transcribe_audio_reports_upstream_failures(store: ModelConfigStore, seeded: AppConfig, stub_legacy_adapters: None, clock_app: FastAPI, no_mcp: None, thread_files: dict) -> None:
     asr = await _asr_channel(store)
     recognition = await store.create_binding(channel_id=asr["id"], capability="asr", name="360 识别", upstream_model="volcengine/asr-turbo")
