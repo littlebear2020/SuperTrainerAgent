@@ -283,20 +283,20 @@
 - [x] `app/gateway/routers/admin_model_config.py`：CRUD + 探针；`require_admin` + `route_class=RedactedValidationRoute`
 - [x] 审计表与写入点（凭据创建/轮换/停用、绑定变更、渠道启停），字段级前后值，密钥只记 last4
 - [x] `app.py` 注册 router；lifespan 首启 seed（批次 1a，2026-12-09）
-- [ ] `app.py` lifespan 注入 overlay provider（随批次 1b 的物化层一起落）
+- [x] `app.py` lifespan 注入 overlay provider（随批次 1b 的物化层一起落）（批次 1b，2026-12-09）
 - [x] 前端：控制台加两个页签（仅管理员）+ 渠道面板 + 能力配置面板 + API 类型与 hooks
 - [x] i18n：`frontend/src/core/i18n/locales/` 三文件新增两个页签与两个面板的 key（差集核对增补）
 - [x] `config.example.yaml` 注释说明新来源（不改 schema、不递增 `config_version`；**该文件在核心路径清单内，走分支 + PR + OCR**）
 
 批次 1b：物化层（高危）
 
-- [ ] `deerflow/config/registry_overlay.py`：`set/clear/apply_overlay`；四条返回路径的叠不叠加语义
-- [ ] `app/gateway/model_config/materialize.py`：库 → `AppConfig.models`、排序、系统默认、别名保留、跨渠道 name/model 唯一校验
-- [ ] 键集合守卫测试：物化条目 `model_dump()` 的键集合与 yaml 条目一致
-- [ ] `MODEL_REGISTRY_SOURCE` 开关与启动期分支
-- [ ] `app/gateway/model_config/registry_clock.py`：lifespan 内 **`yield` 前 await 建首版快照**，之后起周期轮询（≤3s、原子替换引用、首发失败进 degraded 态、`stop_*` 对称停止），照 `checkpoint_prune` 形态
-- [ ] LLM 绑定级回退：`registry_overlay.py` 内 wrapper（产生输出前出错触发一次、流式中途不切换）+ `models/factory.py` 一行钩子（差集核对增补）
-- [ ] 生图 / 生视频绑定在 lifespan 物化进 `VideoGenConfig` 后再构建 provider registry（重启生效；保存后标「待重启」）
+- [x] `deerflow/config/registry_overlay.py`：`set/clear/apply_overlay`；四条返回路径的叠不叠加语义（批次 1b，2026-12-09）
+- [x] `app/gateway/model_config/materialize.py`：库 → `AppConfig.models`、排序、系统默认、别名保留、跨渠道 name/model 唯一校验（批次 1b，2026-12-09）
+- [x] 键集合守卫测试：物化条目 `model_dump()` 的键集合与 yaml 条目一致（批次 1b，2026-12-09）
+- [x] `MODEL_REGISTRY_SOURCE` 开关与启动期分支（批次 1b，2026-12-09）
+- [x] `app/gateway/model_config/registry_clock.py`：lifespan 内 **`yield` 前 await 建首版快照**，之后起周期轮询（≤3s、原子替换引用、首发失败进 degraded 态、`stop_*` 对称停止），照 `checkpoint_prune` 形态（批次 1b，2026-12-09）
+- [x] LLM 绑定级回退：`registry_overlay.py` 内 wrapper（产生输出前出错触发一次、流式中途不切换）+ `models/factory.py` 一行钩子（差集核对增补）（批次 1b，2026-12-09）
+- [x] 生图 / 生视频绑定在 lifespan 物化进 `VideoGenConfig` 后再构建 provider registry（重启生效；保存后标「待重启」）（批次 1b，2026-12-09）
 
 批次 2：360 adapter（TTS / ASR / 搜索 / 抓取）
 
@@ -351,17 +351,17 @@
 
 - [x] 迁移幂等：重复执行不报错；空库 bootstrap 后 `alembic_version` 为单 head
 - [x] store：CRUD、乐观锁 409、同能力 `priority` 唯一、凭据 `active` 唯一、系统默认唯一
-- [ ] materialize：覆盖同名、追加新条目、系统默认强制 index 0、别名保留、跨渠道 name/model 唯一校验
-- [ ] `models[0]` 排序守卫：存在更小 `sort_order` 条目时，系统默认 LLM 绑定仍恒为 `models[0]`
-- [ ] 键集合守卫：物化条目与 yaml 条目的 `model_dump()` 键集合一致
-- [ ] overlay 四条路径：`ContextVar` 冻结、custom 叠加、push 冻结、reload 叠加
+- [x] materialize：覆盖同名、追加新条目、系统默认强制 index 0、别名保留、跨渠道 name/model 唯一校验（批次 1b，2026-12-09）
+- [x] `models[0]` 排序守卫：存在更小 `sort_order` 条目时，系统默认 LLM 绑定仍恒为 `models[0]`（批次 1b，2026-12-09）
+- [x] 键集合守卫：物化条目与 yaml 条目的 `model_dump()` 键集合一致（批次 1b，2026-12-09）
+- [x] overlay 四条路径：`ContextVar` 冻结、custom 叠加、push 冻结、reload 叠加（批次 1b，2026-12-09）
 - [x] secrets：`env` 解析、`encrypted` 往返、主密钥缺失拒绝写入、读接口不回读密文
 - [x] 422 只回 `type`/`loc`/`msg`；日志与审计行不含明文或密文
 - [x] `/reorder` 在唯一约束下不冲突
 - [x] 探针：10 秒冷却生效；日上限按审计表计数；探针**不产生** `external_api_calls` 行
 - [ ] 媒体类型反查：四个新 method 都能反查到各自类型；`media_pricing` 接受四种新 `VALID_MEDIA_TYPES` 与 `per_page`/`per_request`
 - [ ] 新单位估算：`per_request` 一次调用即计价；`per_page` 有 `metadata.page` 才计价、缺失返回 None（不猜）；两者配置价后不落 unpriced
-- [ ] `/api/models` 的 `registry_source` 三态可断言：`db` / `yaml`（部署方显式选择，非故障）/ `yaml-degraded`（故障）
+- [x] `/api/models` 的 `registry_source` 三态可断言：`db` / `yaml`（部署方显式选择，非故障）/ `yaml-degraded`（故障）（批次 1b，2026-12-09）
 - [ ] 音色：静态目录恒 4 条、`list_voices()` ⊇ 静态、返回值恰为五键且 `provider` 可为非 doubao
 - [ ] 音色准入：渠道音色不被 `visible_doubao_voice_ids()` 判为「不在目录」；`preset:` / `edge:` / 裸 Neural id 仍抛 `RETIRED_VOICE_ERROR`
 - [ ] 视频链计价归因：doubao / qihu 音色命中对应渠道价目；未知音色显式 unpriced，**不落** `edge` 兜底桶冒充真实渠道
@@ -371,10 +371,10 @@
 
 行为级：
 
-- [ ] 写库后不发请求、不重启，≤3s 内 `/api/models` 可见新模型（周期轮询生效）
-- [ ] lifespan 完成后**首个请求**即命中库名册，`/api/models` 的 `registry_source` 无 degraded 标记（首发已 await，不依赖轮询时序）
-- [ ] 首发失败路径：故意让首版构建抛错 → 服务仍起、`registry_source="yaml-degraded"`、日志有 error、管理页有横幅；DB 恢复后下个周期自动清除标记
-- [ ] 管理员加一条 LLM → 实际 run 走通（`RUN_LIVE=1`，`live` marker）
+- [x] 写库后不发请求、不重启，≤3s 内 `/api/models` 可见新模型（周期轮询生效）（批次 1b，2026-12-09）
+- [x] lifespan 完成后**首个请求**即命中库名册，`/api/models` 的 `registry_source` 无 degraded 标记（首发已 await，不依赖轮询时序）（批次 1b，2026-12-09）
+- [x] 首发失败路径：故意让首版构建抛错 → 服务仍起、`registry_source="yaml-degraded"`、日志有 error、管理页有横幅；DB 恢复后下个周期自动清除标记（批次 1b，2026-12-09）
+- [ ] 管理员加一条 LLM → 实际 run 走通（`RUN_LIVE=1`，`live` marker）——**部分完成（2026-12-09）**：同一路径的端到端用例已落并默认运行（`backend/tests/test_model_config_run_e2e.py`，上游为进程内假服务：真实管理端 HTTP、真实名册时钟周期、真实 provider 客户端、真实 agent 图）；真实付费调用未执行——本机没有任何可用密钥，用例 `backend/tests/test_model_config_live.py` 已写好（opt-in），待导出 `MC_LIVE_API_KEY` 等环境变量后补跑
 - [x] 停用被 `summarization.model_name` / `mode_defaults` 引用的模型 → 拒绝并给出引用点
 - [ ] 音色端到端：新增渠道 + 上架音色后，用户侧选择器可见、可作默认音色、合成走通（`RUN_LIVE=1`，最小 1 帧）
 - [x] 两个管理员并发保存 → 第二个 409
