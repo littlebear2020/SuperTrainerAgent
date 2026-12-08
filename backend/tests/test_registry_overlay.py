@@ -137,10 +137,12 @@ def scripted_model_module(monkeypatch: pytest.MonkeyPatch):
 def clean_overlay():
     ro.clear_overlay_provider()
     ro.clear_fallback_resolver()
+    ro.clear_tool_provider()
     reset_app_config()
     yield
     ro.clear_overlay_provider()
     ro.clear_fallback_resolver()
+    ro.clear_tool_provider()
     reset_app_config()
 
 
@@ -532,3 +534,26 @@ def test_a_transient_class_lookup_failure_is_not_cached_forever(clean_overlay, m
 
     assert ro.fallback_uses_are_compatible(openai_path, other_path) is True, "第一次解析失败：判不了就不拦"
     assert ro.fallback_uses_are_compatible(openai_path, other_path) is False, "解析恢复后要按真实形态判"
+
+
+# ---------------------------------------------------------------------------
+# 工具挂载挂点
+# ---------------------------------------------------------------------------
+
+
+def test_the_tool_provider_hook_is_set_and_cleared_symmetrically(clean_overlay) -> None:
+    """harness 只认「有没有注入」：注入了就把 groups 交出去、把清单原样给挂载点；清掉之后是空，不是报错。"""
+    seen: list[list[str] | None] = []
+
+    def provider(groups):
+        seen.append(groups)
+        return ["web_search"] if groups is None or "web" in groups else []
+
+    assert ro.registry_tools(["web"]) == [], "没注入：零开销的空清单"
+    ro.set_tool_provider(provider)
+    try:
+        assert ro.registry_tools(["web"]) == ["web_search"]
+        assert ro.registry_tools(["file:read"]) == [] and seen == [["web"], ["file:read"]]
+    finally:
+        ro.clear_tool_provider()
+    assert ro.registry_tools(None) == [] and len(seen) == 2

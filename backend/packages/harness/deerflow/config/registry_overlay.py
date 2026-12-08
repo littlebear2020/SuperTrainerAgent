@@ -1,6 +1,6 @@
 """库覆名册在 harness 侧的挂点，以及对话模型的绑定级回退包裹层。
 
-harness 不 import app：app 层在 lifespan 里把实现注入进来（overlay provider / 回退解析器），停机或
+harness 不 import app：app 层在 lifespan 里把实现注入进来（overlay provider / 回退解析器 / 工具清单），停机或
 回滚时清掉。读侧——``get_app_config`` 的返回路径与 ``create_chat_model``——都是同步路径，只读
 进程内的注入物，永不触库、永不 await；快照的构建与原子替换在 app 层（registry_clock / materialize）。
 
@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 from langchain.chat_models import BaseChatModel
 from langchain_core.messages import AIMessageChunk, BaseMessage
 from langchain_core.outputs import ChatResult
+from langchain_core.tools import BaseTool
 
 if TYPE_CHECKING:
     from deerflow.config.app_config import AppConfig
@@ -51,6 +52,30 @@ def apply_overlay(config: AppConfig) -> AppConfig:
     if provider is None:
         return config
     return provider(config) or config
+
+
+# ── 工具挂载挂点 ────────────────────────────────────────────────────────────
+
+#: 给 harness 挂载点（``deerflow.tools.tools.get_available_tools``）的工具清单：入参是它的 ``groups``。
+ToolProvider = Callable[["list[str] | None"], "list[BaseTool]"]
+
+_tool_provider: ToolProvider | None = None
+
+
+def set_tool_provider(provider: ToolProvider) -> None:
+    global _tool_provider
+    _tool_provider = provider
+
+
+def clear_tool_provider() -> None:
+    global _tool_provider
+    _tool_provider = None
+
+
+def registry_tools(groups: list[str] | None) -> list[BaseTool]:
+    """挂载点读的唯一入口：没注入时是空（零开销）。挂上来的工具按名字顶掉 ``tools`` 段里的同名工具。"""
+    provider = _tool_provider
+    return list(provider(groups)) if provider is not None else []
 
 
 # ── 绑定级回退 ──────────────────────────────────────────────────────────────
@@ -304,11 +329,15 @@ __all__ = [
     "FallbackChatModel",
     "FallbackResolver",
     "OverlayProvider",
+    "ToolProvider",
     "apply_overlay",
     "clear_fallback_resolver",
     "clear_overlay_provider",
+    "clear_tool_provider",
     "fallback_uses_are_compatible",
+    "registry_tools",
     "set_fallback_resolver",
     "set_overlay_provider",
+    "set_tool_provider",
     "wrap_with_fallback",
 ]
