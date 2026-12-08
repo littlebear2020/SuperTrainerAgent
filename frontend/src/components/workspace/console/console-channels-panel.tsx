@@ -209,10 +209,16 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
   const families = (forms.protocol_families ?? []).filter(
     (family) => family.available && (family.capabilities ?? []).length > 0,
   );
+  // 任何写请求在途都锁住其余的行内写（启停 / 强制停用 / 探活 / 凭据增删）：两个写各带各的 version，
+  // 后到的那个要么撞乐观锁，要么把先到的结果盖掉
   const busy =
     createMutation.isPending ||
     patchMutation.isPending ||
-    addCredentialMutation.isPending;
+    disableMutation.isPending ||
+    probeMutation.isPending ||
+    addCredentialMutation.isPending ||
+    activateCredentialMutation.isPending ||
+    deleteCredentialMutation.isPending;
 
   const updateDraft = (patch: Partial<ChannelDraft>) =>
     setDraft((prev) => ({ ...prev, ...patch }));
@@ -472,6 +478,17 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
     value: family.name,
     label: family.label,
   }));
+  // 编辑老渠道时它当前的协议族可能已不可用（未登记，或已没有任何能力组合）：保留为可选并标注。
+  // 少了这一项，受控 <select> 会显示成第一项，管理员一保存就把存量值悄悄改掉
+  if (
+    draft.protocol_family &&
+    !families.some((family) => family.name === draft.protocol_family)
+  ) {
+    familyOptions.push({
+      value: draft.protocol_family,
+      label: `${familyLabel(draft.protocol_family)}（${c.mcUnavailable}）`,
+    });
+  }
   const { names: offered, allowAny } = presetChoices(
     families,
     draft.protocol_family,
@@ -876,6 +893,7 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
                                 type="button"
                                 className="text-[10px] underline"
                                 data-testid={`mc-credential-activate-${credential.id}`}
+                                disabled={busy}
                                 onClick={() =>
                                   handleActivateCredential(channel, credential)
                                 }
@@ -887,6 +905,7 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
                               type="button"
                               className="text-[10px] text-red-600 underline dark:text-red-400"
                               data-testid={`mc-credential-delete-${credential.id}`}
+                              disabled={busy}
                               onClick={() =>
                                 handleDeleteCredential(channel, credential)
                               }
@@ -912,7 +931,7 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
                         data-testid={`mc-channel-enabled-${channel.id}`}
                         aria-label={c.mcEnabled}
                         checked={channel.enabled}
-                        disabled={patchMutation.isPending}
+                        disabled={busy}
                         onChange={(event) =>
                           handleToggle(channel, event.target.checked)
                         }
@@ -940,7 +959,7 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
                           type="button"
                           className="text-[10px] underline"
                           data-testid={`mc-channel-probe-${channel.id}`}
-                          disabled={probeMutation.isPending}
+                          disabled={busy}
                           onClick={() => handleProbe(channel)}
                         >
                           {c.mcProbeConnect}

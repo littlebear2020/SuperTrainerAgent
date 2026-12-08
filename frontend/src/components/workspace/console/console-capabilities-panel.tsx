@@ -50,6 +50,7 @@ import {
   McToggle,
   ModelConfigNotices,
   ParamEditor,
+  modelConfigErrorDetail,
   reportModelConfigError,
 } from "./console-model-config-form";
 
@@ -157,9 +158,12 @@ export function ConsoleCapabilitiesPanel({
   const capabilities = forms.capabilities ?? [];
   const isLlm = activeCapability === "llm";
   const spec = capabilities.find((item) => item.name === activeCapability);
+  // 任何写请求在途都锁住其余的行内写（启停 / 强制停用 / 探活 / 重排）：两个写各带各的 version，
+  // 后到的那个要么撞乐观锁，要么把先到的结果盖掉
   const busy =
     createMutation.isPending ||
     patchMutation.isPending ||
+    disableMutation.isPending ||
     probeMutation.isPending ||
     reorderMutation.isPending;
 
@@ -248,7 +252,8 @@ export function ConsoleCapabilitiesPanel({
       upstream_model: draft.upstreamModel.trim(),
       params,
       visible_to_users: isLlm ? false : draft.visibleToUsers,
-      is_system_default: isLlm && draft.systemDefault,
+      // 系统默认必须是一条启用的绑定（后端会拒「停用的默认」）：表单里关掉「启用」时默认位不随保存提交
+      is_system_default: isLlm && draft.systemDefault && draft.enabled,
       fallback_binding_id:
         isLlm && draft.fallbackBindingId ? draft.fallbackBindingId : null,
     };
@@ -261,6 +266,8 @@ export function ConsoleCapabilitiesPanel({
       const body: CapabilityBindingPatchBody = {
         version: current.version,
         ...editable,
+        // 表单里的「启用」开关是可改的：不随保存提交的话，关掉再保存看起来成功了、实际没停
+        enabled: draft.enabled,
       };
       patchMutation.mutate(
         { bindingId: current.id, body },
@@ -334,8 +341,11 @@ export function ConsoleCapabilitiesPanel({
                   enable(closeForm);
                   return;
                 }
+                // 绑定已经建出来了（按停用）：说清楚，别只报探活的错、让人以为没保存再去建一条
                 closeForm();
-                reportError(error);
+                toast.warning(
+                  c.mcProbeErrorKeptDisabled(modelConfigErrorDetail(error, c)),
+                );
               },
             },
           );
@@ -585,6 +595,7 @@ export function ConsoleCapabilitiesPanel({
                 checked={draft.systemDefault}
                 onChange={(systemDefault) => updateDraft({ systemDefault })}
                 label={c.mcSystemDefault}
+                disabled={!draft.enabled}
                 testId="mc-binding-default-input"
               />
             )}
@@ -795,7 +806,7 @@ export function ConsoleCapabilitiesPanel({
                               type="button"
                               className="text-[10px] underline"
                               data-testid={`mc-binding-probe-${binding.id}`}
-                              disabled={probeMutation.isPending}
+                              disabled={busy}
                               onClick={() => handleProbe(binding, "connect")}
                             >
                               {c.mcProbeConnect}
@@ -804,7 +815,7 @@ export function ConsoleCapabilitiesPanel({
                               type="button"
                               className="text-[10px] underline"
                               data-testid={`mc-binding-generate-${binding.id}`}
-                              disabled={probeMutation.isPending}
+                              disabled={busy}
                               onClick={() => handleProbe(binding, "generate")}
                             >
                               {c.mcProbeGenerate}
@@ -820,7 +831,7 @@ export function ConsoleCapabilitiesPanel({
                             data-testid={`mc-binding-enabled-${binding.id}`}
                             aria-label={c.mcEnabled}
                             checked={binding.enabled}
-                            disabled={patchMutation.isPending}
+                            disabled={busy}
                             onChange={(event) =>
                               handleToggle(binding, event.target.checked)
                             }
@@ -832,7 +843,7 @@ export function ConsoleCapabilitiesPanel({
                                 patch(binding, { visible_to_users: visible })
                               }
                               label={c.mcVisibleToUsers}
-                              disabled={patchMutation.isPending}
+                              disabled={busy}
                               testId={`mc-binding-visible-${binding.id}`}
                             />
                           )}
@@ -864,6 +875,7 @@ export function ConsoleCapabilitiesPanel({
                                   disabled: false,
                                 })),
                             ]}
+                            disabled={busy}
                           />
                         </td>
                       )}
@@ -882,7 +894,7 @@ export function ConsoleCapabilitiesPanel({
                               type="button"
                               className="text-[10px] underline"
                               data-testid={`mc-binding-default-${binding.id}`}
-                              disabled={patchMutation.isPending}
+                              disabled={busy}
                               onClick={() =>
                                 patch(
                                   binding,

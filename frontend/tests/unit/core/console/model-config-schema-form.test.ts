@@ -153,6 +153,28 @@ describe("表单值 → params", () => {
     });
   });
 
+  it("已设置的声明字段清空后不进提交体：绑定的 params 在 PATCH 时整体替换，缺键即清掉", () => {
+    const saved = {
+      ...initialParams(LLM_SCHEMA),
+      display_name: "快速",
+      base_url: "https://example.test/v1",
+      supports_vision: true,
+    };
+    expect(buildParams(LLM_SCHEMA, saved)).toEqual({
+      display_name: "快速",
+      base_url: "https://example.test/v1",
+      supports_vision: true,
+    });
+    // 文本框清空 = ""、多选清空 = []、开关拨回 = false：三种「清空」在提交体里都是缺键
+    const cleared = {
+      ...saved,
+      display_name: "",
+      base_url: "",
+      supports_vision: false,
+    };
+    expect(buildParams(LLM_SCHEMA, cleared)).toEqual({});
+  });
+
   it("数组 / 对象型默认值未改动时不提交（按引用比较对它们永远不等）", () => {
     const schema: ModelConfigJsonSchema = {
       ...LLM_SCHEMA,

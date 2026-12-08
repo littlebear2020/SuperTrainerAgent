@@ -317,6 +317,8 @@ export const enUS: Translations = {
     mcProbe: "Probe",
     mcProbeConnect: "Probe (connect / auth)",
     mcProbeCost: (cost: number) => `estimated cost ${cost}`,
+    mcProbeErrorKeptDisabled: (error: string) =>
+      `The probe request itself failed; the binding was created but kept disabled: ${error}. Probe it again or enable it from the list.`,
     mcProbeFailed: (error: string) => `Probe failed: ${error}`,
     mcProbeFirst: "Probe after saving; keep disabled if it fails",
     mcProbeFirstFailed: (error: string) =>
@@ -352,6 +354,7 @@ export const enUS: Translations = {
     mcSourceYamlNotice:
       "The runtime roster currently comes from config.yaml: changes made here do not affect the runtime yet.",
     mcSystemDefault: "System default",
+    mcUnavailable: "No longer available",
     mcUnpriced: "Unpriced",
     mcUnpricedWarning: (count: number) =>
       `${count} binding(s) have no price; cost reports flag them. Add prices under Pricing.`,
