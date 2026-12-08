@@ -22,6 +22,7 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type * as ReactQueryModule from "@tanstack/react-query";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { toast } from "sonner";
@@ -64,7 +65,7 @@ vi.mock("sonner", () => ({
 // 页面各处的 useQueryClient 仍拿假客户端；useMutation 等其余导出用真实现——真实
 // useRegenerateFrame 内部走真的 useMutation（需要 QueryClientProvider，见 renderStoryboard）。
 vi.mock("@tanstack/react-query", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@tanstack/react-query")>();
+  const actual = await importOriginal<typeof ReactQueryModule>();
   return {
     ...actual,
     useQueryClient: () => ({
@@ -75,8 +76,7 @@ vi.mock("@tanstack/react-query", async (importOriginal) => {
 });
 
 vi.mock("@/core/video-gen/hooks", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("@/core/video-gen/hooks")>();
+  const actual = await importOriginal<typeof VideoGenHooksModule>();
   return {
     STORYBOARD_KEY: "videoStoryboard",
     VIDEO_KEY: "videoTasks",
@@ -129,7 +129,7 @@ vi.mock("@/core/api/fetcher", () => ({
 }));
 
 vi.mock("@/core/video-gen/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/core/video-gen/api")>();
+  const actual = await importOriginal<typeof VideoGenApiModule>();
   return {
     ...actual,
     reparseCourseStoryboard: (...args: unknown[]) =>
@@ -238,6 +238,8 @@ vi.mock("@/components/ui/select", async () => {
 });
 
 import { RemotionCourseStoryboard } from "@/components/workspace/video-gen/remotion-course-storyboard";
+import type * as VideoGenApiModule from "@/core/video-gen/api";
+import type * as VideoGenHooksModule from "@/core/video-gen/hooks";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
