@@ -796,6 +796,17 @@ class ModelConfigStore:
                     if refs:
                         raise InvalidInput("model_referenced", describe_references(refs), details={"references": [reference.as_dict() for reference in refs]})
                 await self._clear_or_block_fallback(session, row, confirm=confirm_fallback)
+            if row.capability == CAPABILITY_LLM:
+                # 改名与「拿掉被档位默认引用的模式」同样会让引用悬空（停用的守卫在下面）：写入口一并拦住，
+                # 否则名册物化后 mode_defaults / title.model_name 指向一个不存在的注册名
+                if clean["name"] != row.name:
+                    refs = find_model_references(row.name, config)
+                    if refs:
+                        raise InvalidInput("model_referenced", describe_references(refs, action="改名"), details={"references": [reference.as_dict() for reference in refs]})
+                defaults = (config.mode_defaults or {}) if config is not None else {}
+                for mode, default_name in defaults.items():
+                    if default_name == row.name and mode not in ((clean.get("params_json") or {}).get("modes") or []):
+                        raise InvalidInput("mode_default_required", f"mode_defaults.{mode} 把本模型设为该档默认，不能把 {mode} 从可选模式里拿掉；请先把该档默认改到其他模型。")
             if row.capability == CAPABILITY_LLM and enabled and not row.is_system_default and not await self._has_default(session, exclude_id=row.id):
                 # 「保存后探活」是把绑定按停用建出来、通过后再启用：启用这一步同样要补上系统默认，
                 # 否则名册里会出现「有启用的对话模型却没有默认」，物化时又回落到隐式的「排最前的那条」

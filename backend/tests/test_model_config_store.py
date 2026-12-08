@@ -550,6 +550,41 @@ async def test_disable_referenced_model_is_rejected_with_reference_points(store:
 
 
 @pytest.mark.asyncio
+async def test_renaming_a_referenced_llm_binding_is_rejected(store: ModelConfigStore) -> None:
+    """停用有引用守卫，改名同样要有：名册里的注册名一变，``mode_defaults`` / ``title.model_name`` 等就悬空了。"""
+    await _park_default(store)
+    channel = await _channel(store)
+    binding = await _llm(store, channel, "m-a", "up-a")
+    config = _config(mode_defaults={"flash": "m-a"}, summarization={"model_name": "m-a"})
+    with pytest.raises(InvalidInput) as exc:
+        await store.update_binding(binding["id"], version=binding["version"], patch={"name": "m-renamed"}, config=config)
+    assert exc.value.code == "model_referenced"
+    assert sorted(ref["field"] for ref in exc.value.details["references"]) == ["mode_defaults.flash", "summarization.model_name"]
+    assert "改名" in exc.value.message, "文案要说清楚拦的是改名，不是停用"
+    assert (await store.get_binding(binding["id"]))["name"] == "m-a"
+
+    renamed = await store.update_binding(binding["id"], version=binding["version"], patch={"name": "m-renamed"}, config=_config())
+    assert renamed["name"] == "m-renamed"
+
+
+@pytest.mark.asyncio
+async def test_removing_a_mode_that_a_mode_default_relies_on_is_rejected(store: ModelConfigStore) -> None:
+    """``validate_mode_defaults`` 要求档位默认模型属于该档：拿掉被默认引用的档位，等于让加载期校验失败。"""
+    await _park_default(store)
+    channel = await _channel(store)
+    binding = await _llm(store, channel, "m-a", "up-a", params={"modes": ["flash", "standard"]})
+    config = _config(mode_defaults={"flash": "m-a"})
+    with pytest.raises(InvalidInput) as exc:
+        await store.update_binding(binding["id"], version=binding["version"], patch={"params": {"modes": ["standard"]}}, config=config)
+    assert exc.value.code == "mode_default_required"
+    assert "flash" in exc.value.message
+    assert (await store.get_binding(binding["id"]))["params"]["modes"] == ["flash", "standard"]
+
+    kept = await store.update_binding(binding["id"], version=binding["version"], patch={"params": {"modes": ["flash"]}}, config=config)
+    assert kept["params"]["modes"] == ["flash"], "留着被引用的档位、只拿掉别的，照常放行"
+
+
+@pytest.mark.asyncio
 async def test_system_default_cannot_be_disabled_while_it_is_the_default(store: ModelConfigStore) -> None:
     channel = await _channel(store)
     default = await _llm(store, channel, "m-a", "up-a", is_system_default=True)
