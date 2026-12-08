@@ -172,7 +172,7 @@
   - `test_get_storyboard_does_not_write_when_ids_complete`：帧已有 id → GET 不触发 `_update_storyboard`（monkeypatch 计数 == 0），文件 mtime 不变。
   - `test_get_storyboard_does_not_write_while_composing`：任务 composing → 文件字节不变，返回的帧没有 `id` 键。
 - [x] **Step 5** 按 D2 实现；GREEN；提交 `feat(video-gen): GET 分镜在可编辑态懒迁移帧 id，渲染期只读且已齐不写盘`。
-- [ ] **Step 6 门禁 + PR**：后台 `make test`；`make check`；PR1a changelog；draft → ready → 评审 → 合入。
+- [x] **Step 6 门禁 + PR**：后台 `make test`；`make check`；PR1a changelog；draft → ready → 评审 → 合入。
 
 ## Task 1b（PR1b，后端）：按 id 受理与写回
 
@@ -184,7 +184,7 @@
 
 
 **Slice 1c：`X-Frame-Id` 寻址（同步接口）**
-- [ ] **Step 6（RED）** `test_frame_id_addressing.py`：
+- [x] **Step 6（RED）** `test_frame_id_addressing.py`：
   - `test_put_frame_with_frame_id_edits_that_frame_even_if_index_moved`：先删掉帧 0，再用旧 index 加原 id 去 PUT → 改到的是 id 对应的那帧，现在占这个 index 的帧不变。
   - `test_put_frame_unknown_frame_id_409_and_no_write`：409，detail 为固定文案，文件字节不变。
   - `test_delete_with_stale_frame_id_is_409_and_deletes_nothing`：同一个 id 删两次 → 第二次 409，帧数只减 1（模拟两个标签页重复删除）。
@@ -192,29 +192,29 @@
   - `test_upload_commits_to_frame_by_id_when_earlier_frame_deleted_mid_upload`：用 monkeypatch 在临时文件写入与提交之间删掉帧 0 → 上传路径落在目标 id 的帧上，邻帧的 `local_visual_path` 不变。
   - `test_requests_without_frame_id_keep_index_semantics`：参数化 PUT / DELETE / 重排 / dismiss / upload / regenerate_prompt，不带头时行为与基准一致。
   - `test_structural_edits_409_while_regen_inflight`：同任务登记了一个重生 → add / delete / reorder 都 409（D4 的加固）。
-- [ ] **Step 7** 实现 `resolve_frame`，并接入 §3.2 第一行列出的接口；上传、dismiss、PUT、regenerate_prompt 的写回 updater 改为按 id 找帧；`add_dirty_frame` 用 updater 内取到的当前 index。GREEN；提交 `fix(video-gen): 单帧接口按 X-Frame-Id 定位，过期页面的编辑/删除/上传不再落到别的帧`。
+- [x] **Step 7** 实现 `resolve_frame`，并接入 §3.2 第一行列出的接口；上传、dismiss、PUT、regenerate_prompt 的写回 updater 改为按 id 找帧；`add_dirty_frame` 用 updater 内取到的当前 index。GREEN；提交 `fix(video-gen): 单帧接口按 X-Frame-Id 定位，过期页面的编辑/删除/上传不再落到别的帧`。
 
 **Slice 1d：预览按 id（单帧 + 批量）——资金风险切片**
-- [ ] **Step 8（RED）** `test_preview_frame_identity.py`（Provider 用可控桩，记录 `generate_image` 调用次数）：
+- [x] **Step 8（RED）** `test_preview_frame_identity.py`（Provider 用可控桩，记录 `generate_image` 调用次数）：
   - `test_inflight_preview_survives_earlier_frame_delete`：对帧 2（id X）发起预览，桩挂起期间删掉帧 0，再放行 → id X 的帧拿到新 `visual_url`、`preview_state == "done"`；现在 index 2 上的那帧没有 `preview_error` / `preview_state`；`(task, X)` 已出登记。
   - `test_deleted_target_writes_nothing_and_drops_artifact`：生成途中删掉目标帧 → 任何帧都没有本次写入的 `preview_error`；本次本地化的文件已删除。
   - `test_bulk_preview_queued_frames_follow_ids_after_delete`：`preview_all_concurrency=1`，5 帧中帧 1 已有图、其余 4 帧待生成；第一张挂起时删掉帧 0（待生成）→ `generate_image` 总调用次数 == 3（存活的待生成帧数），帧 1 的 `visual_url` 不变。
   - `test_preview_terminal_write_skipped_when_op_id_differs`：帧上 `preview_op_id` 被换成别的值后再写终态 → 不生效。
   - `test_preview_terminal_write_proceeds_when_op_key_missing`：在途期间用「整表替换 `data["frames"]`」的方式抹掉 `preview_op_id` / `preview_round`（模拟草稿期拆帧写盘，D17）→ 终态照常提交（与今天一致），不静默丢弃。
   - `test_upload_during_preview_is_not_overwritten`：预览挂起时对同帧上传 → 上传的三字段保留、`preview_state == "error"`、文案为 `PREVIEW_SUPERSEDED_VISUAL_MESSAGE`（D16 保住今天的行为；对应既有 `test_frame_preview_writeback_isolation.py:223`）。
-- [ ] **Step 9** 实现 D4 的预览部分：登记、后台、批量快照与 `_one`、提交、错误写回、过期重置、`_preview_started_at`、`_task_preview_inflight`（409 文案中的镜号改为读盘面当前 index，读不到用 `entry.frame_index`）。GREEN；提交 `fix(video-gen): 预览在途登记与写回按帧 id，增删帧不再重复生成或把错误写到邻帧`。
+- [x] **Step 9** 实现 D4 的预览部分：登记、后台、批量快照与 `_one`、提交、错误写回、过期重置、`_preview_started_at`、`_task_preview_inflight`（409 文案中的镜号改为读盘面当前 index，读不到用 `entry.frame_index`）。GREEN；提交 `fix(video-gen): 预览在途登记与写回按帧 id，增删帧不再重复生成或把错误写到邻帧`。
 
 **Slice 1e：重生按 id 受理**
-- [ ] **Step 10（RED）** `test_regen_frame_identity.py`：
+- [x] **Step 10（RED）** `test_regen_frame_identity.py`：
   - `test_regenerate_resolves_frame_id_and_writes_state_by_id`；
   - `test_regenerate_all_audio_registers_frame_ids`：登记键都是 `(task, frame_id)`，op_ids 覆盖全部目标帧；
   - `test_preview_regen_visual_mutual_exclusion_keyed_by_frame_id`：同一个 id 的预览与画面重生互斥 409，不同帧互不影响。
-- [ ] **Step 11** 实现 D4 的重生部分；更新受影响的既有用例（Files 中的 grep 清单），不得删除用例，只改键与签名。GREEN；提交 `refactor(video-gen): 重生与批量配音在途登记按帧 id`。
+- [x] **Step 11** 实现 D4 的重生部分；更新受影响的既有用例（Files 中的 grep 清单），不得删除用例，只改键与签名。GREEN；提交 `refactor(video-gen): 重生与批量配音在途登记按帧 id`。
 
 **收尾**
-- [ ] **Step 12 静态核对** `grep -nE '_inflight[^#]*\(task_id, (frame_index|idx)\)|key = \(task_id, (frame_index|idx)\)' backend/app/gateway/routers/video_gen.py` 无输出（基准时 8 处：2661 / 2757 / 2859 / 2905 / 3147 / 3379–3381）。`add_dirty_frame(task_id, frame_index)` 等 repo 调用按 index 是本计划的预期形态，不在检查范围。
-- [ ] **Step 13 变异（临时改，跑红后 `git checkout --` 还原）**：提交 updater 改回按 index → `test_inflight_preview_survives_earlier_frame_delete` 红；批量 `_one` 改回按 index 重读 → `test_bulk_preview_queued_frames_follow_ids_after_delete` 红；`resolve_frame` 忽略头 → `test_put_frame_with_frame_id_edits_that_frame_even_if_index_moved` 红；去掉重生在途检查 → `test_structural_edits_409_while_regen_inflight` 红；终态守卫改成「op key 缺失即跳过」→ `test_preview_terminal_write_proceeds_when_op_key_missing` 红；去掉提交点指纹复核 → `test_upload_during_preview_is_not_overwritten` 与既有 `test_frame_preview_writeback_isolation.py` 红。
-- [ ] **Step 14 门禁** 后台跑 `cd backend && make test` 全绿；`make check` 通过。
+- [x] **Step 12 静态核对** `grep -nE '_inflight[^#]*\(task_id, (frame_index|idx)\)|key = \(task_id, (frame_index|idx)\)' backend/app/gateway/routers/video_gen.py` 无输出（基准时 8 处：2661 / 2757 / 2859 / 2905 / 3147 / 3379–3381）。`add_dirty_frame(task_id, frame_index)` 等 repo 调用按 index 是本计划的预期形态，不在检查范围。
+- [x] **Step 13 变异（临时改，跑红后 `git checkout --` 还原）**：提交 updater 改回按 index → `test_inflight_preview_survives_earlier_frame_delete` 红；批量 `_one` 改回按 index 重读 → `test_bulk_preview_queued_frames_follow_ids_after_delete` 红；`resolve_frame` 忽略头 → `test_put_frame_with_frame_id_edits_that_frame_even_if_index_moved` 红；去掉重生在途检查 → `test_structural_edits_409_while_regen_inflight` 红；终态守卫改成「op key 缺失即跳过」→ `test_preview_terminal_write_proceeds_when_op_key_missing` 红；去掉提交点指纹复核 → `test_upload_during_preview_is_not_overwritten` 与既有 `test_frame_preview_writeback_isolation.py` 红。
+- [x] **Step 14 门禁** 后台跑 `cd backend && make test` 全绿；`make check` 通过。
 - [ ] **Step 15** 写 PR1b changelog；draft PR → 自查 → ready → 评审 → 合入。
 
 ## Task 2（PR2，后端）：轮次协议
