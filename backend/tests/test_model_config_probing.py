@@ -305,6 +305,19 @@ async def test_a_failed_upstream_is_recorded_with_its_status_and_without_the_key
         assert client.get(f"/api/admin/capability-bindings/{binding['id']}").json()["last_probe_error"].startswith("鉴权失败")
 
 
+async def test_a_binding_whose_adapter_is_not_registered_probes_as_failed(db, upstream: _Upstream, monkeypatch: pytest.MonkeyPatch) -> None:
+    """组合登记了、adapter 却没接上（分批落地时一头先到）：探针回一条失败结论，不让 AdapterError 穿出去变成 500。"""
+    monkeypatch.delitem(adapters.ADAPTERS, ("sse_tts", "qihu"))
+    with _client() as client:
+        channel, binding = await _tooled(client, "sse_tts")
+
+    outcome = await probing._probe_via_adapter(store_mod.ModelConfigStore(db, actor="admin-1").session_factory, probe.ProbeTarget(channel=channel, binding=binding, secret=None, tier="generate"))
+
+    assert (outcome.ok, outcome.http_status) == (False, None), "回一条失败结论，不让 AdapterError 穿出探针"
+    assert outcome.error is not None and "调用尚未接入" in outcome.error
+    assert upstream.requests == []
+
+
 async def test_a_hanging_upstream_fails_the_probe_instead_of_waiting_for_the_adapter_timeout(db, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(adapter_base, "_transport", httpx.MockTransport(_Upstream(delay=0.5)))
     monkeypatch.setattr(probe, "GENERATE_TIMEOUT_SECONDS", 0.05)

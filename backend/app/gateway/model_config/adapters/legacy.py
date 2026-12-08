@@ -51,7 +51,8 @@ class _ReaderFetchAdapter(Adapter):
 
     async def fetch(self, url: str) -> FetchResult:
         raw = await _existing_tool(self.MODULE, "web_fetch_tool").ainvoke({"url": url})
-        if not isinstance(raw, str) or not raw.strip() or raw.startswith("Error"):
+        # 与既有 Reader 工具同一个判定：失败输出是「Error: …」这一行；正文以 Error 开头（技术文档常见）不算
+        if not isinstance(raw, str) or not raw.strip() or raw.startswith("Error:"):
             detail = raw if isinstance(raw, str) else repr(raw)
             raise AdapterError(f"抓取失败：{detail[:_EXCERPT]}", status_code=502, retryable=True)
         return FetchResult(text=raw, pages=1)

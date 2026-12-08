@@ -472,6 +472,20 @@ async def test_synthesize_without_any_audio_fails_instead_of_returning_silence()
 
 
 @pytest.mark.asyncio
+async def test_a_bad_base64_chunk_is_an_adapter_error_not_a_raw_exception() -> None:
+    """SSE 的音频片段不是合法 base64：转成可降级的 AdapterError，不让 binascii.Error 以原始形态穿出 HTTP 处理链。"""
+    body = _sse({"code": 0, "message": "OK", "data": "broken!", "sentence": {"phonemes": [], "text": "你好", "words": []}})
+    adapter = tts_360.TTS360Adapter(
+        _target("sse_tts", capability="tts", upstream_model="speaker-1", params={"gender": "male"}), transport=_client(lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body))
+    )
+
+    with pytest.raises(AdapterError) as exc:
+        await adapter.synthesize("你好")
+
+    assert (exc.value.retryable, exc.value.status_code) == (True, 502)
+
+
+@pytest.mark.asyncio
 async def test_a_stream_that_breaks_off_midway_is_retryable() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout("stalled", request=request)
@@ -560,6 +574,21 @@ async def test_a_reader_error_line_becomes_a_degradable_failure(monkeypatch: pyt
 
     with pytest.raises(AdapterError, match="451"):
         await adapter.fetch("https://a.example")
+
+
+@pytest.mark.asyncio
+async def test_a_page_whose_text_starts_with_error_is_still_a_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """与既有 Reader 工具同一个判定：失败输出是「Error: …」这一行。正文以 Error 开头（技术文档常见）不是失败。"""
+    import deerflow.community.jina_ai.tools as jina
+
+    class _Tool:
+        async def ainvoke(self, args: dict):
+            return "Error handling in Python\n\nExceptions are cheap in Python."
+
+    monkeypatch.setattr(jina, "web_fetch_tool", _Tool())
+    adapter = legacy.JinaFetchAdapter(_target("reader_fetch", capability="fetch", upstream_model="Reader", preset="jina", base_url=None))
+
+    assert await adapter.fetch("https://a.example") == FetchResult(text="Error handling in Python\n\nExceptions are cheap in Python.", pages=1)
 
 
 @pytest.mark.asyncio
