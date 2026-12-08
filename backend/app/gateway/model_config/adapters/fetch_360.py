@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from app.gateway.model_config.adapters.base import Adapter, AdapterError, FetchResult
+from app.gateway.model_config.adapters.base import Adapter, AdapterError, EmptyResult, FetchResult
 from app.gateway.model_config.adapters.registry import register
 from app.gateway.model_config.schemas import CHAT_BROWSER
 
@@ -41,8 +41,9 @@ class Fetch360Adapter(Adapter):
         response = await self._request("POST", self.base_url + self.PATH, headers=self._headers(), json=body)
         text = self._text(self._json(response))
         if not text.strip() or text.strip() == _EMPTY_REPLY:
-            # 页面要动态加载、或本身没有正文：这是「网页分析」的已知损失，交给下一条绑定（Reader）去抓
-            raise AdapterError("网页分析没有读到正文（页面可能需要动态加载，或本身没有正文）。", status_code=502, retryable=True)
+            # 页面要动态加载、或本身没有正文：上游调用是成功的，只是没有内容——这是「网页分析」的已知损失，
+            # 交给下一条绑定（Reader）去抓。不记 502：账本里那会是一条并不存在的上游错误，探活也会把它误判成失败
+            raise EmptyResult("网页分析没有读到正文（页面可能需要动态加载，或本身没有正文）。")
         return FetchResult(text=text[:MAX_CHARS], pages=1)
 
     def _text(self, payload: Any) -> str:

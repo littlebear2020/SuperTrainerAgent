@@ -48,7 +48,9 @@ class TTS360Adapter(Adapter):
             data = event.get("data")
             if isinstance(data, str) and data:
                 try:
-                    chunks.append(base64.b64decode(data))
+                    # 先去掉空白（有的上游把 base64 折行），再严格校验：标准解码器会静默丢掉杂字符，
+                    # 被污染的片段会解成乱码拼进音频
+                    chunks.append(base64.b64decode("".join(data.split()), validate=True))
                 except ValueError as exc:  # binascii.Error 是它的子类
                     raise AdapterError("语音合成返回的音频片段不是合法 base64。", status_code=502, retryable=True) from exc
             sentence = event.get("sentence")

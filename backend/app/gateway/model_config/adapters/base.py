@@ -25,9 +25,6 @@ if TYPE_CHECKING:
 #: 测试钩子：换成 ``httpx.MockTransport`` 就不必打真实上游（与 ``probe.py`` 同一手法）。
 _transport: httpx.AsyncBaseTransport | None = None
 
-#: 上游报错正文进异常消息前的截断长度
-_EXCERPT = 300
-
 
 class AdapterError(Exception):
     """adapter 调用失败。``status_code`` 是上游的 HTTP 状态（超时 / 传输层失败时是网关侧的等效码）。"""

@@ -271,10 +271,10 @@ async def test_a_page_the_browser_could_not_read_degrades_to_the_next_binding(co
     """静态页抓不到、要动态加载——这是网页分析的已知损失，交给下一条绑定（Reader）去抓。"""
     adapter = fetch_360.Fetch360Adapter(_target("chat_browser", capability="fetch", upstream_model="360gpt-pro"), transport=_client(lambda request: httpx.Response(200, json={"choices": [{"message": {"content": content}}]})))
 
-    with pytest.raises(AdapterError) as exc:
+    with pytest.raises(EmptyResult) as exc:
         await adapter.fetch("https://a.example")
 
-    assert exc.value.retryable is True
+    assert (exc.value.retryable, exc.value.status_code) == (True, None), "上游调用是成功的、只是没有正文：交给下一条绑定，但别在账本里记一个并不存在的 502"
 
 
 @pytest.mark.asyncio
@@ -501,6 +501,33 @@ async def test_a_bad_base64_chunk_is_an_adapter_error_not_a_raw_exception() -> N
         await adapter.synthesize("你好")
 
     assert (exc.value.retryable, exc.value.status_code) == (True, 502)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunk", ["MP3A!", "MP3A\x00", "MP3A=!", "👊MP3A"])
+async def test_a_chunk_with_stray_characters_is_rejected_instead_of_decoded_into_garbage(chunk: str) -> None:
+    """标准解码器会静默丢掉非 base64 字符：''MP3A!'' 照样解出 3 个字节、拼进音频——下游拿到一段定位不了的损坏音频。"""
+    body = _sse({"code": 0, "message": "OK", "data": chunk, "sentence": {"phonemes": [], "text": "你好", "words": []}})
+    adapter = tts_360.TTS360Adapter(
+        _target("sse_tts", capability="tts", upstream_model="speaker-1", params={"gender": "male"}), transport=_client(lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body))
+    )
+
+    with pytest.raises(AdapterError, match="base64") as exc:
+        await adapter.synthesize("你好")
+
+    assert (exc.value.retryable, exc.value.status_code) == (True, 502)
+
+
+@pytest.mark.asyncio
+async def test_line_wrapped_base64_still_decodes() -> None:
+    """严格校验之前先去掉空白：有的上游会把 base64 折行，这不是损坏。"""
+    wrapped = _b64(b"MP3AUDIO")
+    body = _sse({"code": 0, "message": "OK", "data": "\n".join((wrapped[:4], wrapped[4:8], wrapped[8:])), "sentence": {"phonemes": [], "text": "你好", "words": []}})
+    adapter = tts_360.TTS360Adapter(
+        _target("sse_tts", capability="tts", upstream_model="speaker-1", params={"gender": "male"}), transport=_client(lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body))
+    )
+
+    assert (await adapter.synthesize("你好")).audio == b"MP3AUDIO"
 
 
 @pytest.mark.asyncio
