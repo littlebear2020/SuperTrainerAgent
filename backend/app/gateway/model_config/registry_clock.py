@@ -38,6 +38,8 @@ REGISTRY_SOURCE_ENV = "MODEL_REGISTRY_SOURCE"
 _TASK_ATTR = "model_registry_task"
 #: 这些失败是基础设施抖动（库不可用之类）：同一个版本戳下也要接着试，直到恢复
 _TRANSIENT_CODES = frozenset({"build_failed", "db_unavailable"})
+#: 给管理页的失败原因上限：基础设施异常的正文常带 SQL 片段与库地址，只回首行、超长截断；原文留在日志里
+PUBLIC_ERROR_LIMIT = 200
 
 
 @dataclass
@@ -76,12 +78,19 @@ def media_restart_pending() -> bool:
     return snapshot is not None and dict(snapshot.video_gen) != _state.startup_video_gen
 
 
+def _public_reason(message: str | None) -> str | None:
+    if not message:
+        return message
+    first_line = message.splitlines()[0].strip()
+    return first_line if len(first_line) <= PUBLIC_ERROR_LIMIT else first_line[: PUBLIC_ERROR_LIMIT - 1] + "…"
+
+
 def registry_status() -> dict[str, Any]:
     """给管理页的名册状态：来源、最近一次构建失败的原因、待重启、物化时跳过了什么。"""
     snapshot = _state.snapshot
     return {
         "registry_source": registry_source(),
-        "registry_error": _state.error,
+        "registry_error": _public_reason(_state.error),
         "registry_error_code": _state.error_code,
         "media_restart_pending": media_restart_pending(),
         "materialize_warnings": list(snapshot.warnings) if snapshot is not None else [],
@@ -284,4 +293,16 @@ async def stop_registry_clock(app: FastAPI) -> None:
     reset_registry_state()
 
 
-__all__ = ["POLL_SECONDS", "REGISTRY_SOURCE_ENV", "media_restart_pending", "refresh_if_stale", "registry_source", "registry_status", "reset_registry_state", "start_registry_clock", "stop_registry_clock", "video_gen_overrides"]
+__all__ = [
+    "POLL_SECONDS",
+    "PUBLIC_ERROR_LIMIT",
+    "REGISTRY_SOURCE_ENV",
+    "media_restart_pending",
+    "refresh_if_stale",
+    "registry_source",
+    "registry_status",
+    "reset_registry_state",
+    "start_registry_clock",
+    "stop_registry_clock",
+    "video_gen_overrides",
+]
