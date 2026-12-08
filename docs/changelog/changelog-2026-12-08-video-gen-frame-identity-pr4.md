@@ -1,6 +1,6 @@
 # Video-gen 帧稳定身份 PR4：分镜页单帧预览迁到轮次协议
 
-> **状态**：已执行（2026-12-08；执行计划 `docs/plans/pending/2026-12-08-video-gen-frame-op-identity-plan.md` Task 4；分支 `video-gen-frame-identity-pr4` → main，PR 号与合入信息随合入回填；未部署、未调用付费 API、未跑 live）。
+> **状态**：已执行（2026-12-08；执行计划 `docs/plans/pending/2026-12-08-video-gen-frame-op-identity-plan.md` Task 4；分支 `video-gen-frame-identity-pr4` → main，PR #103，`gh pr merge --rebase` 于 2026-12-08T09:15:04Z 合入，合入 commit `2ac2f9c5`；评审三轮，逐轮处置见「评审处置」；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：分镜页的单帧预览改按「帧 id + 本轮 op_id」结案——点击时前端生成 op id、经 `Idempotency-Key` 发出，服务端把它和轮次号写在帧上，页面只把「帧上 op_id 等于本轮」的终态当结案。网络 / 5xx 失败用同一个 key 自动重试 3 次；刷新后仍在生成的预览会被接回。原先的时间戳锚点、点击基线、受理闸门、10 秒确认期限、补读、帧漂移快照、旧后端指纹腿全部删除。
 > **关键决策**：`awaiting` 沿用旧语义「仍在等这一轮的结论」（已受理但卡住的预览 5 分钟后照样超时）；超时收口过的 op 不再接回；数据未加载时只等、不收口。
 > **影响面**：新建 `frameOps.ts`（判定纯函数，PR5 复用）；`api.ts` / `hooks.ts` / `usePreviewTracker.ts` / `previewAll.ts`；`video-gen-storyboard.tsx`；E2E mock 加单帧预览路由；删 2 个旧测试文件、迁移 3 个既有文件的用例。另含 PR3 评审跟进两笔 commit。重生页、课程页、后端未动。
@@ -233,3 +233,21 @@ CI 六项全绿（`e2e-tests` 11m48s / `frontend-unit-tests` 2m52s / `lint-front
 | `resolved` 分支按终态分流 | 新用例「本轮 error 而没有文案 → 提示『分镜 N 预览失败：未知错误』」：把分支临时换回只看 `preview_error` → `AssertionError: expected "vi.fn()" to not be called at all, but actually been called 1 times`（弹了成功）；恢复修复 → 通过。第一遍兜底写的是 `\|\|`，被 eslint `prefer-nullish-coalescing` 拦下（仓库惯例是 `??`），改掉后重跑门禁 |
 | 批量期间不逐帧接回（契约锁定） | 新用例「批量预览进行中：帧不带 running → 不逐帧接回、终态不弹单帧提示」。把 `adoptableRunning` 临时放宽到终态帧 → worker 崩溃（接回 → 结案 → 再接回的死循环），不是断言失败，不计 KILLED；它钉的是「批量帧以终态 + op 到达、全程无 running」这个契约 |
 | mock 只回写终态补丁 | 无单测（mock 只在 E2E 里跑）；全量 E2E 复跑验证 |
+
+### 第 3 轮（head `8d0858c6`，评审上限轮）
+
+CI 六项全绿（`e2e-tests` 9m50s / `frontend-unit-tests` 2m52s / `lint-frontend` 2m4s / `perf-budgets` 1m10s / `review` 3m30s / `quick-checks` 18s），PR 状态 CLEAN。`OpenCodeReview` 报 11 条：没有 `high`，3 条 `medium`、8 条 `low`。按评审上限规则以「无 `high` + CI 绿」合入，没有再推一轮：三条 `medium` 都在 E2E mock 里（测试桩的健壮性，不涉及产品代码），随 PR5 的第一笔 commit 修；`low` 登记 backlog（收尾批次）。
+
+| # | 级别 | 位置 | 发现 | 处置 |
+|---|---|---|---|---|
+| 1 | medium | `mock-video-api.ts` GET storyboard 消费 previewQueue | 不校验本轮是否已受理：POST 到达前的刷新会把 `pollsLeft` 耗光，补丁落在帧还没写 op 的时刻，排队条目却已被消费 | 随 PR5 修：只消费在途登记里有的轮次 |
+| 2 | medium | `mock-video-api.ts` preview 路由开轮处 | 无条件清掉排队终态：用例在 POST 之前排队的终态会丢 | 随 PR5 修（与上一条一起改）：受理处不再删队列 |
+| 3 | medium | `mock-video-api.ts` dismiss 路由 | 已按 `locateFrame` 定位，回写却仍按路径序号——带头的过期页面上会清到挪过来的另一帧 | 随 PR5 修：按定位到的帧对象回写 |
+| 4 | low | `mock-video-api.ts` `queuePreviewOutcome` | 手拼 `${taskId}:${frameId}`，与 `previewOpKey` 是第二份实现 | 登记 backlog（收尾批次） |
+| 5 | low | `mock-video-api.ts` reorder | 负数 / 非整数下标未拦；`if (moved)` 恒真 | 登记 backlog（收尾批次；与第 1 轮 #4 合并） |
+| 6 | low | `video-gen-storyboard.tsx` `previewAbandonedRef` | 只增不减 | 登记 backlog（收尾批次；第 1 轮 #10 复现） |
+| 7 | low | `mock-video-api.ts` 已结束轮次的 `replayed` | `started_at` 是完成时间 | 登记 backlog（收尾批次；第 1 轮 #13 复现） |
+| 8 | low | `hooks.ts` 重试用尽的提示 | 5xx 也说「网络异常」 | **不改**：计划 D9 把文案定为「网络异常，未能确认是否已提交」，对用户来说两种情况的下一步相同（结果以轮询为准） |
+| 9 | low | `hooks.ts` `isSyncReject` | 408 / 429 被当成不可重试的 4xx | **不改**：计划 D9 写明「非 4xx 失败重试」；后端没有会返回 408 / 429 的限流中间件，出现时按同步拒绝释放、提示失败，与现状一致 |
+| 10 | low | `hooks.ts` `retryDelay` 兜底 | 硬编码下标 `[2]` 与数组长度耦合 | 登记 backlog（收尾批次） |
+| 11 | low | `video-gen-storyboard.tsx` abandoned 键 | 两处手拼 `${frameId}:${opId}` | 登记 backlog（收尾批次） |

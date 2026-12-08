@@ -290,7 +290,7 @@ export const FRAME_OP_RETRY_DELAYS_MS: readonly [1000, 2000, 4000];
   - 帧缺 id → 不发请求，提示「分镜正在更新，请稍后再试」。
 - [x] **Step 5 E2E** `video-gen-frame-identity.spec.ts`：预览帧 3 在途时删掉帧 1 → 出现「分镜 2 画面已更新」，该卡片显示新图，相邻卡片无错误提示。mock 按 §3.4 实现 id 定位与重放。
 - [x] **Step 6 变异**：`decideOpStep` 改成比 round 不比 op_id → S1 红；去掉 `retry` → S3 红；pending 改回以 index 为键 → S6 红。
-- [ ] **Step 7 门禁 + PR**：`pnpm check && pnpm test`（`pnpm check` 若以 exit 2 失败，先跑 `pnpm exec eslint . --ext .ts,.tsx --prune-suppressions` 收尾）；后台跑 `pnpm test:e2e`；PR4 changelog（写明可感知变更 ①②③）；draft → ready → 评审 → 合入。
+- [x] **Step 7 门禁 + PR**：`pnpm check && pnpm test`（`pnpm check` 若以 exit 2 失败，先跑 `pnpm exec eslint . --ext .ts,.tsx --prune-suppressions` 收尾）；后台跑 `pnpm test:e2e`；PR4 changelog（写明可感知变更 ①②③）；draft → ready → 评审 → 合入。
 
 ## Task 5（PR5，前端）：重生通道 + 课程分镜页 + 删除旧机制
 
