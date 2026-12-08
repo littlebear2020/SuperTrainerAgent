@@ -308,6 +308,17 @@ const VARS: FrameOpVars = { frameIndex: 0, frameId: fid(0), opId: "key-1" };
 const LOST = (): Promise<never> =>
   Promise.reject(new TypeError("Failed to fetch"));
 
+/** 悬挂的请求：由用例决定何时落定（同一 key 的重试共用同一个结果）。 */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 describe("usePreviewFrame（hook 级）：请求头、自动重试、失败分发", () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -958,6 +969,37 @@ describe("分镜页单帧预览：按帧 id + op 结案（帧身份计划 §3.5 
     expectNoToast();
   });
 
+  it("S11b 页面闲置超过 5 分钟后才接回他处发起的预览：不误报超时，跟到终态并提示", async () => {
+    h.board = board([doneFrame(0)]);
+    await mount();
+
+    // 闲置 10 分钟：没有预览工作 → 5s 预览时钟不推进，previewClock 仍停在挂载时刻
+    await advance(600_000);
+
+    // 他标签页起了预览；本页切回时回读到 running（有 op）
+    setServerFrame(fid(0), {
+      preview_state: "running",
+      preview_state_at: T_RUN,
+      preview_op_id: "op-elsewhere",
+      preview_round: 4,
+    });
+    await refocus();
+    expect(isTracked(0)).toBe(true); // 接回：转圈
+    expectNoToast();
+
+    // 时钟第一拍：起算点若取陈旧的 previewClock（挂载时刻），这一拍就判「已超 5 分钟」→ 误报超时、永不接回
+    await advance(5000);
+    expect(h.toastError).not.toHaveBeenCalledWith(TIMEOUT_TEXT);
+    expect(isTracked(0)).toBe(true);
+
+    finish();
+    await advance(3000);
+    expect(isTracked(0)).toBe(false);
+    expect(h.toastSuccess).toHaveBeenCalledTimes(1);
+    expect(h.toastSuccess).toHaveBeenCalledWith(UPDATED_TEXT);
+    expect(h.toastError).not.toHaveBeenCalled();
+  });
+
   it("S12 超 5 分钟 → 释放并提示「分镜 N 预览超时，请重试」；之后不接回同一轮、不重复提示", async () => {
     h.board = board([frame(0, { visual_url: "http://x/old0.png" })]);
     await mount();
@@ -980,6 +1022,70 @@ describe("分镜页单帧预览：按帧 id + op 结案（帧身份计划 §3.5 
     expect(isTracked(0)).toBe(false);
     expect(h.toastError).toHaveBeenCalledTimes(1);
     expect(h.toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it("旧 op 的迟到失败回调不收口同帧的新 op：超时释放后重新点击，旧请求随后才失败 → 新一轮仍在跟踪、终态提示一次", async () => {
+    h.board = board([frame(0, { visual_url: "http://x/old0.png" })]);
+    // 每个 key 一个悬挂的请求：用例决定何时落定；同一 key 的重试共用同一个结果
+    const pend = new Map<string, ReturnType<typeof deferred<Reply>>>();
+    h.onPreview = (init) => {
+      const key = keyOf(init);
+      let d = pend.get(key);
+      if (!d) {
+        d = deferred<Reply>();
+        pend.set(key, d);
+      }
+      return d.promise;
+    };
+    await mount();
+
+    // 第一次点击：请求一直悬挂 → 本地 5 分钟超时释放（超时由 5s 时钟拍驱动，要推过 5 分钟后的下一拍）
+    await clickPreview(0);
+    const keyA = lastKey();
+    await advance(310_000);
+    expect(isTracked(0)).toBe(false);
+    expect(h.toastError).toHaveBeenCalledWith(TIMEOUT_TEXT);
+
+    // 用户重新点击：新一轮（新 key），请求同样悬挂
+    await clickPreview(0);
+    const keyB = lastKey();
+    expect(keyB).not.toBe(keyA);
+    expect(isTracked(0)).toBe(true);
+
+    // 旧请求此刻才以网络失败落定：同一 key 重试 3 次同样失败 → 旧 op 的失败回调迟到
+    await act(async () => {
+      pend.get(keyA)?.reject(new TypeError("Failed to fetch"));
+    });
+    await advance(1000);
+    await advance(2000);
+    await advance(4000);
+    expect(h.previewRequests).toHaveLength(5); // 旧 op 4 次 + 新 op 1 次
+
+    // 新一轮不受影响：仍在跟踪，不弹「未能确认」
+    expect(isTracked(0)).toBe(true);
+    expect(h.toastError).toHaveBeenCalledTimes(1);
+    expect(h.toastError).not.toHaveBeenCalledWith(UNCONFIRMED_TEXT);
+
+    // 新一轮正常走完
+    accept(keyB);
+    await act(async () => {
+      pend.get(keyB)?.resolve(
+        reply(202, {
+          status: "started",
+          op_id: keyB,
+          round: 1,
+          started_at: T_RUN,
+        }),
+      );
+    });
+    await advance(3000);
+    expect(isTracked(0)).toBe(true);
+
+    finish();
+    await advance(3000);
+    expect(isTracked(0)).toBe(false);
+    expect(h.toastSuccess).toHaveBeenCalledTimes(1);
+    expect(h.toastSuccess).toHaveBeenCalledWith(UPDATED_TEXT);
   });
 
   it("帧缺 id（composing 期打开的旧分镜）→ 不发请求，提示「分镜正在更新，请稍后再试」并重新拉取分镜", async () => {
