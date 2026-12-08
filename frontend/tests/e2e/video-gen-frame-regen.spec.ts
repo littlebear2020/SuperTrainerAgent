@@ -725,6 +725,91 @@ test("服务端已受理但响应丢失：自动重试用同一个 key 重发，
   expect(mock.frameRegenRequests).toHaveLength(2);
 });
 
+/** 从页面上下文直接调 mock 接口（不经过 UI）：与 otherTabRegen 走同一条 page.route。 */
+async function callApi(
+  page: Page,
+  method: "GET" | "POST",
+  path: string,
+  init: { headers?: Record<string, string>; body?: unknown } = {},
+) {
+  return page.evaluate(
+    async ({ method, path, headers, body }) => {
+      const res = await fetch(path, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      return { status: res.status, json: (await res.json()) as unknown };
+    },
+    { method, path, headers: init.headers ?? {}, body: init.body },
+  );
+}
+
+test("mock 自证：POST 被拒前排队的终态随拒绝作废，不落到之后的轮次上（重生 / 预览）", async ({
+  page,
+}) => {
+  const mock = mockVideoAPI(page);
+  seedReadyTask(mock);
+  const frames = [frame(0), frame(1)];
+  seedStoryboard(mock, "ai_image", frames);
+  // 任意同源页面即可：直接 fetch 不经过 UI，页面自身的轮询不参与（轮询次数才可控）
+  await page.goto("/");
+  const framesOf = (json: unknown) =>
+    (json as { frames: Array<Record<string, unknown>> }).frames;
+  const storyboardPath = `/api/video/tasks/${TASK_ID}/storyboard`;
+
+  // 重生：先排一条终态，POST 被 400 拒绝（Idempotency-Key 不合法）——不会再有轮次来消费它
+  mock.queueRegenOutcome(TASK_ID, FRAME, { state: "done" });
+  const regenPath = `/api/video/tasks/${TASK_ID}/frames/${FRAME}/regenerate`;
+  const rejected = await callApi(page, "POST", regenPath, {
+    headers: { "Idempotency-Key": "bad key!" },
+    body: { mode: "all" },
+  });
+  expect(rejected.status).toBe(400);
+  const accepted = await callApi(page, "POST", regenPath, {
+    headers: {
+      "X-Frame-Id": frames[FRAME]?.id ?? "",
+      "Idempotency-Key": "op-after-reject",
+    },
+    body: { mode: "all" },
+  });
+  expect(accepted.status).toBe(202);
+  expect(accepted.json).toMatchObject({
+    status: "started",
+    op_id: "op-after-reject",
+  });
+  // 之后这一轮只消费它自己的终态：排够旧条目的轮询次数（缺省 2 次），帧仍是 running
+  for (let i = 0; i < 3; i += 1) {
+    const got = await callApi(page, "GET", storyboardPath);
+    expect(framesOf(got.json)[FRAME]).toMatchObject({
+      regen_state: "running",
+      regen_op_id: "op-after-reject",
+    });
+  }
+
+  // 预览：同一形态（另一帧，不与上一段的重生轮次互相干扰）
+  const previewPath = `/api/video/tasks/${TASK_ID}/frames/0/preview`;
+  mock.queuePreviewOutcome(TASK_ID, frames[0]?.id ?? "", { state: "done" });
+  const previewRejected = await callApi(page, "POST", previewPath, {
+    headers: { "Idempotency-Key": "bad key!" },
+  });
+  expect(previewRejected.status).toBe(400);
+  const previewAccepted = await callApi(page, "POST", previewPath, {
+    headers: {
+      "X-Frame-Id": frames[0]?.id ?? "",
+      "Idempotency-Key": "pv-after-reject",
+    },
+  });
+  expect(previewAccepted.status).toBe(202);
+  for (let i = 0; i < 3; i += 1) {
+    const got = await callApi(page, "GET", storyboardPath);
+    expect(framesOf(got.json)[0]).toMatchObject({
+      preview_state: "running",
+      preview_op_id: "pv-after-reject",
+    });
+  }
+});
+
 /** 记录页面生命周期内插入过的重生提示条目：toast 会自动消失（假时钟下更快），按 sonner
  * `<li data-sonner-toast>` 的 DOM 插入计数才不会漏。条目可能先插入后填文案，故每次 DOM 变动都扫描
  * 未计过的条目，用 WeakSet 去重。须在导航之前调用。 */
