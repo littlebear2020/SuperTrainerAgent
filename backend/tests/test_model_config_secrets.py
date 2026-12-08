@@ -1,0 +1,127 @@
+"""渠道密钥：env / encrypted 两种来源、主密钥缺失拒绝写入、密钥字段守卫与擦除（model-config 批次 1a）。
+
+对应计划验证清单「secrets：env 解析、encrypted 往返、主密钥缺失拒绝写入」。
+测试里的主密钥与密钥值都是现场随机生成的占位串，不是真实凭据。
+"""
+
+from __future__ import annotations
+
+import secrets as pysecrets
+
+import pytest
+from pydantic import BaseModel, ValidationError
+
+from app.gateway.model_config import secrets as mod
+from app.gateway.model_config.errors import InvalidInput
+
+
+@pytest.fixture()
+def master_key(monkeypatch: pytest.MonkeyPatch) -> str:
+    key = pysecrets.token_hex(32)
+    monkeypatch.setenv("CREDENTIAL_ENCRYPTION_KEY", key)
+    return key
+
+
+@pytest.fixture()
+def no_master_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CREDENTIAL_ENCRYPTION_KEY", raising=False)
+
+
+class TestMasterKey:
+    def test_configured(self, master_key: str) -> None:
+        assert mod.master_key_configured() is True
+
+    def test_missing(self, no_master_key: None) -> None:
+        assert mod.master_key_configured() is False
+
+
+class TestEncrypted:
+    def test_round_trip(self, master_key: str) -> None:
+        plaintext = "sk-" + pysecrets.token_hex(12)
+        enc = mod.encrypt_secret(plaintext)
+        assert enc != plaintext and plaintext not in enc
+        assert mod.decrypt_secret(enc) == plaintext
+
+    def test_ciphertext_differs_per_call(self, master_key: str) -> None:
+        assert mod.encrypt_secret("same-input") != mod.encrypt_secret("same-input")
+
+    def test_missing_master_key_refuses_to_write(self, no_master_key: None) -> None:
+        with pytest.raises(InvalidInput) as exc:
+            mod.encrypt_secret("anything")
+        assert exc.value.status == 422
+        assert exc.value.code == "master_key_missing"
+        assert "CREDENTIAL_ENCRYPTION_KEY" in exc.value.message
+
+    def test_env_reference_unaffected_by_missing_master_key(self, no_master_key: None, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("SOME_CHANNEL_KEY", "  abc  ")
+        assert mod.resolve_env_secret("SOME_CHANNEL_KEY") == "abc"
+
+
+class TestEnvResolve:
+    def test_unset_or_blank_is_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("SOME_CHANNEL_KEY", raising=False)
+        assert mod.resolve_env_secret("SOME_CHANNEL_KEY") is None
+        monkeypatch.setenv("SOME_CHANNEL_KEY", "   ")
+        assert mod.resolve_env_secret("SOME_CHANNEL_KEY") is None
+
+
+class TestLast4:
+    def test_last4(self) -> None:
+        assert mod.last4("abcdefgh1234") == "1234"
+        assert mod.last4("ab") == "ab"
+        assert mod.last4(None) is None
+        assert mod.last4("") is None
+
+
+class TestSecretKeyDetection:
+    @pytest.mark.parametrize("key", ["api_key", "API_KEY", "openai_api_key", "secret", "password", "access_key", "private_key", "client_secret"])
+    def test_secret_like_keys(self, key: str) -> None:
+        assert mod.looks_like_secret_key(key) is True
+
+    @pytest.mark.parametrize("key", ["max_tokens", "top_p", "temperature", "base_url", "model", "monkey", "token_budget", "keyframe"])
+    def test_ordinary_keys(self, key: str) -> None:
+        assert mod.looks_like_secret_key(key) is False
+
+    def test_find_is_recursive_and_reports_paths(self) -> None:
+        value = {"a": {"api_key": 1, "b": [{"password": 2}], "max_tokens": 3}, "description": {"nested": {"token": "x"}}}
+        assert mod.find_secret_keys(value) == ["a.api_key", "a.b[0].password"]
+
+    def test_assert_raises_without_values(self) -> None:
+        with pytest.raises(InvalidInput) as exc:
+            mod.assert_no_secret_keys({"extra": {"api_key": "super-secret-value"}}, what="审计")
+        assert exc.value.details == {"fields": ["extra.api_key"]}
+        assert "super-secret-value" not in str(exc.value.details)
+        mod.assert_no_secret_keys({"max_tokens": 10}, what="审计")
+
+
+class TestScrub:
+    def test_replaces_known_secret_values(self) -> None:
+        assert mod.scrub("Authorization: Bearer abcd1234efgh failed", ["abcd1234efgh"]) == "Authorization: Bearer *** failed"
+        assert mod.scrub("no match here", ["zzzz"]) == "no match here"
+
+    def test_short_or_empty_secrets_are_ignored(self) -> None:
+        assert mod.scrub("abc def", ["abc", "", None]) == "abc def"
+        assert mod.scrub(None, ["abcd1234"]) is None
+
+    def test_validation_error_redaction_has_no_input(self) -> None:
+        class M(BaseModel):
+            n: int
+
+        with pytest.raises(ValidationError) as exc:
+            M(n="hunter2")
+        text = mod.redact_error(exc.value)
+        assert "n:" in text and "hunter2" not in text
+
+    def test_redact_error_scrubs_secrets_from_messages(self) -> None:
+        try:
+            raise RuntimeError("bad key sk-live-12345678")
+        except RuntimeError as exc:
+            assert mod.redact_error(exc, ["sk-live-12345678"]) == "RuntimeError: bad key ***"
+
+
+def test_uses_the_same_master_key_as_user_channel_crypto(master_key: str) -> None:
+    """与用户渠道凭据共用 CREDENTIAL_ENCRYPTION_KEY：这里加密的，auth.crypto 能解。"""
+    from app.gateway.auth.crypto import CredentialEncryption
+
+    enc = mod.encrypt_secret("shared-key-material")
+    assert CredentialEncryption().decrypt(enc) == "shared-key-material"
