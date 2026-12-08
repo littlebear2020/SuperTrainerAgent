@@ -60,8 +60,8 @@ def get_available_tools(
     config = app_config or get_app_config()
     tool_configs = [tool for tool in config.tools if groups is None or tool.group in groups]
     # model-config：运行时名册取自库时，搜索 / 抓取与识别工具由名册里的绑定提供（app 侧注入，见
-    # ``registry_overlay.registry_tools``）。挂上来的工具按名字顶掉 ``tools`` 段里的同名工具，别的照常；
-    # 没注入（CLI / 回滚 / 名册 degraded）时是空，``tools`` 段原样加载
+    # ``registry_overlay.registry_tools``）。挂上来的工具按名字顶掉所有同名的工具——``tools`` 段里的在加载前
+    # 让位，内置 / MCP / ACP 的在去重时让位；没注入（CLI / 回滚 / 名册 degraded）时是空，``tools`` 段原样加载
     mounted = registry_tools(groups)
     taken = {tool.name for tool in mounted}
     if taken:
@@ -169,13 +169,14 @@ def get_available_tools(
     # built-ins, MCP tools, and ACP tools.  Duplicate names cause the LLM to
     # receive ambiguous or concatenated function schemas (issue #1803).
     all_tools = mounted + loaded_tools + builtin_tools + mcp_tools + acp_tools
-    seen_names: set[str] = set()
-    unique_tools: list[BaseTool] = []
-    for t in all_tools:
+    # 名册挂上来的工具排在最前、按名字接管同名的内置 / MCP / ACP 工具：有意接管，不算「重复注册」
+    seen_names: set[str] = set(taken)
+    unique_tools: list[BaseTool] = list(mounted)
+    for t in all_tools[len(mounted) :]:
         if t.name not in seen_names:
             unique_tools.append(t)
             seen_names.add(t.name)
-        else:
+        elif t.name not in taken:
             logger.warning(
                 "Duplicate tool name %r detected and skipped — check your config.yaml and MCP server registrations (issue #1803).",
                 t.name,
