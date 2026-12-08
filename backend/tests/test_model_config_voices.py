@@ -415,6 +415,21 @@ async def test_doubao_and_clone_voices_still_go_through_the_original_path(store:
     assert _StubTTS.calls == [] and await _rows(ExternalApiCallRow) == []
 
 
+@pytest.mark.asyncio
+async def test_forwarding_does_not_add_arguments_the_caller_did_not_pass(seeded: AppConfig, clock_app: FastAPI, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """既有用例与 conftest 用窄签名的桩打在 orchestration.tts.synthesize 上：没传的可选参数不往下传，桩照常生效（全量门禁抓到：多传 section_id / emotion 让 12 条用例转红）。"""
+    await _start(seeded, clock_app)
+
+    async def narrow(text, *, voice_id, speed, output_path):
+        return orchestration_tts.TTSResult(audio_path=output_path, srt="", duration=0.2)
+
+    monkeypatch.setattr(orchestration_tts, "synthesize", narrow)
+
+    result = await tts_bridge.synthesize("你好", voice_id="doubao:zh_female_vv_uranus_bigtts", output_path=str(tmp_path / "a.mp3"))
+
+    assert result.duration == 0.2, "窄签名的桩接得住：桥只转发调用点传了的参数"
+
+
 def test_the_video_pipeline_synthesizes_through_the_bridge() -> None:
     """service 的三处合成入口都换成桥：留一处直连 orchestration.tts，渠道音色到了那里就是「不支持的音色 ID」。"""
     import inspect
