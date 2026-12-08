@@ -779,7 +779,15 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         if (located === "gone") {
           return json(route, 409, { detail: FRAME_GONE_DETAIL });
         }
-        if (storyboard?.frames && located) {
+        // 与后端同口径：不带头且 index 越界 → 400（修前回 200 + 原 storyboard，前端的 4xx 处理在 e2e 里成了盲区）
+        if (!located) {
+          return json(route, 400, {
+            detail: `frame_index ${frameIndex} out of range (0-${
+              (storyboard?.frames?.length ?? 1) - 1
+            })`,
+          });
+        }
+        if (storyboard?.frames) {
           const target = located;
           storyboard.frames = storyboard.frames.map((frame) =>
             frame === target ? { ...frame, ...updates } : frame,
@@ -788,10 +796,7 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         return json(route, 200, {
           storyboard,
           updated: Object.fromEntries(
-            Object.keys(updates).map((key) => [
-              String(located?.index ?? frameIndex),
-              key,
-            ]),
+            Object.keys(updates).map((key) => [String(located.index), key]),
           ),
         });
       }
@@ -809,7 +814,11 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         if (located === "gone") {
           return json(route, 409, { detail: FRAME_GONE_DETAIL });
         }
-        if (storyboard?.frames && located) {
+        // 与后端同口径：不带头且 index 越界 → 400（修前回 200 "deleted" 假成功）
+        if (!located) {
+          return json(route, 400, { detail: "Invalid frame index" });
+        }
+        if (storyboard?.frames) {
           const target = located;
           storyboard.frames = storyboard.frames
             .filter((frame) => frame !== target)
@@ -1001,15 +1010,17 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
           });
         }
         const frameIndex = Number(suffix.split("/")[1]);
-        if (
-          !Number.isInteger(frameIndex) ||
-          !storyboard.frames.some((f) => f.index === frameIndex)
-        ) {
+        // 与后端同口径：带 X-Frame-Id → 按帧 id 定位（过期页面上这一帧已不在 → 409 固定文案）；不带头且越界 → 400
+        const located = locateFrame(route, storyboard, frameIndex);
+        if (located === "gone") {
+          return json(route, 409, { detail: FRAME_GONE_DETAIL });
+        }
+        if (!Number.isInteger(frameIndex) || !located) {
           return json(route, 400, {
             detail: `frame_index ${frameIndex} out of range (0-${storyboard.frames.length - 1})`,
           });
         }
-        const frame = storyboard.frames.find((f) => f.index === frameIndex);
+        const frame = located;
         const dismissable =
           frame?.regen_state === "error" &&
           frame.regen_failed_stage === "visual" &&
@@ -1033,10 +1044,10 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
             : f,
         );
         // 放弃后帧回到干净状态：尚未消费的排队终态作废
-        regenQueue.delete(`${taskId}:${frameIndex}`);
+        regenQueue.delete(`${taskId}:${frame.index}`);
         return json(route, 200, {
           status: "dismissed",
-          frame_index: frameIndex,
+          frame_index: frame.index,
         });
       }
 
@@ -1070,22 +1081,35 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         });
         const frameIndex = Number(suffix.split("/")[1]);
         const storyboard = storyboards.get(taskId);
-        if (storyboard?.frames) {
-          storyboard.frames = storyboard.frames.map((frame) =>
-            frame.index === frameIndex
-              ? {
-                  ...frame,
-                  visual_url: null,
-                  local_visual_path: `visuals/frame_${String(frameIndex).padStart(3, "0")}.jpg`,
-                  visual_type: "image",
-                }
-              : frame,
-          );
+        if (!storyboard?.frames) {
+          return json(route, 404, {
+            detail: "Storyboard not found for this task",
+          });
         }
-        return json(route, 200, {
-          ok: true,
-          path: `visuals/frame_${String(frameIndex).padStart(3, "0")}.jpg`,
-        });
+        // 与后端同口径：带 X-Frame-Id → 按帧 id 定位（过期页面上这一帧已不在 → 409 固定文案，不会替换到
+        // 挪到这个位置上的别的帧）；不带头且越界 → 404
+        const located = locateFrame(route, storyboard, frameIndex);
+        if (located === "gone") {
+          return json(route, 409, { detail: FRAME_GONE_DETAIL });
+        }
+        if (!located) {
+          return json(route, 404, {
+            detail: `Frame ${frameIndex} not found (0-${storyboard.frames.length - 1})`,
+          });
+        }
+        const target = located;
+        const storedPath = `visuals/frame_${String(target.index).padStart(3, "0")}.jpg`;
+        storyboard.frames = storyboard.frames.map((frame) =>
+          frame === target
+            ? {
+                ...frame,
+                visual_url: null,
+                local_visual_path: storedPath,
+                visual_type: "image",
+              }
+            : frame,
+        );
+        return json(route, 200, { ok: true, path: storedPath });
       }
 
       if (suffix === "storyboard/config" && method === "PUT") {
@@ -1104,8 +1128,21 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         };
         const storyboard = storyboards.get(taskId);
         if (storyboard?.frames) {
+          const n = storyboard.frames.length;
+          const movedId = route.request().headers()["x-frame-id"];
+          // 与后端同口径：to 越界（或不带头时 from 越界）→ 400
+          if (body.to_index > n || (!movedId && body.from_index >= n)) {
+            return json(route, 400, { detail: `Index out of range (0-${n})` });
+          }
+          // 带 X-Frame-Id（= 被移动的那一帧）→ 按它当前所在位置移动；盘上没有 → 409 固定文案（过期页面）
+          const from = movedId
+            ? storyboard.frames.findIndex((frame) => frame.id === movedId)
+            : body.from_index;
+          if (from < 0) {
+            return json(route, 409, { detail: FRAME_GONE_DETAIL });
+          }
           const frames = [...storyboard.frames];
-          const [moved] = frames.splice(body.from_index, 1);
+          const [moved] = frames.splice(from, 1);
           if (moved) frames.splice(body.to_index, 0, moved);
           storyboard.frames = frames.map((frame, index) => ({
             ...frame,
