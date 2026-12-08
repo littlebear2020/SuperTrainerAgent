@@ -112,7 +112,7 @@ export interface MockPreviewOutcome {
 
 /** mock 的 regenerate 202 响应体（与后端 §3.3 同形：status / op_id / round / started_at / mode）。 */
 export interface MockRegenAccepted {
-  status: string;
+  status: "started" | "already_running" | "replayed";
   op_id: string;
   round: number | null;
   started_at: string | null;
@@ -701,6 +701,36 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
     storyboard.frames?.forEach((frame, i) => {
       frame.id ??= mockFrameId(i);
     });
+    // 在途登记跟着盘面走：替换之后盘上已经找不到、或已不是那一轮 running 的帧，它的在途登记与排队终态
+    // 一并作废——用例在途期间重写夹具后，同一帧 id 的 POST 会被旧登记判成 already_running / replayed，
+    // 永远不开轮。仍是那一轮 running 的帧（在途期间删了别的帧）原样保留，跟踪不串。
+    const framesById = new Map(
+      (storyboard.frames ?? []).map((frame) => [frame.id, frame] as const),
+    );
+    for (const key of regenInflight.keys()) {
+      if (!key.startsWith(`${taskId}:`)) continue;
+      const frame = framesById.get(key.slice(taskId.length + 1));
+      if (
+        frame?.regen_state === "running" &&
+        frame.regen_op_id === regenInflight.get(key)?.opId
+      ) {
+        continue;
+      }
+      regenInflight.delete(key);
+      regenQueue.delete(key);
+    }
+    for (const key of previewInflight.keys()) {
+      if (!key.startsWith(`${taskId}:`)) continue;
+      const frame = framesById.get(key.slice(taskId.length + 1));
+      if (
+        frame?.preview_state === "running" &&
+        frame.preview_op_id === previewInflight.get(key)?.opId
+      ) {
+        continue;
+      }
+      previewInflight.delete(key);
+      previewQueue.delete(key);
+    }
     storyboards.set(taskId, storyboard);
   }
 
@@ -1114,7 +1144,7 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         const key = headers["idempotency-key"];
         // 受理被拒（非 202）：这一帧上尚未绑定的排队终态作废（见 abandonUnboundOutcome）。被拒的请求
         // 寻址的是哪一帧：带 X-Frame-Id 的按 id；不带头（旧客户端口径）的按路径下标在盘面上找
-        const reject = (status: number, body: unknown) => {
+        const reject = (status: number, responseBody: unknown) => {
           abandonUnboundOutcome(
             regenQueue,
             taskId,
@@ -1126,7 +1156,7 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
                 )?.id ??
               null,
           );
-          return json(route, status, body);
+          return json(route, status, responseBody);
         };
         const mode = body?.mode ?? "all";
         frameRegenRequests.push({
@@ -1291,7 +1321,7 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         const key = headers["idempotency-key"];
         // 受理被拒（非 202）：这一帧上尚未绑定的排队终态作废（见 abandonUnboundOutcome）。被拒的请求
         // 寻址的是哪一帧：带 X-Frame-Id 的按 id；不带头（旧客户端口径）的按路径下标在盘面上找
-        const reject = (status: number, body: unknown) => {
+        const reject = (status: number, responseBody: unknown) => {
           abandonUnboundOutcome(
             previewQueue,
             taskId,
@@ -1303,7 +1333,7 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
                 )?.id ??
               null,
           );
-          return json(route, status, body);
+          return json(route, status, responseBody);
         };
         framePreviewRequests.push({
           method,

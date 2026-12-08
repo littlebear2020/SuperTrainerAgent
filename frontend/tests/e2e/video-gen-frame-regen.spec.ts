@@ -745,15 +745,24 @@ async function callApi(
   );
 }
 
-test("mock 自证：POST 被拒前排队的终态随拒绝作废，不落到之后的轮次上（重生 / 预览）", async ({
+test("mock 自证：排队终态与在途登记只属于它们的那一轮（被拒的 POST、整盘替换之后都不落到新轮次上）", async ({
   page,
 }) => {
   const mock = mockVideoAPI(page);
+  // 十几次直接 fetch 的自证：机器负载高时（并发 + 别的会话）留足预算
+  test.setTimeout(90_000);
   seedReadyTask(mock);
   const frames = [frame(0), frame(1)];
   seedStoryboard(mock, "ai_image", frames);
-  // 任意同源页面即可：直接 fetch 不经过 UI，页面自身的轮询不参与（轮询次数才可控）
-  await page.goto("/");
+  // 任意同源页面即可：直接 fetch 不经过 UI。这里由路由直接回一页空文档——不加载应用（落地页在并发 /
+  // 机器负载高时要十几秒，会把用例的 30 秒预算耗光），页面自身的轮询也不参与，轮询次数才可控
+  await page.route("**/mock-self-check", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: "<!doctype html><title>mock</title>",
+    }),
+  );
+  await page.goto("/mock-self-check");
   const framesOf = (json: unknown) =>
     (json as { frames: Array<Record<string, unknown>> }).frames;
   const storyboardPath = `/api/video/tasks/${TASK_ID}/storyboard`;
@@ -808,6 +817,36 @@ test("mock 自证：POST 被拒前排队的终态随拒绝作废，不落到之�
       preview_op_id: "pv-after-reject",
     });
   }
+
+  // 整盘替换：在途登记跟着盘面走。用例在途期间重写夹具（帧 id 按位置补、还是同一批，状态回到空闲）之后，
+  // 同一帧的 POST 必须重新开轮——旧登记留着会把它判成 already_running / replayed，永远不写 running
+  const reseeded = [frame(0), frame(1)];
+  mock.upsertStoryboard(TASK_ID, storyboardFor("ai_image", reseeded));
+  const reopened = await callApi(page, "POST", regenPath, {
+    headers: {
+      "X-Frame-Id": reseeded[FRAME]?.id ?? "",
+      "Idempotency-Key": "op-after-reseed",
+    },
+    body: { mode: "all" },
+  });
+  expect(reopened.status).toBe(202);
+  expect(reopened.json).toMatchObject({
+    status: "started",
+    op_id: "op-after-reseed",
+    round: 1,
+  });
+  const previewReopened = await callApi(page, "POST", previewPath, {
+    headers: {
+      "X-Frame-Id": reseeded[0]?.id ?? "",
+      "Idempotency-Key": "pv-after-reseed",
+    },
+  });
+  expect(previewReopened.status).toBe(202);
+  expect(previewReopened.json).toMatchObject({
+    status: "started",
+    op_id: "pv-after-reseed",
+    round: 1,
+  });
 });
 
 /** 记录页面生命周期内插入过的重生提示条目：toast 会自动消失（假时钟下更快），按 sonner
