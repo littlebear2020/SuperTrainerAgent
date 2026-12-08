@@ -1,11 +1,11 @@
 # 管理员端「八能力多渠道模型配置」（model-config）changelog
 
-> **状态**：执行中（批次 1a 已实现，PR #105 评审中——正式评审第 1–3 轮与推送后的第 4 轮已处置，待合入；批次 1b 已实现、待开 PR；2 / 3 / 4 未完成。执行计划 `docs/plans/pending/2026-12-08-model-config-plan.md`；未部署、未调用付费 API、未跑 live）。
+> **状态**：执行中（批次 1a 已合入 main——PR #105，2026-12-09；批次 1b 已实现、全量门禁通过，PR 待开；2 / 3 / 4 未完成。执行计划 `docs/plans/pending/2026-12-08-model-config-plan.md`；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：
 > - 做了什么：①（1a）模型渠道 / 渠道凭据 / 能力绑定三张表（外加审计、baseline、版本戳表）与幂等迁移；store / secrets / 引用点枚举 / 探针 / 首启 seed；管理员 API 19 个端点；控制台「模型渠道」「能力配置」两个管理员页签。②（1b）harness 侧名册 overlay 与绑定级回退、库 → 运行时名册的物化层、名册时钟（首版快照在 lifespan `yield` 之前 await，之后每 3 秒对一次版本戳）、`/api/models` 的 `registry_source` 三态。
 > - 关键决策：不提供硬删（DELETE = 停用）；系统默认强制 `models[0]`；快照整体成功或整体拒绝，首发失败显式降级（`yaml-degraded`）而不是启动失败；`MODEL_REGISTRY_SOURCE=yaml` 是回滚开关不是故障；探针不写成本账本；参数表单由后端导出的 JSON Schema 驱动。
 > - 影响面：1a 零运行时影响；**1b 之后运行时名册从「只读 yaml」变成「读库」**（首启 seed 的名册与 yaml 同序同键），合入并部署后默认生效；生图 / 生视频改完要重启。
-> - 验证：后端 model-config 十一套 304 条（行为级 6 条，含真实 lifespan、真实轮询周期、真实 provider 客户端）、前端控制台 212 条；全量门禁与各轮评审处置见「验收记录」与对应小节；付费调用 0 笔——**live 未执行**（本机没有任何可用密钥），用例已写好、opt-in。
+> - 验证：后端 model-config 十一套 303 条 + 端到端 1 条（行为级 6 条，含真实 lifespan、真实轮询周期、真实 provider 客户端）、前端控制台 212 条；全量门禁与各轮评审处置见「验收记录」与对应小节；付费调用 0 笔——**live 未执行**（本机没有任何可用密钥），用例已写好、opt-in。
 
 ## 批次 1a：底座
 
@@ -218,6 +218,8 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 
 对应提交：`1fa3c970`（名字规则）、`6cbc01f9`（密钥段与末四位）、`1fd9e78e`（探活限流）、`5e390d43`（系统默认开关）、`2bad504d`（切预设）。
 
+**合入**：第 4 轮的修复推送后，自动评审没有再提意见；CI 全绿（首轮 `frontend-unit-tests` 红在一条不在本 PR diff 里的时序抖动用例，重跑通过，已登记 backlog）。2026-12-09 PR #105 以 rebase 方式合入 main，合入后 head 为 `71f46c1b`；远程与本地分支已删。
+
 ### RED 清单
 
 - 迁移 / schemas / secrets / refs / store / seed / 路由：先写用例、确认红了再实现。路由测试首跑是收集错误（模块尚不存在），实现后转绿（现 67 条）。
@@ -233,7 +235,7 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 
 ## 批次 1b：物化层
 
-> **状态**：已实现，本地门禁通过；待批次 1a（PR #105）合入后 rebase 到 main 开 PR（draft → ready）。
+> **状态**：已实现，全量门禁通过；已 rebase 到 main `71f46c1b`（批次 1a 合入后的 head），PR 待开（draft → ready）。
 > **TL;DR**：
 > - 做了什么：harness 侧的名册 overlay 挂点与对话模型的绑定级回退包裹层；库 → 运行时名册的物化层；名册时钟（lifespan 里 `yield` 之前 await 首版快照，之后每 3 秒对一次版本戳）；`/api/models` 与管理端名册状态带 `registry_source` 三态与失败原因；两条写入口守卫；管理页顶部摆出时钟状态。
 > - 关键决策：快照整体成功或整体拒绝；首发构建失败显式降级（`yaml-degraded`）而不是启动失败；`MODEL_REGISTRY_SOURCE=yaml` 是回滚开关、不算故障；生图 / 生视频只在启动时物化，改完要重启。
@@ -291,7 +293,7 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 37. **对话模型的顺序 = 系统默认在前，其余按绑定优先级；渠道的 `sort_order` 不参与**。渠道排序是给渠道列表看的；名册的顺序决定「隐式默认之后的备选次序」，跟着绑定走才与管理台里能力面板的上下移一致。
 38. **yaml 条目的 `api_key` 只在渠道一条凭据都没有时回落**。渠道有凭据但解析不出来（env 未设置、主密钥换过）是故障，这时回落等于把配错的凭据悄悄换成旧的；seed 不复制 yaml 明文 key，这类模型升级后才不至于掉出可用名册。
 39. **生图 / 生视频只在启动时物化**：`VideoGenConfig` 是一个网关一组 key / 端点，provider registry 在启动时折好；库里的相关改动之后只标记「待重启」，不做热生效。
-40. **回退只走一跳、只在没吐出输出前触发**：与 LLM 错误处理中间件的口径一致（半截输出之后换模型，用户会看到拼接的答案）；互指不会成环。
+40. **回退只走一跳、只在没吐出输出前触发**：与 LLM 错误处理中间件的口径一致（半截输出之后换模型，用户会看到拼接的答案）；互指不会成环。「吐出输出」按「是否已经向下游交出过分片」判——流式响应的第一片往往只有 role、没有正文，这一片也算，之后出错不切换（保守：宁可让既有的错误处理兜底，也不冒险拼接）。带工具调用时回退沿用主模型类转换后的工具形态，跨协议族（OpenAI 兼容 ↔ Claude 之类）的回退目标在带工具时不保证可用——回退失败原样抛出，交给错误处理中间件。
 41. **overlay 的缓存按对象身份**（基线配置与快照都是 `is` 比较）：快照是不可变的、每次重建都是新对象，身份相同即内容相同，省掉逐条比对。
 42. **「实际 run」的口径**：run 路径上的模型解析（`make_lead_agent` 读 overlay 之后的 `get_app_config()`）+ 真实 provider 客户端的真实 HTTP 调用 + 真实的 agent 图；工具与中间件打桩——它们与「名册从哪来」无关。
 43. **拿不到密钥时用进程内假上游守住同一条路径**：本机没有 `.env`、shell 里没有任何模型 API key、`config.yaml` 的 `$QIHU_API_KEY` 在本机解析不出来，付费 live 无法执行；不去翻密钥文件，改为写一条默认运行的端到端用例（只把上游换成假的），live 用例写好、opt-in。
@@ -379,8 +381,20 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 - 既有控制台套件 `tests/unit/core/console` + `tests/unit/components/workspace/console` → `Test Files 18 passed (18)` / `Tests 209 passed (209)`
 - 前端全量 `cd frontend && pnpm exec vitest run` → `Test Files 336 passed (336)` / `Tests 2828 passed (2828)`
 - 根 `make check` → 退出码 0：eslint `✖ 120 problems (0 errors, 120 warnings)`（warning 数不变）、`All matched files use Prettier code style!`、knip 无未用导出、`i18n key 存活检测通过：928 个叶子全活。`（本轮没有新增 key）、`OK 仓库治理约定全过`
+**批次 1b**（在 rebase 到 main `71f46c1b` 之后跑，2026-12-09）
 
-付费调用 → 0 笔
+- 后端定向（`cd backend && CI=true PYTHONPATH=. uv run --no-sync pytest <文件> -q -p no:cacheprovider`）
+  - model-config 十一套合跑（1a 的七套 + `test_model_config_materialize.py` + `test_model_config_registry_clock.py` + `test_registry_overlay.py`）→ `303 passed`（materialize 24、registry_clock 14、registry_overlay 17、router 75 = 1a 的 72 + 3 条 lifespan 行为级）
+  - `tests/test_model_config_run_e2e.py` → `1 passed in 3.86s`（不改 `POLL_SECONDS`：写库后一个真实轮询周期内 `/api/models` 可见）
+  - `tests/test_model_config_live.py` → `1 skipped`（未设 `RUN_LIVE=1`）；只设 `RUN_LIVE=1`、缺 `MC_LIVE_*` → `SKIPPED [1] … are not all set`；按 `test-fast` 的选择条件（`-m "not slow and not e2e and not live"`）→ `1 skipped, 1 deselected`
+  - 变异检查：把 run 改成要 seed 的那条模型 → `AssertionError: 用的是管理员存进库里的那条加密凭据`（红在鉴权头），还原后 `1 passed`
+- 前端定向 `tests/unit/components/workspace/console` + `tests/unit/core/console` → `Test Files 18 passed (18)` / `Tests 212 passed (212)`
+- 后端全量 `cd backend && make test` → `11546 passed, 106 skipped, 636 warnings in 77.63s (0:01:17)`，退出码 0（比 1a 多 61 passed、多 1 skipped——那 1 个 skipped 就是 opt-in 的 live 用例）
+- 前端全量 `cd frontend && pnpm exec vitest run` → `Test Files 336 passed (336)` / `Tests 2831 passed (2831)`
+- 根 `make check` → 退出码 0：eslint `✖ 120 problems (0 errors, 120 warnings)`（warning 数不变）、`All matched files use Prettier code style!`、knip 无未用导出、`i18n key 存活检测通过：932 个叶子全活。`（+4：`mcRegistryErrorDetail`、`mcRegistryStale`、`mcMaterializeWarnings`、`mcMediaRestartPending`）、`OK 仓库治理约定全过`
+- 路径审计（`git diff --name-only origin/main...HEAD`）→ 29 个文件全部落在计划的 allow 内；ban 清单与 vendored 区零触碰
+
+付费调用 → 0 笔（1a、1b 都是）
 
 ## 未验证 / 待部署验证
 
