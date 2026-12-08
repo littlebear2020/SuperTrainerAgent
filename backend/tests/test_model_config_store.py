@@ -405,6 +405,18 @@ async def test_first_enabled_llm_binding_becomes_system_default(store: ModelConf
     assert [change["is_system_default"][1] for change in created[::-1]] == [False, True, False], "审计记下「这条是作为系统默认建出来的」"
 
 
+@pytest.mark.asyncio
+async def test_enabling_the_only_llm_binding_makes_it_the_default(store: ModelConfigStore) -> None:
+    """「保存后探活」流程：先按停用建出来，探活通过再启用——启用这一步同样要补上系统默认。"""
+    channel = await _channel(store)
+    off = await _llm(store, channel, "a", "up-a", enabled=False)
+    assert off["is_system_default"] is False
+    enabled = await store.update_binding(off["id"], version=off["version"], patch={"enabled": True}, config=_config())
+    assert enabled["enabled"] is True and enabled["is_system_default"] is True
+    later = await _llm(store, channel, "b", "up-b")
+    assert later["is_system_default"] is False, "已有默认时后启用的不抢"
+
+
 # ---------------------------------------------------------------------------
 # 停用守卫
 # ---------------------------------------------------------------------------

@@ -739,6 +739,10 @@ class ModelConfigStore:
                     if refs:
                         raise InvalidInput("model_referenced", describe_references(refs), details={"references": [reference.as_dict() for reference in refs]})
                 await self._clear_or_block_fallback(session, row, confirm=confirm_fallback)
+            if row.capability == CAPABILITY_LLM and enabled and not row.is_system_default and not await self._has_default(session, exclude_id=row.id):
+                # 「保存后探活」是把绑定按停用建出来、通过后再启用：启用这一步同样要补上系统默认，
+                # 否则名册里会出现「有启用的对话模型却没有默认」，物化时又回落到隐式的「排最前的那条」
+                clean["is_system_default"] = True
             if row.is_system_default and not clean["is_system_default"]:
                 raise InvalidInput("system_default_required", "系统默认不能直接摘掉；请把另一条启用的对话模型绑定设为系统默认。")
             if clean["is_system_default"] and not row.is_system_default:
