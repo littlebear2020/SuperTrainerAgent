@@ -508,11 +508,36 @@ def _locate_frame(data: dict, frame_index: int, frame_id: str | None) -> dict | 
     return next((f for f in data.get("frames", []) if isinstance(f, dict) and f.get("index") == frame_index), None)
 
 
+def _disk_index(frame: dict, fallback: int | None) -> int | None:
+    """帧在盘上的当前 ``index``；缺失 / 非整数时退回 ``fallback``。**0 是合法 index**——不能用 ``index or x`` 判，
+    那会把第 0 位当成假值回落到过期页面的路径 index（PR #100 评审第 1 轮）。"""
+    idx = frame.get("index")
+    return idx if isinstance(idx, int) and not isinstance(idx, bool) else fallback
+
+
+def _required_index(frame: dict, frame_id: str) -> int:
+    """按 id 定位到的帧必须带整数 ``index``：没有就不替它猜 0——后续按 index 记的状态（dirty / pending / 文件名）
+    会落到别的帧上。"""
+    idx = _disk_index(frame, None)
+    if idx is None:
+        raise FrameGoneError(f"frame {frame_id} has no index")
+    return idx
+
+
 def _terminal_write_allowed(frame: dict, channel: str, op_id: str) -> bool:
-    """终态写入守卫②（帧身份计划 §3.4 / D5）：帧上 ``<ch>_op_id`` 存在且不等于本轮 → 不写（被更新的一轮取代）；
-    **缺失 → 继续**——整文件写盘会抹掉这些原始键（D17），按「不符」处理会让付费结果被静默丢弃。"""
+    """终态写入守卫②（帧身份计划 §3.4 / D5）：帧上记着**别的**轮的 ``<ch>_op_id``，且那一轮仍在途（状态 running、
+    未过 10 分钟折算线）→ 不写（被更新的一轮取代）。其余一律继续：
+
+    - 帧上 op_id **缺失 → 继续**：整文件写盘会抹掉这些原始键（D17），按「不符」处理会让付费结果被静默丢弃；
+    - 帧上残留**已结束**的旧轮 op_id → 继续（PR #100 评审第 1 轮修正）：单帧预览失败 / 本地化失败都会把那一轮的
+      op_id 留在帧上，而批量预览不写 running、不在帧上占位——重试这类帧时本轮 op_id 与帧上不同是常态，
+      按「不符即不写」会让付费结果被丢弃、连错误都不写，这一帧永远出不了图。崩溃滞留的 running 同理：
+      过了折算线就不算在途。
+    """
     current = frame.get(f"{channel}_op_id")
-    return current is None or current == op_id
+    if current is None or current == op_id:
+        return True
+    return not (frame.get(f"{channel}_state") == "running" and not _frame_state_is_stale(frame, f"{channel}_state", f"{channel}_state_at"))
 
 
 def validate_frame_previewable(task_dir: Path, frame_index: int, frame_id: str | None = None) -> None:
@@ -2298,7 +2323,11 @@ class VideoGenService(BaseTaskService):
                     logger.info("regenerate-audio: frame %s skipped — unresolved %s regen error (task %s); retry that stage or dismiss first", frame.index, _unresolved, task_id)
                     continue
                 _fid = frame.id
-                _op = op_ids[_fid]
+                _op = op_ids.get(_fid)
+                if _op is None:
+                    # 帧表被入口快照之外的写入整表替换过（worker 侧重写）：兜底开一轮并留痕，不让整批配音在这里 KeyError
+                    _op = uuid.uuid4().hex
+                    logger.warning("regenerate-audio: frame %s (%s) not in the entry op-id snapshot; generated a new op id (task %s)", frame.index, _fid, task_id)
                 await self._set_regen_state(task_dir, _fid, "running", op_id=_op)
                 try:
                     await _synth_frame_cas(ctx, frame)
@@ -4798,7 +4827,7 @@ class VideoGenService(BaseTaskService):
         frame = find_frame_by_id(raw, frame_id) if isinstance(raw, dict) else None
         if frame is None:
             raise FrameGoneError(f"frame {frame_id} not found in storyboard")
-        return int(frame.get("index") or 0)
+        return _required_index(frame, frame_id)
 
     async def _generate_frame_preview(self, task_id: str, frame_id: str, user_id: str, *, op_id: str) -> str | None:
         """生成单帧预览图（draft 阶段视觉感知）。调 ai_image provider 用 image_prompt 生图，
@@ -4869,7 +4898,7 @@ class VideoGenService(BaseTaskService):
             if frame is None or raw_frame is None:
                 # 排队期间目标帧被删：不调 Provider（修前按 index 重读会拿挪过来的邻帧的提示词去生成）。
                 raise FrameGoneError(f"frame {frame_id} deleted while queued")
-            frame_index = int(raw_frame.get("index") or 0)
+            frame_index = _required_index(raw_frame, frame_id)
             # 重读后重新保证三条可预览语义（帧存在 / 当前 image_prompt 非空 / 非用户上传素材）：排队期间
             # 可能已变。重跑两道守卫（各自读盘，文案与入口一致）——只重跑上传守卫不够：排队期间 image_prompt
             # 可能被清空（PUT 对它没有非空校验），否则会以空提示词调用付费 Provider，而提交指纹取自重读之后、
@@ -4943,6 +4972,7 @@ class VideoGenService(BaseTaskService):
         _localize_failed = _local_rel is None
         superseded: list[str | None] = [None]
         _old_local: list[str | None] = [None]
+        _applied_index: list[int | None] = [None]  # 提交时该帧在盘上的 index（标 dirty 用）
 
         def _updater(data: dict) -> None:
             # 终态写入守卫（帧身份计划 §3.4）：① 按 id 找不到该帧 → 不写（修前按 index 会写到挪过来的邻帧上）；
@@ -4978,6 +5008,7 @@ class VideoGenService(BaseTaskService):
             disk["preview_state"] = "done"
             disk["preview_state_at"] = datetime.now(UTC).isoformat()
             disk["preview_op_id"] = op_id
+            _applied_index[0] = _disk_index(disk, None)
 
         def _unlink_localized() -> None:
             if not _local_rel:
@@ -5020,8 +5051,10 @@ class VideoGenService(BaseTaskService):
         # H3: ready/failed 态的预览就是「换图」——标 dirty 让「重新合成」增量带入成片。
         # draft 态不标（首渲走全量，无 segment 可增量；标了只会泄漏成无谓增量）。
         # getattr 容错：真实 Task 行必有 status；手搓 stub（SimpleNamespace）可能缺。
-        if getattr(task, "status", None) in ("ready", "failed"):
-            await self.repo.add_dirty_frame(task_id, frame_index)
+        if getattr(task, "status", None) in ("ready", "failed") and _applied_index[0] is not None:
+            # dirty 用提交时该帧在盘上的 index（updater 内取）：进并发闸时读到的 index 是生成 / 本地化之前的快照，
+            # 期间帧表变过就会把脏帧标记打到挪过来的邻帧上（PR #100 评审第 1 轮）
+            await self.repo.add_dirty_frame(task_id, _applied_index[0])
         return url
 
     async def _write_preview_error(self, task_id: str, frame_id: str, user_id: str, exc: Exception, *, op_id: str) -> None:

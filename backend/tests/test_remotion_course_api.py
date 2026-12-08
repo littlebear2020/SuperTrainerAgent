@@ -63,10 +63,9 @@ def _put_app(tmp_path, *, task_type="remotion_course", task_status="draft", fram
     task_dir = storage_root / _TEST_USER / "tasks" / "vg_put1"
     task_dir.mkdir(parents=True, exist_ok=True)
     frames = frames if frames is not None else [{"index": 0, "narration": "旁白。", "layout": layout}]
-    (task_dir / "storyboard.json").write_text(
-        json.dumps({"title": "t", "config": {"video_type": task_type, "width": 1920, "height": 1080}, "frames": frames}, ensure_ascii=False),
-        encoding="utf-8",
-    )
+    _sb = {"title": "t", "config": {"video_type": task_type, "width": 1920, "height": 1080}, "frames": frames}
+    ensure_frame_ids(_sb)  # 帧身份计划：写入口的受理快照按帧 id 定位，夹具落盘即带 id
+    (task_dir / "storyboard.json").write_text(json.dumps(_sb, ensure_ascii=False), encoding="utf-8")
     mock_svc = MagicMock()
     mock_task = MagicMock()
     mock_task.status = task_status
@@ -91,7 +90,7 @@ def test_put_frame_layout_content_written(tmp_path):
     # updater 被调用且 edits 含 layout_content
     _, kwargs = client.app.state.video_gen_service._update_storyboard.call_args
     updater = client.app.state.video_gen_service._update_storyboard.call_args.args[1]
-    data = {"frames": [{"index": 0, "narration": "旁白。", "layout": "ConceptPage"}]}
+    data = {"frames": [json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))["frames"][0]]}  # 盘上那一帧（带帧 id：updater 按 id 定位）
     updater(data)
     assert data["frames"][0]["layout_content"] == {"title": "新标题", "bullets": ["要点一"]}
 
@@ -294,13 +293,13 @@ def test_reparse_non_remotion_course_404(tmp_path):
 
 def test_put_frame_visual_source_explicit_null_clears(tmp_path):
     """B3：显式 null = 取消 AI 生成（修前被 `if val is not None` 吞掉，取消端到端失效）。"""
-    client, _ = _put_app(tmp_path, frames=[{"index": 0, "narration": "旁白。", "layout": "ImageTextLeft", "visual_source": "ai_image", "image_prompt": "旧词"}])
+    client, task_dir = _put_app(tmp_path, frames=[{"index": 0, "narration": "旁白。", "layout": "ImageTextLeft", "visual_source": "ai_image", "image_prompt": "旧词"}])
     resp = client.put("/api/video/tasks/vg_put1/storyboard/frames/0", json={"visual_source": None})
     assert resp.status_code == 200, resp.text
     assert resp.json()["updated"]["visual_source"] is None
     # updater 把 None 落盘（不是只改内存响应）
     updater = client.app.state.video_gen_service._update_storyboard.call_args.args[1]
-    data = {"frames": [{"index": 0, "narration": "旁白。", "visual_source": "ai_image"}]}
+    data = {"frames": [json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))["frames"][0]]}  # 盘上那一帧（带帧 id：updater 按 id 定位）
     updater(data)
     assert data["frames"][0]["visual_source"] is None
 

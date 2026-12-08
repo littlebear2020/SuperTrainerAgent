@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.gateway._shared.task_framework.schemas import DRAFT
 from app.gateway.routers.video_gen import router
+from app.gateway.video_gen.storyboard import ensure_frame_ids
 
 # Matches the autouse conftest fixture's user_id
 _TEST_USER = "test-user-autouse"
@@ -33,6 +34,7 @@ def _make_app_with_mock(tmp_path):
             {"index": 1, "narration": "frame 1", "visual_url": "https://example.com/1.mp4"},
         ],
     }
+    ensure_frame_ids(storyboard)  # 帧身份计划：写入口的受理快照按帧 id 定位，夹具落盘即带 id
     (task_dir / "storyboard.json").write_text(json.dumps(storyboard), encoding="utf-8")
 
     mock_svc = MagicMock()

@@ -37,6 +37,10 @@ def _write_storyboard(tmp_path, task_id="vg_sub", config_extra=None):
         "config": cfg,
         "frames": [{"index": 0, "narration": "n0", "image_prompt": "p0"}],
     }
+
+    from app.gateway.video_gen.storyboard import ensure_frame_ids
+
+    ensure_frame_ids(sb)  # 帧身份计划：写入口的受理快照按帧 id 定位，夹具落盘即带 id
     (task_dir / "storyboard.json").write_text(json.dumps(sb), encoding="utf-8")
     return task_dir
 
