@@ -1,11 +1,11 @@
 # 管理员端「八能力多渠道模型配置」（model-config）changelog
 
-> **状态**：执行中（批次 1a 已实现，PR #105 评审中——正式评审第 1–3 轮已处置；1b / 2 / 3 / 4 未完成。执行计划 `docs/plans/pending/2026-12-08-model-config-plan.md`；未部署、未调用付费 API、未跑 live）。
+> **状态**：执行中（批次 1a 已实现，PR #105 评审中——正式评审第 1–3 轮与推送后的第 4 轮已处置，待合入；批次 1b 已实现、待开 PR；2 / 3 / 4 未完成。执行计划 `docs/plans/pending/2026-12-08-model-config-plan.md`；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：
-> - 做了什么：模型渠道 / 渠道凭据 / 能力绑定三张表（外加审计、baseline、版本戳表）与幂等迁移；store / secrets / 引用点枚举 / 探针 / 首启 seed；管理员 API 19 个端点；控制台「模型渠道」「能力配置」两个管理员页签。
-> - 关键决策：不提供硬删（DELETE = 停用）；首条启用的对话模型绑定自动成为系统默认；探针不写成本账本、10 秒冷却挂进程；参数表单由后端导出的 JSON Schema 驱动。
-> - 影响面：**零运行时影响**——名册仍读 `config.yaml`，库里的绑定要到批次 1b（物化层）才作用于运行时；面板顶部据 `registry_source` 明示这一点。
-> - 验证：后端 221 条 + 前端 85 条定向用例；全量门禁与各轮评审处置（本地评审、PR 正式评审第 1–3 轮）见「验收记录」与对应小节；本批付费调用 0 笔。
+> - 做了什么：①（1a）模型渠道 / 渠道凭据 / 能力绑定三张表（外加审计、baseline、版本戳表）与幂等迁移；store / secrets / 引用点枚举 / 探针 / 首启 seed；管理员 API 19 个端点；控制台「模型渠道」「能力配置」两个管理员页签。②（1b）harness 侧名册 overlay 与绑定级回退、库 → 运行时名册的物化层、名册时钟（首版快照在 lifespan `yield` 之前 await，之后每 3 秒对一次版本戳）、`/api/models` 的 `registry_source` 三态。
+> - 关键决策：不提供硬删（DELETE = 停用）；系统默认强制 `models[0]`；快照整体成功或整体拒绝，首发失败显式降级（`yaml-degraded`）而不是启动失败；`MODEL_REGISTRY_SOURCE=yaml` 是回滚开关不是故障；探针不写成本账本；参数表单由后端导出的 JSON Schema 驱动。
+> - 影响面：1a 零运行时影响；**1b 之后运行时名册从「只读 yaml」变成「读库」**（首启 seed 的名册与 yaml 同序同键），合入并部署后默认生效；生图 / 生视频改完要重启。
+> - 验证：后端 model-config 十一套 304 条（行为级 6 条，含真实 lifespan、真实轮询周期、真实 provider 客户端）、前端控制台 212 条；全量门禁与各轮评审处置见「验收记录」与对应小节；付费调用 0 笔——**live 未执行**（本机没有任何可用密钥），用例已写好、opt-in。
 
 ## 批次 1a：底座
 
@@ -231,6 +231,84 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 - 正式评审第 3 轮：后端新增 1 条、前端新增 2 条用例，首跑全红。三步流程那条红的时候回的是 `409 version_conflict`（`current_version: 2`）；新建渠道那条提交体里是 `protocol_family: ""`；密钥段那条红在 `access-key: expected true to be false`。
 - 第 4 轮：后端新增 7 个测试函数（其中 2 个是参数化的，共 15 个新用例），另有 2 条既有用例改了口径（`last4("ab")` 与 `find_secret_keys` 的路径清单），首跑 `16 failed`：密钥段 12 条全是 `assert False is True`（其中短密钥那条是 `assert 'ab' == '***'`），渠道名与工具标签两条抛 `渠道名不能为空、不能含空白` / `上游模型 / 音色 id 不能为空、不能含空白`，并发探活那条是 `只应放行一个，实际放行 4 个`；「seed 之后还能改」那条第一次红在夹具（没设 `JINA_TEST_KEY`），补上夹具后红在 `update_channel` 的 `invalid_name`。前端新增 2 条 DOM 用例，首跑 `2 failed`：预设那条 `expected 'https://api.360.cn/v1' to be 'https://ark.example/api/v3'`，默认开关那条 `expected false to be true`（`disabled`）；schema-form 那条是改口径（`x-api-key` 由「不命中」改为「命中」）。
 
+## 批次 1b：物化层
+
+> **状态**：已实现，本地门禁通过；待批次 1a（PR #105）合入后 rebase 到 main 开 PR（draft → ready）。
+> **TL;DR**：
+> - 做了什么：harness 侧的名册 overlay 挂点与对话模型的绑定级回退包裹层；库 → 运行时名册的物化层；名册时钟（lifespan 里 `yield` 之前 await 首版快照，之后每 3 秒对一次版本戳）；`/api/models` 与管理端名册状态带 `registry_source` 三态与失败原因；两条写入口守卫；管理页顶部摆出时钟状态。
+> - 关键决策：快照整体成功或整体拒绝；首发构建失败显式降级（`yaml-degraded`）而不是启动失败；`MODEL_REGISTRY_SOURCE=yaml` 是回滚开关、不算故障；生图 / 生视频只在启动时物化，改完要重启。
+> - 影响面：运行时名册从「只读 yaml」变成「读库」。合入并部署后默认生效；风险定级高。
+> - 验证：行为级 6 条——真实 lifespan 下首个请求即命中库名册、写库后按真实 3 秒周期可见、首发失败自愈、读库后重建失败沿用上一份、`registry_source` 三态经 HTTP 可断言、「加一条对话模型 → 实际 run」端到端（进程内假上游）。付费 live 用例已写、**未执行**。
+
+### 做法
+
+**harness 挂点**（`packages/harness/deerflow/config/registry_overlay.py`、`config/app_config.py`、`models/factory.py`）
+
+- 读侧唯一的入口是 `apply_overlay`，挂在 `get_app_config()` 的四条提前返回路径上；没注入 provider 时原样返回。harness 不 import app：实现由 app 层在 lifespan 里注入，停机时摘掉。
+- 叠不叠加：`ContextVar`（`push_current_app_config`）**不叠加**——run 内冻结，在途 run 不受名册变更影响；测试注入的 custom 配置、文件重载路径、显式 `reload_app_config()` **叠加**。
+- 读侧只读进程内的不可变快照，永不触库、永不 await；同一份（基线, 快照）只覆一次，返回同一个对象。
+- 对话模型的绑定级回退是 `create_chat_model` 末尾的一行钩子（`wrap_with_fallback`）：这条绑定配了回退才包一层，否则原样返回。回退只在主模型还没吐出任何输出时触发、只走一跳（经回退用到的模型不再看它自己的回退，A→B→A 不成环）；已经开始输出的流不切换；取消不被吞掉；回退也失败时原样抛出。回退模型建不起来（目标停用、类路径失效）记 error，主模型照常运行。
+
+**物化层**（`app/gateway/model_config/materialize.py`）
+
+- `build_registry_snapshot` 把渠道 / 凭据 / 绑定折成不可变的 `RegistrySnapshot`（`version`、`models`、`fallbacks`、`video_gen`、`media_restart_pending`、`warnings`）。
+- 对话模型名册：系统默认强制在 index 0（`models[0]` 是隐式默认的汇合点），其余按绑定优先级；渠道的 `sort_order` 不参与。条目 = 声明的字段 + 绑定自己存的参数 + `api_key` / `base_url`——`ModelConfig` 是 `extra="allow"`，没被 `create_chat_model` 排除的键都会上 wire，所以管理元数据一律不进条目（键集合守卫钉死）。
+- 端点取值顺序：绑定参数里的 `base_url` → 渠道默认端点 → yaml 条目里的端点。
+- 密钥取渠道启用中的凭据（env 引用解析 / 密文解密）；渠道一条凭据都没有时才回落到 yaml 条目的 key。
+- 整体拒绝的（会让 yaml 加载也失败、或让 `models[0]` 语义变样）：从没 seed、没有系统默认、注册名重复、`mode_defaults` 指不到名册里的模型或档位不符、系统默认的密钥解析不出来。只影响自己那条的：其余绑定解析不出密钥 → 不进名册 + 一条提醒。其余引用点（`summarization.model_name` 等）沿用 yaml 下的口径：加载不拦、只提醒。
+- 生图 / 生视频：折成 `VideoGenConfig` 上的字段（`SLOT_FIELDS` 与 provider registry 各分支读的属性逐项对齐，用例钉死）；`video_gen` 没启用时什么都不产出；同一个凭据字段被两条绑定写不同值时先到先得、后到的跳过并提醒；模型 id 由 provider 类写死的槽位，绑定的 `upstream_model` 不生效（不一致时提醒）。
+
+**名册时钟**（`registry_clock.py`，`app.py` lifespan 接线）
+
+- `start_registry_clock` 在 `yield` 之前 await：注入 overlay 与回退解析器 → await 首版快照 → 起轮询任务。lifespan 返回后第一个请求拿到的就是库名册，不依赖轮询时序。
+- 之后每 3 秒只读一行 `model_registry_meta.registry_version`，变了才重建；重建成功原子替换引用，读侧要么看到整份旧的、要么看到整份新的。
+- 构建失败不抛，**不选择「启动失败」**：从没成功过 → 显式进入 `yaml-degraded`、服务 yaml 基线；已有上一份 → 继续服务上一份。两种情况都把原因摆到管理页（`registry_error` / `registry_error_code`）。
+- 失败分两类：基础设施抖动（库不可用）同一个版本戳下也接着试，直到恢复；数据性的失败同一版本戳下重试也是一样的结果，等下一次写再试。启动期的 seed 失败过（当时库不可用）由时钟补种。
+- `MODEL_REGISTRY_SOURCE=yaml`：不起轮询、不叠 overlay，名册恒为 yaml 基线、不带 degraded 标记。没接 SQL 后端同理。不认识的值按 `db` 处理并告警。
+- 生图 / 生视频沿用启动快照：lifespan 在构建 provider registry 之前叠一次 `video_gen_overrides()`；之后库里的相关改动与启动快照不一致时 `media_restart_pending=true`，管理页提示「待重启」，不做假装热生效。
+- `stop_registry_clock` 对称停止：取消任务、清状态、摘掉 overlay 与回退解析器。
+
+**写入口守卫**（`store.py`，批次 1a 之上的两条）
+
+- 被引用的对话模型**改名**也拒绝（1a 只拦停用）：注册名是引用键，改名等于把引用点悬空。
+- `mode_defaults` 把某模型设为某档默认时，不能把这一档从它的可选模式里拿掉。
+
+**前端**
+
+- 管理页顶部按名册状态渲染：读库中（约 3 秒生效）；读 yaml（回滚开关或没接数据库——文案从 1a 的「暂不作用于运行时」改为说明这一点）；降级红条带原因；读库正常但最近一次重建失败单独一条并带原因；生图 / 生视频待重启；物化时跳过了哪些绑定。
+- 降级文案改成「修好下面的问题后保存一次即恢复；临时故障自动重试」——数据性的失败在同一版本戳下不会自动重试，原文案「后续会自动重试」对它不成立。
+
+**配置说明**（`config.example.yaml`：只加注释，不改 schema，不递增 `config_version`）
+
+- `models:` 上方的说明改成 1b 生效后的口径：本段降为出厂基线 + 兜底、运行时读库的节奏、运行时读 yaml 的四种情形（回滚开关 / 没接 SQL / 还没 seed / 首份构建失败）、生图 / 生视频待重启。
+
+### 计划未覆盖的实现决定
+
+33. **任何构建失败整份快照弃用**：不存在「物化了一半」的名册——运行时要么用完整的新名册、要么继续用上一份。
+34. **首发构建失败显式降级，不选择「启动失败」**：模型配置是管理员要在界面里修的东西，启动即 raise 会把管理员锁在外面。
+35. **失败分两类**：基础设施抖动（`build_failed` / `db_unavailable`）同一版本戳下接着试；数据性的失败（没有系统默认、引用悬空…）等下一次写再试，不反复刷同一条错误日志。
+36. **`MODEL_REGISTRY_SOURCE=yaml` 与「没接 SQL 后端」都报 `yaml`、不报 `yaml-degraded`**：前者是部署方的显式回滚，后者是管理台本身不可用的部署形态，都不是故障。
+37. **对话模型的顺序 = 系统默认在前，其余按绑定优先级；渠道的 `sort_order` 不参与**。渠道排序是给渠道列表看的；名册的顺序决定「隐式默认之后的备选次序」，跟着绑定走才与管理台里能力面板的上下移一致。
+38. **yaml 条目的 `api_key` 只在渠道一条凭据都没有时回落**。渠道有凭据但解析不出来（env 未设置、主密钥换过）是故障，这时回落等于把配错的凭据悄悄换成旧的；seed 不复制 yaml 明文 key，这类模型升级后才不至于掉出可用名册。
+39. **生图 / 生视频只在启动时物化**：`VideoGenConfig` 是一个网关一组 key / 端点，provider registry 在启动时折好；库里的相关改动之后只标记「待重启」，不做热生效。
+40. **回退只走一跳、只在没吐出输出前触发**：与 LLM 错误处理中间件的口径一致（半截输出之后换模型，用户会看到拼接的答案）；互指不会成环。
+41. **overlay 的缓存按对象身份**（基线配置与快照都是 `is` 比较）：快照是不可变的、每次重建都是新对象，身份相同即内容相同，省掉逐条比对。
+42. **「实际 run」的口径**：run 路径上的模型解析（`make_lead_agent` 读 overlay 之后的 `get_app_config()`）+ 真实 provider 客户端的真实 HTTP 调用 + 真实的 agent 图；工具与中间件打桩——它们与「名册从哪来」无关。
+43. **拿不到密钥时用进程内假上游守住同一条路径**：本机没有 `.env`、shell 里没有任何模型 API key、`config.yaml` 的 `$QIHU_API_KEY` 在本机解析不出来，付费 live 无法执行；不去翻密钥文件，改为写一条默认运行的端到端用例（只把上游换成假的），live 用例写好、opt-in。
+
+### 与计划的偏差
+
+- 计划写「其余条目按 `priority` / `sort_order` 排」：实现只按绑定优先级排，渠道的 `sort_order` 不参与名册顺序（决定 37）。
+- 计划把「管理员加一条 LLM → 实际 run 走通」列为付费 live（`RUN_LIVE=1`）：用例已按此写（`tests/test_model_config_live.py`），但**没有执行**——本机没有任何被允许获取的密钥；同一路径另有假上游的端到端用例默认运行（决定 43）。
+- 计划的「实际 run」没有界定范围：这里覆盖到「模型解析 + 真实客户端调用 + agent 图」，不经过线程 / 消息流的 HTTP 入口与完整中间件链（决定 42）。
+
+### RED 清单（批次 1b）
+
+- 物化层：首跑 3 红，其中 2 条是产品缺口——被跳过的绑定没有提醒；渠道有凭据但解不出来时错误地回落到 yaml 的 key——改完转绿；另 1 条是夹具没给凭据（用例改）。
+- 名册时钟：用例与实现是同批写成、同批跑绿，没有留下逐条先红的证据。之后做变异检查发现一处用例缺口——「基础设施抖动盖住定论性错误」没人守——补的用例先红后修。
+- 行为级三条（lifespan 下首个请求命中库名册 / 写库后可见 / 首发失败自愈）：首跑红在夹具——yaml 没带 `api_key`，系统默认解析不出凭据；引用了 `bootstrap.registry_status`（实际在 `registry_clock`）；测试 app 没挂 `/api/models` 路由——修夹具后转绿，没有红在产品行为上。
+- 端到端用例（1b-⑥）：第一次红也是测试自己的问题——覆盖了 `deps.get_config`，路由读到的是没叠 overlay 的配置（6.02 秒内 `/api/models` 不见新模型）；去掉覆盖后转绿。随后做变异检查：把 run 改成要 seed 的那条模型，红在鉴权头（`Bearer seed-…` ≠ `Bearer sk-fake-…`）。
+
 ## 验收记录
 
 定向套件（`cd backend && CI=true PYTHONPATH=. uv run --no-sync pytest <文件> -q -p no:cacheprovider`）：
@@ -313,12 +391,38 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 - **前端面板只过了 happy-dom 断言**，没有做浏览器端手工验收，也没有加 e2e。
 - **日志边界**：INFO 及以上的应用日志不含明文或密文（有用例钉住）；DEBUG 级的 SQL echo 会打印绑定参数（密文）——SQLAlchemy / aiosqlite 的框架行为，对所有表一视同仁。
 
+**批次 1b**
+
+- **付费 live 未执行**（「管理员加一条 LLM → 实际 run 走通」的真实上游版本）：本机没有 `.env`、shell 里没有任何模型 API key，应用的加载器在本机连 `config.yaml` 都解析不了（`$QIHU_API_KEY` 未设置）；不去读密钥文件。用例已写好（`backend/tests/test_model_config_live.py`），整文件 opt-in：
+
+  ```sh
+  RUN_LIVE=1 MC_LIVE_BASE_URL=https://…/v1 MC_LIVE_MODEL=<上游模型 id> MC_LIVE_API_KEY=<key> \
+    cd backend && PYTHONPATH=. uv run pytest tests/test_model_config_live.py -q
+  ```
+
+  整条用例只发一次 `chat/completions`（`max_tokens=16`）；上游回报的用量落在用例属性 `live_usage` 里，跑完把花费记进本文件「付费调用记录」。同一条路径另有假上游的端到端用例默认运行（见「验收记录」）。
+- **真实上游没打过**：真实 provider 客户端带库里存的加密凭据发请求这一段只在进程内的假 chat/completions 服务上验过；各家网关（360 / Ark / DeepSeek）的真实响应形态未实测。
+- **生图 / 生视频的「待重启」**只在构造出的 `VideoGenConfig` 与管理端状态上断言过，没有在真实进程里重启验证 provider registry 换值。
+- **运行时名册切换的迁移前后对比**（风险项「静默换模型」）：只在临时 SQLite 上用样例名册验过「seed 的名册物化回来同序同键」；真实部署的名册快照对比是部署侧生效验证。
+- **前端新增的四个状态提示只过了 happy-dom 断言**，没有做浏览器端手工验收。
+
 ## 付费调用记录
 
-本批 0 笔（探针全部走 MockTransport）。
+批次 1a：0 笔（探针全部走 MockTransport）。
+
+批次 1b：0 笔。live 用例未执行——原因与补跑命令见「未验证 / 待部署验证」；端到端用例的上游是进程内的假服务，不出钱。
 
 ## 部署注意项
 
 - 首次启动会 seed：启动日志有 `model-config seeded from config.yaml: N model(s) …`；yaml 里直接写明文 key 的模型会有 `model-config seed: 模型 … 未复制密钥` 的 warning，需在「模型渠道」里补一条凭据。
 - 加密凭据依赖 `CREDENTIAL_ENCRYPTION_KEY`；未配置时管理台里「加密」来源是灰的。
 - 回滚：本批不改变运行时行为，无需回滚动作；库表与审计保留。
+
+**批次 1b**
+
+- 升级并重启后运行时默认读库：首次启动 seed（日志 `model-config seeded from config.yaml: …`），随后 `model-config registry: 运行时名册取自数据库（N 个对话模型，version=…）`。之后管理员在两个页签里的改动约 3 秒内生效，无需重启。
+- 回滚开关：环境变量 `MODEL_REGISTRY_SOURCE=yaml` + 重启——名册回到 `config.yaml`，库表与审计保留；管理页顶部会显示「运行时名册当前读 config.yaml」。
+- 启动日志出现 `model-config registry: 库快照构建失败（…），运行时先服务 config.yaml 基线：…` 时服务照常起，运行时用 yaml 基线，管理页顶部有红条与原因；按原因修好后在管理台保存一次即恢复读库。
+- `CREDENTIAL_ENCRYPTION_KEY` 换过或缺失：加密凭据解不出来——普通对话模型绑定不进名册（管理页有提醒），系统默认解不出来则整份名册不换（沿用上一份或降级）。
+- 生图 / 生视频的渠道与模型改完**要重启网关**才生效，管理页会提示「待重启」。
+- 冷却与名册时钟都是进程内的：只支持单 worker 网关（`GATEWAY_WORKERS>1` 本就不受支持）。
