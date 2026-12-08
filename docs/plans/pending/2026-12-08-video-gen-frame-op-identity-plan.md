@@ -240,7 +240,7 @@
 - [x] **Step 2** 实现 §3.3 / §3.4 与 D5–D8；`VIDEO_GEN_NOTES.md` 新增「帧身份与单帧操作轮次协议」一节（只写字段、头、响应、§1 不变量，指向本计划）。
 - [x] **Step 3（GREEN）** `PYTHONPATH=. uv run pytest tests/test_frame_op_protocol.py tests/test_preview_frame_identity.py tests/test_regen_frame_identity.py -q`；提交 `feat(video-gen): 单帧预览/重生轮次协议——op_id + round 写在帧上，Idempotency-Key 幂等重放`。
 - [x] **Step 4 变异**：去掉第 4、5 步的重放判定 → 两条 replay 用例红；批量终态不开轮 → `test_bulk_terminal_begins_round_and_click_joins_queued_frame` 红。
-- [ ] **Step 5 门禁 + PR**：后台 `make test`；`make check`；PR2 changelog；draft → ready → 评审 → 合入。
+- [x] **Step 5 门禁 + PR**：后台 `make test`；`make check`；PR2 changelog；draft → ready → 评审 → 合入。
 
 ## Task 3（PR3，前端）：单帧请求带帧身份（不涉及轮次的接口）
 
@@ -248,8 +248,8 @@
 
 **Interfaces：** `api.ts` 新增内部 helper `frameHeaders(frameId?: string | null): Record<string, string>`（非空时返回 `{"X-Frame-Id": frameId}`）；`updateStoryboardFrame` / `deleteFrame` / `reorderFrames` / `uploadFrameVisual` / `dismissFrameRegen` / `regenerateFramePrompt` 末尾各加参数 `frameId?: string | null`；对应 hooks 的 variables 增加 `frameId?: string | null`，调用点传 `frame.id`。
 
-- [ ] **Step 1（RED）** `api-frame-id.test.ts`：6 个函数在 `frameId` 非空时请求带 `X-Frame-Id`，为 null 时不带（fetch 桩断言 headers）。`frame-id-precondition.dom.test.tsx`：在分镜页删除一帧，mock 返回 409 加固定文案 → toast 文案等于该文案、分镜重新拉取、DELETE 只发 1 次。
-- [ ] **Step 2** 实现；GREEN（`pnpm exec vitest run` 上述两个文件 + `tests/unit/components/workspace/video-gen`）；提交 `fix(video-gen): 前端单帧编辑/删除/上传/重排带 X-Frame-Id，过期页面不再改到别的帧`。
+- [x] **Step 1（RED）** `api-frame-id.test.ts`：6 个函数在 `frameId` 非空时请求带 `X-Frame-Id`，为 null 时不带（fetch 桩断言 headers）。`frame-id-precondition.dom.test.tsx`：在分镜页删除一帧，mock 返回 409 加固定文案 → toast 文案等于该文案、分镜重新拉取、DELETE 只发 1 次。
+- [x] **Step 2** 实现；GREEN（`pnpm exec vitest run` 上述两个文件 + `tests/unit/components/workspace/video-gen`）；提交 `fix(video-gen): 前端单帧编辑/删除/上传/重排带 X-Frame-Id，过期页面不再改到别的帧`。
 - [ ] **Step 3 门禁 + PR**：`pnpm check && pnpm test`；后台跑 `pnpm test:e2e`；PR3 changelog（写明可感知变更 ④）；draft → ready → 评审 → 合入。
 
 ## Task 4（PR4，前端）：预览通道迁到轮次协议

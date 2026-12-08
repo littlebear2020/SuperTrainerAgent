@@ -1,6 +1,6 @@
 # Video-gen 帧稳定身份 PR2：单帧预览 / 重生轮次协议
 
-> **状态**：已执行（2026-12-08；执行计划 `docs/plans/pending/2026-12-08-video-gen-frame-op-identity-plan.md` Task 2；分支 `video-gen-frame-identity-pr2` → main，PR 号与合入信息随合入回填；未部署、未调用付费 API、未跑 live）。
+> **状态**：已执行（2026-12-08；执行计划 `docs/plans/pending/2026-12-08-video-gen-frame-op-identity-plan.md` Task 2；分支 `video-gen-frame-identity-pr2` → PR #101 → main，rebase 合入 `23e9981c`（2026-12-08T06:17:22Z）；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：「这是哪一轮」从响应里的时间戳改成显式标识——`…/preview` 与 `…/regenerate` 接受 `Idempotency-Key`（= 本轮 `op_id`），写 running 的同一次落盘里给帧开一轮（`<通道>_op_id` / `<通道>_round`，重生另记 `regen_mode`）；202 响应带 `op_id` / `round`。同一个 key 重发返回 `replayed`、不开新轮、不调 Provider（修前会再开一轮、重复扣费）；别的 key 撞上在途轮次返回 `already_running`，并拿到那一轮的 op_id / round。
 > **关键决策**：旧前端零改动——不带 key 照常受理、`started_at` 照旧；批量预览不写 running、在终态写入时开轮（登记时 `round` 为 null，D8）；终态守卫沿用 PR1b 评审后的口径（帧上记着**仍在途**的别的轮才不写，缺失继续）。
 > **影响面**：新增 `frame_rounds.py` 与 `test_frame_op_protocol.py`（12 个用例函数 / 14 条用例）；改 `service.py`、`routers/video_gen.py`；13 个既有测试文件随签名迁移（只改桩的返回值与响应断言里的键，不删用例）；`backend/docs/VIDEO_GEN_NOTES.md` 新增一节。前端、worker、config 一行未动。
@@ -140,6 +140,8 @@
 - `cd frontend && E2E_PORT=3257 pnpm test:e2e` → `250 passed (2.8m)`、`3 skipped`，exit 0
 - 根目录 `make check` → exit 0（backend ruff `All checks passed!`；frontend eslint `✖ 120 problems (0 errors, 120 warnings)`，warning 为存量；prettier `All matched files use Prettier code style!`；knip 通过；i18n `829 个叶子全活`；docs convention OK）
 - `python3 scripts/check_docs_convention.py` → `OK 仓库治理约定全过（docs 命名/位置/月度归档/根目录白名单/CLAUDE 指针/测试落位/plan 状态头/backend/docs 形态/二进制禁区门禁/禁区规则镜像一致性）`
+- PR #101 第 1 轮（head `30e865b0`）：`gh pr checks 101` → `backend-unit-tests pass 3m43s` / `quick-checks pass 24s` / `review pass 1m41s`；`mergeStateStatus` → `CLEAN`；评审摘要 `Review complete: 0 finding(s) across 3 selected item(s)`，内联评论 0 条
+- 合入 `GH_REPO=littlebear2020/SuperTrainerAgent gh pr merge 101 --rebase` → exit 0；`gh pr view 101 --json state,mergedAt,mergeCommit` → `state=MERGED mergedAt=2026-12-08T06:17:22Z mergeCommit=23e9981c`；`git diff --stat 30e865b0 origin/main` → 空（分支内容与合入后的 main 一致）；远程分支与 worktree 已清
 
 ## 旧前端套件（兼容判据）
 
@@ -162,4 +164,6 @@ PR2 不改前端；CI 对不改前端的 PR 不触发前端任务，在本分支
 
 ## 评审处置
 
-随评审回填。
+**第 1 轮**（head `30e865b0`，CI 三项 pass：`backend-unit-tests` 3m43s / `quick-checks` 24s / `review` 1m41s；PR 状态 CLEAN）：`OpenCodeReview` → `Review complete: 0 finding(s) across 3 selected item(s)`，内联评论 0 条。没有发现、没有需要处置的项，合入的就是这个 head。
+
+PR #101 的合入信息与本节随 PR3 的批次回填（PR 已关闭，分支侧无法再推）。
