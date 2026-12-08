@@ -1,0 +1,149 @@
+# Video-gen 帧稳定身份 PR4：分镜页单帧预览迁到轮次协议
+
+> **状态**：已执行（2026-12-08；执行计划 `docs/plans/pending/2026-12-08-video-gen-frame-op-identity-plan.md` Task 4；分支 `video-gen-frame-identity-pr4` → main，PR 号与合入信息随合入回填；未部署、未调用付费 API、未跑 live）。
+> **TL;DR**：分镜页的单帧预览改按「帧 id + 本轮 op_id」结案——点击时前端生成 op id、经 `Idempotency-Key` 发出，服务端把它和轮次号写在帧上，页面只把「帧上 op_id 等于本轮」的终态当结案。网络 / 5xx 失败用同一个 key 自动重试 3 次；刷新后仍在生成的预览会被接回。原先的时间戳锚点、点击基线、受理闸门、10 秒确认期限、补读、帧漂移快照、旧后端指纹腿全部删除。
+> **关键决策**：`awaiting` 沿用旧语义「仍在等这一轮的结论」（已受理但卡住的预览 5 分钟后照样超时）；超时收口过的 op 不再接回；数据未加载时只等、不收口。
+> **影响面**：新建 `frameOps.ts`（判定纯函数，PR5 复用）；`api.ts` / `hooks.ts` / `usePreviewTracker.ts` / `previewAll.ts`；`video-gen-storyboard.tsx`；E2E mock 加单帧预览路由；删 2 个旧测试文件、迁移 3 个既有文件的用例。另含 PR3 评审跟进两笔 commit。重生页、课程页、后端未动。
+
+## 做法
+
+**`frameOps.ts`（新建）**：`FrameOpAccepted` / `FrameOpVars` / `TrackedOp` / `FrameOpView` 四个类型，`newFrameOpVars`（帧缺 id → `null`）、`frameOpView`（帧 → 两个通道的轮次投影）、`adoptableRunning`（running、带 op_id、未跟踪的帧）、`decideOpStep`（§3.5 的九行判定，按顺序取第一条命中，返回 `wait` / `adopt` / `resolved` / `gone` / `superseded` / `timeout`），以及 `FRAME_OP_TIMEOUT_MS`（5 分钟）和 `FRAME_OP_RETRY_DELAYS_MS`（1s / 2s / 4s）。
+
+**`api.ts`**：`previewFrame(taskId, vars)` 带两个头——`X-Frame-Id`（按帧寻址）与 `Idempotency-Key`（= 本次点击的 op id），返回 `FrameOpAccepted`。`PreviewAccepted` 类型随之删除。
+
+**`hooks.ts`**：`usePreviewFrame` 的 variables 改为 `FrameOpVars`；非 4xx 失败用同一个 key 重试（`retry: (n, e) => !isSyncReject(e) && n < 3`，间隔取 `FRAME_OP_RETRY_DELAYS_MS`）；`onAccepted(vars, accepted)` 把要盯的那一轮交给页面（`already_running` 时是他人的 op）；`onUnconfirmed` 只在重试用尽后到达一次，文案「网络异常，未能确认是否已提交」。`usePreviewAll` 的旧错误快照改以帧 id 为键。
+
+**`usePreviewTracker.ts`**：改成泛型 `usePreviewTracker<K extends string | number = number>()`；分镜页用帧 id 做键，重生页在 PR5 之前仍用帧序号。
+
+**`video-gen-storyboard.tsx`**：`previewOpsRef: Map<string, TrackedOp>` 取代锚点 / 闸门 / 基线 / 帧快照 / 确认定时器 / 补读 / 旧后端指纹腿共 10 个跟踪 ref。点击即登记（`onMutate`），202 到达后改盯服务端给的那一轮；结案 effect 先接回（D11）、再对每个跟踪项跑 `decideOpStep`；轮询条件改为 thunk（在途 / 批量 / 有可接回的 running 帧）。帧缺 id 时提示「分镜正在更新，请稍后再试」并重新拉取分镜，不发请求。帧卡的两个预览入口改为调父级的 `onPreview(frame)`，pending 以帧 id 判断。5 秒预览时钟与批量的墙钟停滞兜底原样保留。
+
+**E2E mock**：加单帧预览路由（与后端 `preview_frame_visual` 同序的最小实现：状态门 → key 校验 → 按帧 id 定位 → 在途登记 `replayed` / `already_running` → 开轮写 running + op），终态由用例按帧 id 排队、轮询时落到帧上。
+
+## PR3 评审跟进
+
+PR #102（帧身份计划 PR3）的 AI 评审第 1 轮有 4 条 `medium`、无 `high`。PR3 以「无 high + CI 绿」合入，修复放在本 PR 开头的两笔 commit 里（涉及的两个文件都在本 PR 的允许路径内，且本 PR 本来就要改它们）。
+
+| commit | 内容 |
+|---|---|
+| `fix(video-gen): 单帧写接口失败时抛 VideoApiError 保留状态码，「帧已不在」只认 409 + 固定文案（PR3 评审跟进）` | `updateStoryboardFrame` / `updateFrameVisualSource` / `updateFrameLayout` / `uploadFrameVisual` / `regenerateFramePrompt` / `reorderFrames` / `dismissFrameRegen` 失败时抛 `VideoApiError(detail, status)`（评审列了 5 个，后两个同样丢了 status，一并改）；`isFrameGoneError` 收紧为「`VideoApiError` 且 409 且文案等于固定文案」，不再对不带状态码的普通 `Error` 放行 |
+| `test(video-gen): E2E mock 的单帧端点与后端寻址口径对齐——按 X-Frame-Id 定位、index 越界回 400（PR3 评审跟进）` | PUT / DELETE 帧：不带头且 index 越界回 400（修前回 200 假成功）；`reorder` / `upload-visual` / `dismiss` 带 `X-Frame-Id` 时按帧 id 定位，盘上没有回 409 固定文案；新增「过期页面上传替换」E2E |
+
+评审建议的「后端在响应里带稳定错误码」没有采纳：计划 D3 与 Global Constraints 把 409 固定文案定为契约，后端不在前端批次的范围内。4 条 `low` 批量登记 backlog（收尾批次）。处置评论见 PR #102。
+
+## 与计划的偏差
+
+① **`TrackedOp.awaiting` 的语义**：计划只给了字段名。这里沿用旧 `RoundStepInput.awaiting` 的含义——「仍在等这一轮的结论」。另一种读法是「尚未拿到 202」，但那样已受理却卡在 running 的预览永远不会超时（转圈从 5 分钟变成 10 分钟，等服务端折算），S12 与「5 分钟超时照常计」都无法成立。分镜页的条目恒为 `true`；PR5 的重生页在超时提示后置 `false`。
+
+② **多一个 `previewAbandonedRef`**：记录超时收口过的 op（帧 id + op id），接回时排除。不加的话「5 分钟释放」会被紧随其后的接回立刻撤销——帧上仍是这一轮的 running——变成每 5 分钟一次的超时提示。
+
+③ **数据未加载时超时，提示不带镜号**：§3.5 第一行的 `timeout` 发生在数据未加载时，拿不到帧的当前序号，文案为「分镜预览超时，请重试」。
+
+④ **S8 的场景取「更新的一轮已经结束」**：帧上记着更新的 op 且那一轮已落终态 → 静默收口。若更新的那一轮仍在 running，本 op 同样静默收口，但页面会按 D11 把那一轮接回来继续跟踪（与刷新后接回 running 帧一致）。
+
+⑤ **帧卡的预览入口改为父级回调**：计划的写法是 `FrameCard` 的 `previewPending.has(frame.id)`。帧缺 id 的提示与重新拉取需要 `QueryClient` 与任务 id，所以把 `previewMut` 换成 `onPreview(frame)`，由父级判断。
+
+⑥ **多删了 `frame-mutation-error-routing.dom.test.tsx` 里的 4 条旧用例**：它们钉的是 `usePreviewFrame` 旧的「确认窗」分发（10 秒期限、`服务异常（N）…确认中` 文案、未接确认窗时的旧退路），随机制失效；同类契约在本批的新文件里按新协议重写（hook 级 5 条）。该文件里 `useRegenerateFrame` 的 3 条留到 PR5。
+
+⑦ **三个既有测试文件随实现迁移**（计划的 Files 没列，受本批改动影响）：
+
+| 文件 | 改动 |
+|---|---|
+| `roundSettle.test.ts` | 末尾的「判定只有一个定义」验收原本同时覆盖两页，分镜页那一半迁到 `frameOps.test.ts`（断言分镜页只 import `decideOpStep`、不再 import 旧机制的任何判定 helper、action 分支带编译期穷举检查）；这里只剩重生页 |
+| `preview-all-retry-settle.dom.test.tsx` | 夹具帧补 id（批量旧错误快照改以帧 id 为键，没有 id 就对不上） |
+| `frame-mutation-error-routing.dom.test.tsx` | 见 ⑥ |
+
+⑧ **E2E 写了 3 条**（计划 1 条）：计划要求的「预览第 3 镜在途时删掉第 1 镜」；「服务端已受理但响应丢失 → 同 key 重发命中 replayed」（Review Focus 3 的页面级验证）；「过期页面上传替换 → 409 固定文案」（PR3 评审跟进 ③ 的钉子）。mock 相应多了 `queuePreviewOutcome` / `dropNextPreviewResponse` / `framePreviewResponses`。
+
+⑨ **`retryDelay` 多一个兜底**：`FRAME_OP_RETRY_DELAYS_MS[failureCount] ?? FRAME_OP_RETRY_DELAYS_MS[2]`——`noUncheckedIndexedAccess` 下按 `number` 下标读只读元组会带 `undefined`。`retry` 已把下标限制在 0–2，兜底不可达。
+
+⑩ **变异 7 点**（计划 3 点）：计划的三点照做，另加四点钉本批自己引入的判定（超时后不接回、接回时排除无 op_id 的 running、帧缺 id 不发请求、按序号找帧）。计划的「pending 改回以 index 为键 → S6 红」拆成两条：只改 pending 的键 → 原来的 S6（现为 S6a）红；结案查找改回按序号 → 新增的 S6b 红。
+
+⑪ **S6 拆成两条**：变异跑出一条盲区——「按序号找帧」导致的误收口会被紧随其后的接回（D11）补上，原 S6（转圈不丢、终态提示镜号是新的）察觉不到。新增 S6b：删帧与本轮终态落在同一次回读里，仍按本轮结案并提示。
+
+## RED 清单
+
+| 步骤 | 命令 | 基准上的表现 |
+|---|---|---|
+| Step 1 | `pnpm exec vitest run tests/unit/core/video-gen/frameOps.test.ts` | `Error: Cannot find package '@/core/video-gen/frameOps'` → `Test Files 1 failed (1)`、`Tests no tests` |
+| Step 3（hook 级） | `pnpm exec vitest run tests/unit/components/workspace/video-gen/preview-op-protocol.dom.test.tsx -t "usePreviewFrame（hook 级）"` | `Tests 5 failed \| 16 skipped (21)`：旧 hook 把 variables 对象当成帧序号拼进 URL，请求一个都没打到预览端点（`expected [] to have a length of 1`） |
+| Step 4（页面级） | 同一文件 `-t "分镜页单帧预览"`，分镜页临时换回 HEAD（PR3 版） | `Tests 14 failed \| 2 passed \| 5 skipped (21)`。通过的两条是不依赖本次改写的回归守卫：「没有 op_id 的 running 不接回」与「页面闲置后启动批量不被误判」 |
+| PR3 评审跟进（API） | `pnpm exec vitest run tests/unit/core/video-gen/api-frame-id.test.ts` | `Tests 8 failed \| 30 passed (38)`：7 个函数抛的是不带状态码的 `Error`（`expected Error: 该镜已被删除… to be an instance of VideoApiError`），外加「普通 Error 仅凭文案通过」那一条 |
+| PR3 评审跟进（E2E） | `E2E_PORT=3257 pnpm exec playwright test tests/e2e/video-gen-frame-identity.spec.ts` | `1 failed`：未对齐的 mock 上，上传落到了挪过来的另一帧并回 200，固定文案的提示不出现（`getByText('该镜已被删除或位置已变化，请刷新后重试')` 10 秒内不可见） |
+
+## GREEN
+
+| 范围 | 命令 | 结果 |
+|---|---|---|
+| Step 2 | `pnpm exec vitest run tests/unit/core/video-gen/frameOps.test.ts` | `Tests 31 passed (31)`（验收 2 条迁入后 33 条） |
+| Step 3–4 | `pnpm exec vitest run tests/unit/components/workspace/video-gen/preview-op-protocol.dom.test.tsx` | `Tests 22 passed (22)`：hook 级 5 条 + 页面级 17 条 |
+| 两个受影响目录 | `pnpm exec vitest run tests/unit/core/video-gen tests/unit/components/workspace/video-gen` | `Test Files 94 passed (94)` / `Tests 837 passed (837)` |
+| Step 5 | `E2E_PORT=3257 pnpm exec playwright test tests/e2e/video-gen-frame-identity.spec.ts` | `3 passed (15.1s)` |
+| 全量 vitest | `cd frontend && pnpm test` | `Test Files  335 passed (335)` / `Tests  2802 passed (2802)` |
+| 静态门禁 | `cd frontend && pnpm check` | exit 0：`✖ 120 problems (0 errors, 120 warnings)`（与改动前相同）、`All matched files use Prettier code style!` |
+| E2E 全量 | `E2E_PORT=3257 pnpm test:e2e` | 第 1 遍 `252 passed` / `3 skipped` / `1 failed (3.2m)`，失败的是 backlog 已登记的用例侧偶发（见「验收记录」）；第 2 遍 `253 passed` / `3 skipped (2.4m)` |
+| 根门禁 | `make check` | exit 0：ruff、eslint / tsc / prettier、knip、i18n、docs convention 全过 |
+
+## 既有用例迁移
+
+见「与计划的偏差」⑦。三处都只改夹具或断言对象，不删 `useRegenerateFrame` 与批量预览的用例。
+
+## 变异记录（临时改坏 → 跑红 → 按变异前的字节还原；未进提交）
+
+`python3 /tmp/pr4/mutate2.py /tmp/pr4/mut-pr4.json`，每步断言锚点唯一：
+
+| # | 变异 | 结果 |
+|---|---|---|
+| M1 | `decideOpStep` 不比 op_id：帧上只要有 op（无论是谁的）且已终态就结案 | KILLED，7 条：S1（点击后回读到上一轮的 done 就结案了）、S2、S4、S8、「POST 409」、单测「其余 → 等待」「『被取代』只在双方都有轮次号时成立」 |
+| M2 | 去掉自动重试：非 4xx 失败一次就放弃 | KILLED，5 条：hook 级「两次网络失败后成功」「连续 4 次失败」「onUnconfirmed 返回 false」，页面级 S3、S4 |
+| M3 | pending 改回以帧序号为键（登记 / 释放 / 帧卡判定按点击时的帧序号；结案查找仍按帧 id） | KILLED，1 条：S6（删掉前面的帧后，原第 3 镜的转圈丢了） |
+| M7 | 结案 effect 改回按点击时的帧序号找帧（pending 仍按帧 id） | KILLED，1 条：S6b（删帧与终态同一次回读时被静默收口） |
+| M4 | 超时收口后不排除该 op：下一次回读把它接回来 | KILLED，1 条：S12 的「之后不接回同一轮」 |
+| M5 | 接回时不排除「没有 op_id 的 running」 | KILLED，1 条：单测「排除：没有 op_id 的 running」 |
+| M6 | `newFrameOpVars` 在帧缺 id 时也返回变量 | KILLED，2 条：单测「帧缺 id → null」、页面级「帧缺 id → 不发请求」 |
+
+第一遍跑出的 M3 / M4「KILLED」没有采用：M3 注入的代码在接回路径上漏了序号映射，陷入死循环把 worker 撑爆（OOM）；M4 的替换文本留了语法错误。两者都是非断言失败，驱动当时把它们算成了 KILLED。驱动改成「语法错误 / 未处理异常 / 进程崩溃 → INVALID、解析不到失败用例 → INVALID」之后重跑，并把 M3 重写成自洽的形态，才有上表。
+
+变异还跑出一条测试盲区：结案 effect「按序号找帧」的误收口，会被紧随其后的接回（D11）补上——原 S6（转圈不丢、终态提示的镜号是新的）对此不敏感，M7 一度存活。新增 S6b 后杀掉。
+
+## 验收记录
+
+本批不改后端，backend 套件未受影响（收尾批次在最新 main 上跑终态门禁）。
+
+| 命令 | 实际输出关键行 |
+|---|---|
+| `cd frontend && pnpm exec vitest run tests/unit/core/video-gen/frameOps.test.ts tests/unit/components/workspace/video-gen/preview-op-protocol.dom.test.tsx` | `✓ tests/unit/core/video-gen/frameOps.test.ts (33 tests)`、`✓ …/preview-op-protocol.dom.test.tsx (22 tests)` → `Test Files  2 passed (2)`、`Tests  55 passed (55)` |
+| `cd frontend && pnpm exec vitest run tests/unit/core/video-gen tests/unit/components/workspace/video-gen` | `Test Files  94 passed (94)`、`Tests  837 passed (837)` |
+| `cd frontend && pnpm check` | `✖ 120 problems (0 errors, 120 warnings)` → `All matched files use Prettier code style!`，`CHECK_EXIT=0` |
+| `cd frontend && pnpm test` | `Test Files  335 passed (335)`、`Tests  2802 passed (2802)`，`TEST_EXIT=0` |
+| `E2E_PORT=3257 pnpm exec playwright test tests/e2e/video-gen-frame-identity.spec.ts` | `3 passed (15.1s)` |
+| `cd frontend && E2E_PORT=3257 pnpm test:e2e`（第 1 遍） | `1 failed`、`3 skipped`、`252 passed (3.2m)`。失败项：`video-gen-frame-visual-isolation.spec.ts:243 › 连续重生 10→13→15→20…`，`expect(page.getByText('帧 15 画面已更新')).toBeVisible` 15 秒内不可见 |
+| 同一条 spec 独跑：`pnpm exec playwright test tests/e2e/video-gen-frame-visual-isolation.spec.ts --repeat-each=3` | `1 failed`、`5 passed (28.3s)`，同一条、同一断言 |
+| `cd frontend && E2E_PORT=3257 pnpm test:e2e`（第 2 遍） | `3 skipped`、`253 passed (2.4m)`，`E2E2_EXIT=0` |
+| `make check`（仓库根） | `All checks passed!`（ruff）→ `✖ 120 problems (0 errors, 120 warnings)` → `All matched files use Prettier code style!` → knip 只有存量的 `Configuration hints (1) .css knip.json` → `i18n key 存活检测通过：829 个叶子全活。` → `OK 仓库治理约定全过（…）`，`MAKE_CHECK_EXIT=0` |
+| `python3 scripts/check_docs_convention.py` | `OK 仓库治理约定全过（docs 命名/位置/月度归档/根目录白名单/CLAUDE 指针/测试落位/plan 状态头/backend/docs 形态/二进制禁区门禁/禁区规则镜像一致性）` |
+
+**第 1 遍的那条失败不是本批引入的。** 它是 `docs/findings-backlog.md` 里 2026-12-07 已登记的用例侧偶发：`clickFrame` 用 `item.click({ force: true })` 点帧条后只等「重生画面」可见，不确认面板已切到目标帧；负载下点击落点被布局 / 滚动错开，重生发给了别的帧，随后等目标帧的「画面已更新」15 秒超时。这次的失败现场与登记的签名一致——快照里操作面板停在上一轮的「帧 13」、并显示「该镜正在重新生成」，而不是本轮点的第 15 镜。本批没有动重生页、这条 spec 和 mock 的重生路由；计划 Task 5 Step 5 也写明这条 spec「不改」，所以这里不修，修法留在 backlog 原条目里。PR 的 CI 是单 worker + 重试 2 次，这条在那里很少触发。
+
+**行为级断言**（本批是行为变更批）：`preview-op-protocol.dom.test.tsx` 的页面级 17 条直接驱动分镜页，断言 toast 的次数与文案、转圈状态；E2E `video-gen-frame-identity.spec.ts` 3 条在真实浏览器里走完整链路（删帧后结果落原帧并提示、响应丢失后同 key 重发命中 `replayed`、过期页面上传替换回 409 固定文案）。
+
+## 可感知变更
+
+计划的 ①②③（④ 已随 PR3 交付）：
+
+- ① 预览在途时删除其他帧，结果仍落到原帧并正常提示，镜号是帧的新位置（修前：前端静默停止跟踪，结果落地后没有任何提示）。
+- ② 刷新分镜页后，仍在生成的预览会被接回（转圈），完成时提示（修前只有重生页这么做）。
+- ③ 网络或 5xx 失败时自动重试 3 次（约 7 秒），全部失败才提示，文案改为「网络异常，未能确认是否已提交」；不再有「正在确认是否已受理」与「请求未送达」两段提示。
+
+## 未验证边界
+
+- **未部署、未调用付费 API、未跑 live**。组件测试与 E2E 全部 mock 后端。
+- **新前端依赖 PR2 的后端**（`Idempotency-Key`、202 的 `op_id` / `round`、帧上的 `preview_op_id` / `preview_round`）。部署时后端须先行；只回退前端可以，新前端在线时不能回退后端。
+- **单 Gateway 进程前提不变**：在途登记在进程内。
+- **重生页、课程分镜页仍走旧机制**（时间戳锚点 / 受理闸门），PR5 迁移；本批不动它们。
+- **D7 的已知边界**：加入他人 in-flight 轮次的请求响应丢失，且那一轮在重试到达前已结束 → 当作新请求开新轮。
+- **E2E mock 的重生路由仍按旧协议**（`started_at`、按帧序号排队终态），PR5 随重生通道一并按 §3.4 改写。
+- **E2E mock 没有 `regenerate_prompt` 处理器**（原本就没有，落到 404）；是否补在 PR5 一并评估。
+
+## 评审处置
+
+随评审回填。

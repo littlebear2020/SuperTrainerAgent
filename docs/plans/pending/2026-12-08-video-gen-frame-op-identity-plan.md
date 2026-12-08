@@ -250,7 +250,7 @@
 
 - [x] **Step 1（RED）** `api-frame-id.test.ts`：6 个函数在 `frameId` 非空时请求带 `X-Frame-Id`，为 null 时不带（fetch 桩断言 headers）。`frame-id-precondition.dom.test.tsx`：在分镜页删除一帧，mock 返回 409 加固定文案 → toast 文案等于该文案、分镜重新拉取、DELETE 只发 1 次。
 - [x] **Step 2** 实现；GREEN（`pnpm exec vitest run` 上述两个文件 + `tests/unit/components/workspace/video-gen`）；提交 `fix(video-gen): 前端单帧编辑/删除/上传/重排带 X-Frame-Id，过期页面不再改到别的帧`。
-- [ ] **Step 3 门禁 + PR**：`pnpm check && pnpm test`；后台跑 `pnpm test:e2e`；PR3 changelog（写明可感知变更 ④）；draft → ready → 评审 → 合入。
+- [x] **Step 3 门禁 + PR**：`pnpm check && pnpm test`；后台跑 `pnpm test:e2e`；PR3 changelog（写明可感知变更 ④）；draft → ready → 评审 → 合入。
 
 ## Task 4（PR4，前端）：预览通道迁到轮次协议
 
@@ -272,10 +272,10 @@ export const FRAME_OP_RETRY_DELAYS_MS: readonly [1000, 2000, 4000];
 ```
 `usePreviewTracker` 改为泛型 `usePreviewTracker<K extends string | number = number>()`（重生页在 PR5 之前仍用 number）。`usePreviewFrame` 的 variables 为 `FrameOpVars`；`retry: (n, e) => !isSyncReject(e) && n < 3`，`retryDelay: (n) => FRAME_OP_RETRY_DELAYS_MS[n]`；`onUnconfirmed` 只在最后一次失败后调用；`TrackedCallback` 契约（返回 false 则跳过 toast）保持不变。
 
-- [ ] **Step 1（RED）** `frameOps.test.ts`：§3.5 每行一个用例（表驱动），另加 `frameOpView` 的两个通道投影、`adoptableRunning` 排除「无 op_id」和「已跟踪」、`newFrameOpVars` 缺 id 返回 null。
-- [ ] **Step 2** 实现 `frameOps.ts`；GREEN；提交 `feat(video-gen): 单帧操作判定纯函数 decideOpStep（按帧 id + op_id）`。
-- [ ] **Step 3** `previewFrame(taskId, vars)` 发送两个头；`usePreviewFrame` 按 Interfaces 改造。hook 用例（放进 `preview-op-protocol.dom.test.tsx`）：fetch 两次 `TypeError` 后 202 → 共 3 次请求、`Idempotency-Key` 相同、`onAccepted` 调用 1 次；409 → 不重试，`onSyncError` 调用 1 次。重试次数按 TanStack 语义写死：`retry` 收到的 `failureCount` 从 0 起、在递增**之前**判定（`retryer.js:88,93`），所以 `retry: (n, e) => !isSyncReject(e) && n < 3` = 首次加 3 次重试；`retryDelay` 的 `n` 与 `FRAME_OP_RETRY_DELAYS_MS` 下标一一对应（1000 / 2000 / 4000）。
-- [ ] **Step 4（RED → GREEN）分镜页改写**：用 `previewOpsRef: Map<string, TrackedOp>` 取代锚点 / 闸门 / 基线 / 帧快照 / 确认定时器 / 补读 / 旧后端指纹腿；pending 以 frame id 为键（`FrameCard` 的 `previewPending.has(frame.id)`）；结案 effect = 先接回（D11），再对每个跟踪项跑 `decideOpStep`；轮询条件改为 thunk：`pending > 0 || bulk || adoptableRunning(...).length > 0`；批量旧错误兜底的快照以 frame id 为键；`newFrameOpVars` 返回 null 时提示「分镜正在更新，请稍后再试」并 invalidate。**`usePreviewFrame` 的 `retry` 只挂在「POST 从未得到响应」上**——有防御性第 4 次重试的问题：若服务端第一次就受理了，只有该轮在重试窗口（约 7 秒）内结束才会触发它的重试，与 D7 的已知边界同源，不需要额外处理。`preview-op-protocol.dom.test.tsx` 场景（每个断言 toast 次数与文案、pending 状态）：
+- [x] **Step 1（RED）** `frameOps.test.ts`：§3.5 每行一个用例（表驱动），另加 `frameOpView` 的两个通道投影、`adoptableRunning` 排除「无 op_id」和「已跟踪」、`newFrameOpVars` 缺 id 返回 null。
+- [x] **Step 2** 实现 `frameOps.ts`；GREEN；提交 `feat(video-gen): 单帧操作判定纯函数 decideOpStep（按帧 id + op_id）`。
+- [x] **Step 3** `previewFrame(taskId, vars)` 发送两个头；`usePreviewFrame` 按 Interfaces 改造。hook 用例（放进 `preview-op-protocol.dom.test.tsx`）：fetch 两次 `TypeError` 后 202 → 共 3 次请求、`Idempotency-Key` 相同、`onAccepted` 调用 1 次；409 → 不重试，`onSyncError` 调用 1 次。重试次数按 TanStack 语义写死：`retry` 收到的 `failureCount` 从 0 起、在递增**之前**判定（`retryer.js:88,93`），所以 `retry: (n, e) => !isSyncReject(e) && n < 3` = 首次加 3 次重试；`retryDelay` 的 `n` 与 `FRAME_OP_RETRY_DELAYS_MS` 下标一一对应（1000 / 2000 / 4000）。
+- [x] **Step 4（RED → GREEN）分镜页改写**：用 `previewOpsRef: Map<string, TrackedOp>` 取代锚点 / 闸门 / 基线 / 帧快照 / 确认定时器 / 补读 / 旧后端指纹腿；pending 以 frame id 为键（`FrameCard` 的 `previewPending.has(frame.id)`）；结案 effect = 先接回（D11），再对每个跟踪项跑 `decideOpStep`；轮询条件改为 thunk：`pending > 0 || bulk || adoptableRunning(...).length > 0`；批量旧错误兜底的快照以 frame id 为键；`newFrameOpVars` 返回 null 时提示「分镜正在更新，请稍后再试」并 invalidate。**`usePreviewFrame` 的 `retry` 只挂在「POST 从未得到响应」上**——有防御性第 4 次重试的问题：若服务端第一次就受理了，只有该轮在重试窗口（约 7 秒）内结束才会触发它的重试，与 D7 的已知边界同源，不需要额外处理。`preview-op-protocol.dom.test.tsx` 场景（每个断言 toast 次数与文案、pending 状态）：
   - S1 点击后回读到上一轮 done（op 不同）→ 不结案、不提示；
   - S2 POST 慢，202 后读到本 op 的 done → 结案 1 次，文案「分镜 N 画面已更新」；
   - S3 两次网络失败后成功 → 同一个 key，结案 1 次；
@@ -288,8 +288,8 @@ export const FRAME_OP_RETRY_DELAYS_MS: readonly [1000, 2000, 4000];
   - S11 刷新后帧仍在 running（有 op）→ 接回并提示；无 op 的 running → 不接回、不提示；
   - S12 超 5 分钟 → 释放并提示「分镜 N 预览超时，请重试」；
   - 帧缺 id → 不发请求，提示「分镜正在更新，请稍后再试」。
-- [ ] **Step 5 E2E** `video-gen-frame-identity.spec.ts`：预览帧 3 在途时删掉帧 1 → 出现「分镜 2 画面已更新」，该卡片显示新图，相邻卡片无错误提示。mock 按 §3.4 实现 id 定位与重放。
-- [ ] **Step 6 变异**：`decideOpStep` 改成比 round 不比 op_id → S1 红；去掉 `retry` → S3 红；pending 改回以 index 为键 → S6 红。
+- [x] **Step 5 E2E** `video-gen-frame-identity.spec.ts`：预览帧 3 在途时删掉帧 1 → 出现「分镜 2 画面已更新」，该卡片显示新图，相邻卡片无错误提示。mock 按 §3.4 实现 id 定位与重放。
+- [x] **Step 6 变异**：`decideOpStep` 改成比 round 不比 op_id → S1 红；去掉 `retry` → S3 红；pending 改回以 index 为键 → S6 红。
 - [ ] **Step 7 门禁 + PR**：`pnpm check && pnpm test`（`pnpm check` 若以 exit 2 失败，先跑 `pnpm exec eslint . --ext .ts,.tsx --prune-suppressions` 收尾）；后台跑 `pnpm test:e2e`；PR4 changelog（写明可感知变更 ①②③）；draft → ready → 评审 → 合入。
 
 ## Task 5（PR5，前端）：重生通道 + 课程分镜页 + 删除旧机制
