@@ -10,8 +10,11 @@ export interface VoiceOption {
 }
 
 /**
- * 所有任务类型共用同一目录：内置豆包音色 + 已上架的渠道音色（后端只列上架的）；退役当前值由调用方保留为禁用项。
+ * 所有任务类型共用同一目录：内置豆包音色 + 已上架的渠道音色；退役当前值由调用方保留为禁用项。
  * 渠道音色 = provider 不是内置的 doubao、且 id 以这个渠道为前缀（`<渠道>:<音色 id>`）。
+ *
+ * 这里只校验形状，「上没上架」完全由后端保证：`/voices` 只返回启用且上架的渠道音色。列表拿到之后绑定被停用的话，
+ * 这里仍会列出来，提交时由后端拒绝（后端才是提交前的权威门禁）。
  */
 export function filterSupportedVoices<T extends VoiceOption>(voices: T[]): T[] {
   return voices.filter(
