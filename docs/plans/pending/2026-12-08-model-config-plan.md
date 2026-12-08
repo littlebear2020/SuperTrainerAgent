@@ -10,7 +10,7 @@
 
 | 批次 | 分支 | 进度 |
 |---|---|---|
-| 1a 底座 | `model-config-1a-foundation` | 进行中（2026-12-08 开工） |
+| 1a 底座 | `model-config-1a-foundation` | 已实现（2026-12-09），待 PR 评审与合入；记录见 changelog「批次 1a」 |
 | 1b 物化层 | 从 1a 分支开出，合入前 rebase 到 main | 未开始 |
 | 2 360 adapter + 音色目录 + 媒体类型 | 待开 | 未开始 |
 | 3 DeepSeek adapter | 待开 | 未开始 |
@@ -274,18 +274,19 @@
 
 批次 1a：底座（零运行时影响）
 
-- [ ] 新增 `packages/harness/deerflow/persistence/model_channel/model.py`（三张表 + 部分唯一索引；绑定表带 `name` 列；另有审计表、baseline 表与版本戳 / seed 标记表）与 `__init__.py`
-- [ ] 新增 alembic revision（`down_revision = "r1a2b3c4d5e6"`），幂等建表
-- [ ] 模型注册：`persistence/models/__init__.py`（唯一必需处；`env.py` 整包 import 它，`deps.py` 无需改动）
-- [ ] `app/gateway/model_config/store.py`：CRUD、版本戳、乐观锁、seed（含 baseline 快照）
-- [ ] `app/gateway/model_config/secrets.py`：`env` / `encrypted` 两种来源；主密钥缺失时拒绝写入
-- [ ] `app/gateway/model_config/refs.py`：引用点枚举（10 处字段 + 6 个 seed agent + mode_defaults），供停用守卫使用
-- [ ] `app/gateway/routers/admin_model_config.py`：CRUD + 探针；`require_admin` + `route_class=RedactedValidationRoute`
-- [ ] 审计表与写入点（凭据创建/轮换/停用、绑定变更、渠道启停），字段级前后值，密钥只记 last4
-- [ ] `app.py` 注册 router；lifespan 注入 overlay provider 与 seed
-- [ ] 前端：控制台加两个页签（仅管理员）+ 渠道面板 + 能力配置面板 + API 类型与 hooks
-- [ ] i18n：`frontend/src/core/i18n/locales/` 三文件新增两个页签与两个面板的 key（差集核对增补）
-- [ ] `config.example.yaml` 注释说明新来源（不改 schema、不递增 `config_version`；**该文件在核心路径清单内，走分支 + PR + OCR**）
+- [x] 新增 `packages/harness/deerflow/persistence/model_channel/model.py`（三张表 + 部分唯一索引；绑定表带 `name` 列；另有审计表、baseline 表与版本戳 / seed 标记表）与 `__init__.py`
+- [x] 新增 alembic revision（`down_revision = "r1a2b3c4d5e6"`），幂等建表
+- [x] 模型注册：`persistence/models/__init__.py`（唯一必需处；`env.py` 整包 import 它，`deps.py` 无需改动）
+- [x] `app/gateway/model_config/store.py`：CRUD、版本戳、乐观锁、seed（含 baseline 快照）
+- [x] `app/gateway/model_config/secrets.py`：`env` / `encrypted` 两种来源；主密钥缺失时拒绝写入
+- [x] `app/gateway/model_config/refs.py`：引用点枚举（10 处字段 + 6 个 seed agent + mode_defaults），供停用守卫使用
+- [x] `app/gateway/routers/admin_model_config.py`：CRUD + 探针；`require_admin` + `route_class=RedactedValidationRoute`
+- [x] 审计表与写入点（凭据创建/轮换/停用、绑定变更、渠道启停），字段级前后值，密钥只记 last4
+- [x] `app.py` 注册 router；lifespan 首启 seed（批次 1a，2026-12-09）
+- [ ] `app.py` lifespan 注入 overlay provider（随批次 1b 的物化层一起落）
+- [x] 前端：控制台加两个页签（仅管理员）+ 渠道面板 + 能力配置面板 + API 类型与 hooks
+- [x] i18n：`frontend/src/core/i18n/locales/` 三文件新增两个页签与两个面板的 key（差集核对增补）
+- [x] `config.example.yaml` 注释说明新来源（不改 schema、不递增 `config_version`；**该文件在核心路径清单内，走分支 + PR + OCR**）
 
 批次 1b：物化层（高危）
 
@@ -348,16 +349,16 @@
 
 实现级：
 
-- [ ] 迁移幂等：重复执行不报错；空库 bootstrap 后 `alembic_version` 为单 head
-- [ ] store：CRUD、乐观锁 409、同能力 `priority` 唯一、凭据 `active` 唯一、系统默认唯一
+- [x] 迁移幂等：重复执行不报错；空库 bootstrap 后 `alembic_version` 为单 head
+- [x] store：CRUD、乐观锁 409、同能力 `priority` 唯一、凭据 `active` 唯一、系统默认唯一
 - [ ] materialize：覆盖同名、追加新条目、系统默认强制 index 0、别名保留、跨渠道 name/model 唯一校验
 - [ ] `models[0]` 排序守卫：存在更小 `sort_order` 条目时，系统默认 LLM 绑定仍恒为 `models[0]`
 - [ ] 键集合守卫：物化条目与 yaml 条目的 `model_dump()` 键集合一致
 - [ ] overlay 四条路径：`ContextVar` 冻结、custom 叠加、push 冻结、reload 叠加
-- [ ] secrets：`env` 解析、`encrypted` 往返、主密钥缺失拒绝写入、读接口不回读密文
-- [ ] 422 只回 `type`/`loc`/`msg`；日志与审计行不含明文或密文
-- [ ] `/reorder` 在唯一约束下不冲突
-- [ ] 探针：10 秒冷却生效；日上限按审计表计数；探针**不产生** `external_api_calls` 行
+- [x] secrets：`env` 解析、`encrypted` 往返、主密钥缺失拒绝写入、读接口不回读密文
+- [x] 422 只回 `type`/`loc`/`msg`；日志与审计行不含明文或密文
+- [x] `/reorder` 在唯一约束下不冲突
+- [x] 探针：10 秒冷却生效；日上限按审计表计数；探针**不产生** `external_api_calls` 行
 - [ ] 媒体类型反查：四个新 method 都能反查到各自类型；`media_pricing` 接受四种新 `VALID_MEDIA_TYPES` 与 `per_page`/`per_request`
 - [ ] 新单位估算：`per_request` 一次调用即计价；`per_page` 有 `metadata.page` 才计价、缺失返回 None（不猜）；两者配置价后不落 unpriced
 - [ ] `/api/models` 的 `registry_source` 三态可断言：`db` / `yaml`（部署方显式选择，非故障）/ `yaml-degraded`（故障）
@@ -366,7 +367,7 @@
 - [ ] 视频链计价归因：doubao / qihu 音色命中对应渠道价目；未知音色显式 unpriced，**不落** `edge` 兜底桶冒充真实渠道
 - [ ] `_tts_concurrency`：渠道音色不落 5（按渠道限流档位取值）；带冒号与不带冒号两种前缀写法都能被 `_tts_concurrency` 与 `_cost_resolve_prices` 同时匹配
 - [ ] adapter：每个协议族的请求构造与响应解析（mock + 录制的响应样本）
-- [ ] 前端：面板渲染、表单 schema 驱动、仅管理员可见、CSRF 头
+- [x] 前端：面板渲染、表单 schema 驱动、仅管理员可见、CSRF 头
 
 行为级：
 
@@ -374,9 +375,9 @@
 - [ ] lifespan 完成后**首个请求**即命中库名册，`/api/models` 的 `registry_source` 无 degraded 标记（首发已 await，不依赖轮询时序）
 - [ ] 首发失败路径：故意让首版构建抛错 → 服务仍起、`registry_source="yaml-degraded"`、日志有 error、管理页有横幅；DB 恢复后下个周期自动清除标记
 - [ ] 管理员加一条 LLM → 实际 run 走通（`RUN_LIVE=1`，`live` marker）
-- [ ] 停用被 `summarization.model_name` / `mode_defaults` 引用的模型 → 拒绝并给出引用点
+- [x] 停用被 `summarization.model_name` / `mode_defaults` 引用的模型 → 拒绝并给出引用点
 - [ ] 音色端到端：新增渠道 + 上架音色后，用户侧选择器可见、可作默认音色、合成走通（`RUN_LIVE=1`，最小 1 帧）
-- [ ] 两个管理员并发保存 → 第二个 409
+- [x] 两个管理员并发保存 → 第二个 409
 - [ ] 八能力各一条真实调用断言：六种热生效能力（LLM / TTS / ASR / OCR / 搜索 / 抓取）在网关进程内直接断言（`RUN_LIVE=1`，最小付费，记录花费）；生图 / 生视频按 AGENTS.md 允许的形态——保存后断言「待重启」标记与 provider registry 落盘，真实生成调用列为「生效验证（部署侧）」条目，不在本计划内伪装成已验。完成定义维持「八能力」，其中两条以重启生效断言计。
 - [ ] `MODEL_REGISTRY_SOURCE=yaml` 时：名册 = yaml、搜索/抓取回到 DDG+Jina、ASR/OCR 工具不挂载
 
