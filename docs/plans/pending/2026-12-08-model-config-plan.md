@@ -11,8 +11,8 @@
 | 批次 | 分支 | 进度 |
 |---|---|---|
 | 1a 底座 | `model-config-1a-foundation` | **已合入**（2026-12-09，PR #105 rebase 合入，合入后 head `71f46c1b`）——本地评审与正式评审第 1–3 轮已处置（三轮合计 15 条成立已修、3 条不改并说明、1 条登记 backlog），推送后的第 4 轮另修 6 条、婉拒 2 条（其中标 `critical` 的迁移一条实证不成立），CI 全绿后合入；记录见 changelog「批次 1a」 |
-| 1b 物化层 | `model-config-1b-materialize`（从 1a 分支开出，已 rebase 到 main `71f46c1b`） | 已实现（2026-12-09），全量门禁通过，PR #106 评审中（正式评审三轮已处置）——改动清单 8 项全勾；验证清单里「管理员加一条 LLM → 实际 run」只完成了假上游的端到端，付费 live 未执行（本机无密钥，用例 opt-in）；记录见 changelog「批次 1b」 |
-| 2 360 adapter + 音色目录 + 媒体类型 | 待开 | 未开始 |
+| 1b 物化层 | `model-config-1b-materialize`（从 1a 分支开出，已 rebase 到 main `71f46c1b`） | **已合入**（2026-12-09，PR #106 rebase 合入，合入后 head `6ee147d2`）——正式评审三轮已处置，上限外的第 4 轮（12 条 low）五条随批次 2 兑现、其余登记 backlog；改动清单 8 项全勾；验证清单里「管理员加一条 LLM → 实际 run」只完成了假上游的端到端，付费 live 未执行（本机无密钥，用例 opt-in）；记录见 changelog「批次 1b」 |
+| 2 360 adapter + 音色目录 + 媒体类型 | `model-config-2-adapters`（从 main `6ee147d2` 开出） | 已实现（2026-12-09），全量门禁通过，PR 待开——改动清单 17 项里 16 项全勾、「前端选择器放行渠道音色」部分完成（ViMax 任务的前端下拉过滤缺 allow，已报）；「音色端到端」的付费 live 未执行（本机没有 360 凭据）；记录见 changelog「批次 2」 |
 | 3 DeepSeek adapter | 待开 | 未开始 |
 | 4 豆包 adapter + 收尾 | 待开 | 未开始 |
 
@@ -300,23 +300,23 @@
 
 批次 2：360 adapter（TTS / ASR / 搜索 / 抓取）
 
-- [ ] `model_config/adapters/search_360.py`（`GET /v2/mwebsearch`，裸 key 鉴权）
-- [ ] `model_config/adapters/tts_360.py`（SSE 流式，base64 分片，音色参数）
-- [ ] `model_config/adapters/asr_360.py`（`POST /v1/audios/generations`，分句与词级时间戳）
-- [ ] `model_config/adapters/fetch_360.py`（`chat_browser`，固定提示词，标注有损）
-- [ ] 内置工具挂载：`transcribe_audio` / `ocr_document`，按绑定的 `enabled` 条件挂载
-- [ ] 前端选择器放行渠道音色：`core/video-gen/voice-filtering.ts`（单测改口径）与 `core/voice-twin/voice-filters.ts`、`types.ts`；vimax 侧只列豆包音色（`narration_generator.py` 不改，记 backlog）（差集核对增补）
-- [ ] 音色目录：**静态 `CURATED_VOICES` 保持"内置音色"语义不变**，新增 `list_voices()`（内置 + 库绑定音色）与其查询入口；四处消费方（`routers/video_gen.py:1011`、`routers/voice_twin.py:107`、`video_gen/engines/vimax/dialogue.py:298`、`orchestration/voices.py:24`）改为取合并视图；`ensure_voice_id_supported` / `get_catalog_voice()`（经 `voice_catalog.py:70` 的 `_CATALOG_BY_ID`，import 期快照）一并改为可查库音色
-- [ ] 音色形状契约：`list_voices()` 返回 **五键 `dict[str, str]`**（`id`/`name`/`locale`/`gender`/`provider`），**不返回 `CatalogVoice`**——`voice_catalog.py:10` 的 `VoiceProvider = Literal["doubao"]` 是闭合类型，渠道音色的 `provider` 必然非 doubao。故：`provider` 字段允许非 doubao 值，**不扩这个 Literal**（扩了等于动静态目录的类型语义），渠道归属由 id 前缀与旁表承担。理由：`tests/test_preset_voices.py:40` 是闭合键集合断言，`resolve_default_voice` 等下游按 dict 取值——这条契约让那三个测试继续当守卫
-- [ ] 音色测试口径：**禁止把库音色并进模块级静态列表**——那样 `tests/test_preset_voices.py:25`（`len==4`）、`:38`、`:40` 与 `tests/test_multilang_tts.py:5`、`tests/test_skill_audio_template_speaker.py:42-45` 会红。这三个文件不改断言，改设计；另加断言：静态列表恒为 4 条内置豆包音色，`list_voices()` ⊇ 静态列表
-- [ ] 音色准入与默认音色两个函数必须一起改（漏一个则渠道音色「可见但不可用 / 可用但不可默认」）：`orchestration/voices.py:28` `visible_doubao_voice_ids()`——它是 `ensure_voice_id_supported`（`voice_catalog.py:86-90`）的内部依赖，不加渠道分支则渠道音色仍被判「不在当前目录或白名单内」；`orchestration/voices.py:36` `resolve_default_voice()`——调上一函数取 `allowed[0]`，不改则渠道音色永远当不了默认
-- [ ] `env` 白名单语义写死：`DOUBAO_TTS_ENABLED_SPEAKERS` / `DOUBAO_TTS_DEFAULT_SPEAKER` 只按**豆包 speaker id** 过滤（`f"doubao:{speaker}"`），**渠道音色不受这两个 env 约束**，其可见性只由绑定的 `visible_to_users` 决定。否则管理员配了渠道音色却因 env 不匹配而不可见
-- [ ] `edge` 的处置（保持停用，不重新准入）：`voice_catalog.py:77` 的 `is_retired_voice_id` 把 `preset:` / `edge:` 前缀与裸 `xx-XX-…Neural` 判为已停用，`ensure_voice_id_supported` 会抛 `RETIRED_VOICE_ERROR`。**合成分发保持该拒绝**；重新准入属行为变更，不在本计划内
-- [ ] 视频链 TTS 归因（这是**计价**问题，不是合成问题）：`routers/video_gen.py` 的 `_cost_resolve_prices`（函数定义 `:669`，三分支 `:681-686`，`resolve_media_price` 调用紧随其后；定稿时的 `:633` / `:643-650` 已因基线漂移位移）把 `doubao_tts` / `qihu_tts` / `edge` 当价目桶，`edge` 是「既非 doubao 也非 qihu」的兜底桶。改为按绑定解析：doubao / qihu 命中映射到对应渠道，**兜底不得落进任何真实渠道的价目**（渠道未知时显式 unpriced，不猜）；合成侧仍由 `video_gen/service.py` 的音色校验与 gather 分发决定，两者不共用一份 if-链
-- [ ] 补第 6 个前缀门控函数：`video_gen/service.py:203-211` 的 `_tts_concurrency(voice_id)`——`startswith(("preset:", "doubao:"))` 命中才给并发 3，其余落 5。渠道音色（如 `qihu:`）不匹配 → 落 5；若该渠道是有限流的付费云 TTS，会系统性触发 429，而 TTS 豁免回退、429 不降级只失败，**配音直接报错且无兜底**，且本地不模拟限流、测不出来。渠道音色必须按其渠道限流档位取值
-- [ ] 前缀口径统一：`_tts_concurrency` 用带冒号的 `("preset:", "doubao:")`，而 `_cost_resolve_prices`（`routers/video_gen.py:681-683`）用不带冒号的 `startswith("doubao")` / `startswith("qihu")`。补渠道分支时确认 360 渠道音色 id 的前缀能被**两处同时匹配**，别只改一处
-- [ ] 协议族澄清（免得执行到批次末尾以为漏项停手）：能力表里的 `openspeech_tts`（火山）与 `reader_fetch`（Jina / InfoQuest）**本期不写新 adapter**，直接沿用现有 `voice_twin/volcengine_client.py` 与 `tools:` 段的 Jina 实现
-- [ ] 媒体类型五处同步：`METHOD_TO_MEDIA_TYPE`（`search`/`fetch`/`ocr`/`asr`）、`media_pricing.py:39-40` 的 `VALID_UNITS`（补 `per_page`/`per_request`）与 `VALID_MEDIA_TYPES`、`media_pricing_resolver.py:195-228` 的单位估算分支、`test_media_constants.py`（严格相等断言改为新集合 + AST 守卫改按调用点收集）、前端 `TypeTab` + 页签数组 + 过滤 + 三处三元
+- [x] `model_config/adapters/search_360.py`（`GET /v2/mwebsearch`，裸 key 鉴权）（批次 2，2026-12-09）
+- [x] `model_config/adapters/tts_360.py`（SSE 流式，base64 分片，音色参数）（批次 2，2026-12-09）
+- [x] `model_config/adapters/asr_360.py`（`POST /v1/audios/generations`，分句与词级时间戳）（批次 2，2026-12-09）
+- [x] `model_config/adapters/fetch_360.py`（`chat_browser`，固定提示词，标注有损）（批次 2，2026-12-09）
+- [x] 内置工具挂载：`transcribe_audio` / `ocr_document`，按绑定的 `enabled` 条件挂载（批次 2，2026-12-09）
+- [ ] 前端选择器放行渠道音色：`core/video-gen/voice-filtering.ts`（单测改口径）与 `core/voice-twin/voice-filters.ts`、`types.ts`；vimax 侧只列豆包音色（`narration_generator.py` 不改，记 backlog）（差集核对增补）——**部分完成（2026-12-09）**：标准视频链与音色工坊的选择器已放行；ViMax 任务的前端下拉仍会列出渠道音色（`video-gen-create-dialog.tsx` / `video-gen-detail-audio-settings.tsx` 的调用点不在 allow，后端已在付费前拒绝），待补 allow
+- [x] 音色目录：**静态 `CURATED_VOICES` 保持"内置音色"语义不变**，新增 `list_voices()`（内置 + 库绑定音色）与其查询入口；四处消费方（`routers/video_gen.py:1011`、`routers/voice_twin.py:107`、`video_gen/engines/vimax/dialogue.py:298`、`orchestration/voices.py:24`）改为取合并视图；`ensure_voice_id_supported` / `get_catalog_voice()`（经 `voice_catalog.py:70` 的 `_CATALOG_BY_ID`，import 期快照）一并改为可查库音色（批次 2，2026-12-09）
+- [x] 音色形状契约：`list_voices()` 返回 **五键 `dict[str, str]`**（`id`/`name`/`locale`/`gender`/`provider`），**不返回 `CatalogVoice`**——`voice_catalog.py:10` 的 `VoiceProvider = Literal["doubao"]` 是闭合类型，渠道音色的 `provider` 必然非 doubao。故：`provider` 字段允许非 doubao 值，**不扩这个 Literal**（扩了等于动静态目录的类型语义），渠道归属由 id 前缀与旁表承担。理由：`tests/test_preset_voices.py:40` 是闭合键集合断言，`resolve_default_voice` 等下游按 dict 取值——这条契约让那三个测试继续当守卫（批次 2，2026-12-09）
+- [x] 音色测试口径：**禁止把库音色并进模块级静态列表**——那样 `tests/test_preset_voices.py:25`（`len==4`）、`:38`、`:40` 与 `tests/test_multilang_tts.py:5`、`tests/test_skill_audio_template_speaker.py:42-45` 会红。这三个文件不改断言，改设计；另加断言：静态列表恒为 4 条内置豆包音色，`list_voices()` ⊇ 静态列表（批次 2，2026-12-09）
+- [x] 音色准入与默认音色两个函数必须一起改（漏一个则渠道音色「可见但不可用 / 可用但不可默认」）：`orchestration/voices.py:28` `visible_doubao_voice_ids()`——它是 `ensure_voice_id_supported`（`voice_catalog.py:86-90`）的内部依赖，不加渠道分支则渠道音色仍被判「不在当前目录或白名单内」；`orchestration/voices.py:36` `resolve_default_voice()`——调上一函数取 `allowed[0]`，不改则渠道音色永远当不了默认（批次 2，2026-12-09）
+- [x] `env` 白名单语义写死：`DOUBAO_TTS_ENABLED_SPEAKERS` / `DOUBAO_TTS_DEFAULT_SPEAKER` 只按**豆包 speaker id** 过滤（`f"doubao:{speaker}"`），**渠道音色不受这两个 env 约束**，其可见性只由绑定的 `visible_to_users` 决定。否则管理员配了渠道音色却因 env 不匹配而不可见（批次 2，2026-12-09）
+- [x] `edge` 的处置（保持停用，不重新准入）：`voice_catalog.py:77` 的 `is_retired_voice_id` 把 `preset:` / `edge:` 前缀与裸 `xx-XX-…Neural` 判为已停用，`ensure_voice_id_supported` 会抛 `RETIRED_VOICE_ERROR`。**合成分发保持该拒绝**；重新准入属行为变更，不在本计划内（批次 2，2026-12-09）
+- [x] 视频链 TTS 归因（这是**计价**问题，不是合成问题）：`routers/video_gen.py` 的 `_cost_resolve_prices`（函数定义 `:669`，三分支 `:681-686`，`resolve_media_price` 调用紧随其后；定稿时的 `:633` / `:643-650` 已因基线漂移位移）把 `doubao_tts` / `qihu_tts` / `edge` 当价目桶，`edge` 是「既非 doubao 也非 qihu」的兜底桶。改为按绑定解析：doubao / qihu 命中映射到对应渠道，**兜底不得落进任何真实渠道的价目**（渠道未知时显式 unpriced，不猜）；合成侧仍由 `video_gen/service.py` 的音色校验与 gather 分发决定，两者不共用一份 if-链（批次 2，2026-12-09）
+- [x] 补第 6 个前缀门控函数：`video_gen/service.py:203-211` 的 `_tts_concurrency(voice_id)`——`startswith(("preset:", "doubao:"))` 命中才给并发 3，其余落 5。渠道音色（如 `qihu:`）不匹配 → 落 5；若该渠道是有限流的付费云 TTS，会系统性触发 429，而 TTS 豁免回退、429 不降级只失败，**配音直接报错且无兜底**，且本地不模拟限流、测不出来。渠道音色必须按其渠道限流档位取值（批次 2，2026-12-09）
+- [x] 前缀口径统一：`_tts_concurrency` 用带冒号的 `("preset:", "doubao:")`，而 `_cost_resolve_prices`（`routers/video_gen.py:681-683`）用不带冒号的 `startswith("doubao")` / `startswith("qihu")`。补渠道分支时确认 360 渠道音色 id 的前缀能被**两处同时匹配**，别只改一处（批次 2，2026-12-09）
+- [x] 协议族澄清（免得执行到批次末尾以为漏项停手）：能力表里的 `openspeech_tts`（火山）与 `reader_fetch`（Jina / InfoQuest）**本期不写新 adapter**，直接沿用现有 `voice_twin/volcengine_client.py` 与 `tools:` 段的 Jina 实现（批次 2，2026-12-09）
+- [x] 媒体类型五处同步：`METHOD_TO_MEDIA_TYPE`（`search`/`fetch`/`ocr`/`asr`）、`media_pricing.py:39-40` 的 `VALID_UNITS`（补 `per_page`/`per_request`）与 `VALID_MEDIA_TYPES`、`media_pricing_resolver.py:195-228` 的单位估算分支、`test_media_constants.py`（严格相等断言改为新集合 + AST 守卫改按调用点收集）、前端 `TypeTab` + 页签数组 + 过滤 + 三处三元（批次 2，2026-12-09）
 
 批次 3：DeepSeek adapter（搜索 / 抓取 / OCR / TTS / ASR）
 
@@ -359,14 +359,14 @@
 - [x] 422 只回 `type`/`loc`/`msg`；日志与审计行不含明文或密文
 - [x] `/reorder` 在唯一约束下不冲突
 - [x] 探针：10 秒冷却生效；日上限按审计表计数；探针**不产生** `external_api_calls` 行
-- [ ] 媒体类型反查：四个新 method 都能反查到各自类型；`media_pricing` 接受四种新 `VALID_MEDIA_TYPES` 与 `per_page`/`per_request`
-- [ ] 新单位估算：`per_request` 一次调用即计价；`per_page` 有 `metadata.page` 才计价、缺失返回 None（不猜）；两者配置价后不落 unpriced
+- [x] 媒体类型反查：四个新 method 都能反查到各自类型；`media_pricing` 接受四种新 `VALID_MEDIA_TYPES` 与 `per_page`/`per_request`（批次 2，2026-12-09）
+- [x] 新单位估算：`per_request` 一次调用即计价；`per_page` 有 `metadata.page` 才计价、缺失返回 None（不猜）；两者配置价后不落 unpriced（批次 2，2026-12-09）
 - [x] `/api/models` 的 `registry_source` 三态可断言：`db` / `yaml`（部署方显式选择，非故障）/ `yaml-degraded`（故障）（批次 1b，2026-12-09）
-- [ ] 音色：静态目录恒 4 条、`list_voices()` ⊇ 静态、返回值恰为五键且 `provider` 可为非 doubao
-- [ ] 音色准入：渠道音色不被 `visible_doubao_voice_ids()` 判为「不在目录」；`preset:` / `edge:` / 裸 Neural id 仍抛 `RETIRED_VOICE_ERROR`
-- [ ] 视频链计价归因：doubao / qihu 音色命中对应渠道价目；未知音色显式 unpriced，**不落** `edge` 兜底桶冒充真实渠道
-- [ ] `_tts_concurrency`：渠道音色不落 5（按渠道限流档位取值）；带冒号与不带冒号两种前缀写法都能被 `_tts_concurrency` 与 `_cost_resolve_prices` 同时匹配
-- [ ] adapter：每个协议族的请求构造与响应解析（mock + 录制的响应样本）
+- [x] 音色：静态目录恒 4 条、`list_voices()` ⊇ 静态、返回值恰为五键且 `provider` 可为非 doubao（批次 2，2026-12-09）
+- [x] 音色准入：渠道音色不被 `visible_doubao_voice_ids()` 判为「不在目录」；`preset:` / `edge:` / 裸 Neural id 仍抛 `RETIRED_VOICE_ERROR`（批次 2，2026-12-09）
+- [x] 视频链计价归因：doubao / qihu 音色命中对应渠道价目；未知音色显式 unpriced，**不落** `edge` 兜底桶冒充真实渠道（批次 2，2026-12-09）
+- [x] `_tts_concurrency`：渠道音色不落 5（按渠道限流档位取值）；带冒号与不带冒号两种前缀写法都能被 `_tts_concurrency` 与 `_cost_resolve_prices` 同时匹配（批次 2，2026-12-09）
+- [ ] adapter：每个协议族的请求构造与响应解析（mock + 录制的响应样本）——**部分完成（2026-12-09）**：360 的四个协议族已覆盖（`backend/tests/test_model_config_adapters_360.py`，51 条）；DeepSeek / 豆包的随批次 3 / 4
 - [x] 前端：面板渲染、表单 schema 驱动、仅管理员可见、CSRF 头
 
 行为级：
@@ -376,10 +376,10 @@
 - [x] 首发失败路径：故意让首版构建抛错 → 服务仍起、`registry_source="yaml-degraded"`、日志有 error、管理页有横幅；DB 恢复后下个周期自动清除标记（批次 1b，2026-12-09）
 - [ ] 管理员加一条 LLM → 实际 run 走通（`RUN_LIVE=1`，`live` marker）——**部分完成（2026-12-09）**：同一路径的端到端用例已落并默认运行（`backend/tests/test_model_config_run_e2e.py`，上游为进程内假服务：真实管理端 HTTP、真实名册时钟周期、真实 provider 客户端、真实 agent 图）；真实付费调用未执行——本机没有任何可用密钥，用例 `backend/tests/test_model_config_live.py` 已写好（opt-in），待导出 `MC_LIVE_API_KEY` 等环境变量后补跑
 - [x] 停用被 `summarization.model_name` / `mode_defaults` 引用的模型 → 拒绝并给出引用点
-- [ ] 音色端到端：新增渠道 + 上架音色后，用户侧选择器可见、可作默认音色、合成走通（`RUN_LIVE=1`，最小 1 帧）
+- [ ] 音色端到端：新增渠道 + 上架音色后，用户侧选择器可见、可作默认音色、合成走通（`RUN_LIVE=1`，最小 1 帧）——**部分完成（2026-12-09）**：进程内桩 adapter 下「写库 → 名册时钟周期 → 选择器可见 → 作默认 → 合成走通」已落并默认运行（`backend/tests/test_model_config_voices.py`）；真实合成未执行——本机没有 360 凭据
 - [x] 两个管理员并发保存 → 第二个 409
-- [ ] 八能力各一条真实调用断言：六种热生效能力（LLM / TTS / ASR / OCR / 搜索 / 抓取）在网关进程内直接断言（`RUN_LIVE=1`，最小付费，记录花费）；生图 / 生视频按 AGENTS.md 允许的形态——保存后断言「待重启」标记与 provider registry 落盘，真实生成调用列为「生效验证（部署侧）」条目，不在本计划内伪装成已验。完成定义维持「八能力」，其中两条以重启生效断言计。
-- [ ] `MODEL_REGISTRY_SOURCE=yaml` 时：名册 = yaml、搜索/抓取回到 DDG+Jina、ASR/OCR 工具不挂载
+- [ ] 八能力各一条真实调用断言：六种热生效能力（LLM / TTS / ASR / OCR / 搜索 / 抓取）在网关进程内直接断言（`RUN_LIVE=1`，最小付费，记录花费）；生图 / 生视频按 AGENTS.md 允许的形态——保存后断言「待重启」标记与 provider registry 落盘，真实生成调用列为「生效验证（部署侧）」条目，不在本计划内伪装成已验。完成定义维持「八能力」，其中两条以重启生效断言计。——**部分完成（2026-12-09）**：360 的 TTS / ASR / 搜索 / 抓取四项已在 `httpx.MockTransport` 上断言请求与解析（批次 2）；真实付费调用未执行；OCR 与豆包三项随批次 3 / 4
+- [x] `MODEL_REGISTRY_SOURCE=yaml` 时：名册 = yaml、搜索/抓取回到 DDG+Jina、ASR/OCR 工具不挂载（批次 2，2026-12-09）
 
 **风险与回滚**
 
