@@ -74,6 +74,10 @@ export interface MockStoryboardFrame {
   /** PR3（2026-11-29）：失败阶段 / 新视觉是否已提交（后端 PR1 字段）。 */
   regen_failed_stage?: "visual" | "tts" | "srt" | null;
   visual_committed?: boolean | null;
+  /** 帧身份计划 PR4（协议 §3.1）：最近一轮预览的身份与时间戳。 */
+  preview_state_at?: string | null;
+  preview_op_id?: string | null;
+  preview_round?: number | null;
 }
 
 /** 单镜重生脚本化终态（PR3）：由用例排队，mock 在轮询 N 次后落到帧上。 */
@@ -89,6 +93,16 @@ export interface MockRegenOutcome {
   afterPolls?: number;
   /** done 时写入的新本地路径（缺省 visuals/img_000X_<ts>.png）；null = 只有 URL 变化。 */
   newLocalPath?: string | null;
+}
+
+/** 单帧预览脚本化终态（帧身份计划 PR4）：由用例按帧 id 排队，mock 在轮询 N 次后落到帧上。 */
+export interface MockPreviewOutcome {
+  state: "done" | "error";
+  preview_error?: string | null;
+  /** done 时写的新图 URL（缺省 https://cdn.example/preview-<帧 id 末 4 位>.png）。 */
+  visualUrl?: string;
+  /** 受理后第几次 storyboard GET 落终态（缺省 2）。 */
+  afterPolls?: number;
 }
 
 export interface MockStoryboard {
@@ -144,6 +158,27 @@ export interface MockVideoAPI {
     frameIndex: number,
     outcome: MockRegenOutcome,
   ): void;
+  /** POST /tasks/{id}/frames/{i}/preview 记录（帧身份计划 PR4）：所带的 X-Frame-Id 与 Idempotency-Key。 */
+  readonly framePreviewRequests: {
+    method: string;
+    url: string;
+    frameId: string | null;
+    opId: string | null;
+  }[];
+  /** 每次 preview 202 响应体里服务端给的那一轮（status / op_id / round）。 */
+  readonly framePreviewResponses: {
+    status: string;
+    op_id: string;
+    round: number | null;
+  }[];
+  /** 排队一次单帧预览终态（按帧 id：在途期间前面的帧被删也不串）。 */
+  queuePreviewOutcome(
+    taskId: string,
+    frameId: string,
+    outcome: MockPreviewOutcome,
+  ): void;
+  /** 下一次 POST preview：mock 照常受理（写 running + 开轮），但响应在代理上丢了（连接重置）。 */
+  dropNextPreviewResponse(): void;
   /** PR3：字幕夹具（GET /subtitle 返回；PUT 保存后置锁）。 */
   seedSubtitle(
     taskId: string,
@@ -364,6 +399,30 @@ function regenTerminalPatch(
   };
 }
 
+/**
+ * 单帧预览终态写到帧上的字段（帧身份计划 PR4；帧上的 preview_op_id / preview_round 不动——终态守卫只认本轮）。
+ */
+function previewTerminalPatch(
+  frameKey: string,
+  outcome: MockPreviewOutcome,
+): Partial<MockStoryboardFrame> {
+  if (outcome.state === "done") {
+    return {
+      preview_state: "done",
+      preview_state_at: now(),
+      preview_error: null,
+      visual_url:
+        outcome.visualUrl ??
+        `https://cdn.example/preview-${frameKey.slice(-4)}.png`,
+    };
+  }
+  return {
+    preview_state: "error",
+    preview_state_at: now(),
+    preview_error: outcome.preview_error ?? "预览生成失败：provider down",
+  };
+}
+
 let _sampleWebp: Buffer | null = null;
 /** 样例图字节（进程内缓存一次）：帧画面缩略图 GET 的基底，尾部按帧追加标记。 */
 function sampleWebpBytes(): Buffer {
@@ -395,6 +454,24 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
   const deleteRequests: RecordedRequest[] = [];
   const projectRequests: RecordedRequest[] = [];
   const regenerateRequests: RecordedRequest[] = [];
+  // 帧身份计划 PR4：单帧预览的在途登记（按 taskId + 帧 id，值 = 那一轮）、请求记录与 202 响应记录
+  const previewInflight = new Map<
+    string,
+    { opId: string; round: number | null; startedAt: string; aliases: string[] }
+  >();
+  const framePreviewRequests: {
+    method: string;
+    url: string;
+    frameId: string | null;
+    opId: string | null;
+  }[] = [];
+  const framePreviewResponses: {
+    status: string;
+    op_id: string;
+    round: number | null;
+  }[] = [];
+  let dropPreviewResponse = false;
+  let previewOpSeq = 0;
   const visualRequests: RecordedRequest[] = [];
   const dismissRequests: RecordedRequest[] = [];
   const subtitles = new Map<
@@ -417,6 +494,11 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
   const bulkDisableRequests: RecordedRequest[] = [];
   const taskDetailRequests: RecordedTaskDetailRequest[] = [];
   let failCreate: { status: 422 | 503; detail: unknown } | undefined;
+  // 帧身份计划 PR4：排队中的单帧预览终态（键 = taskId + 帧 id），每次 storyboard GET 递减 afterPolls
+  const previewQueue = new Map<
+    string,
+    { outcome: MockPreviewOutcome; pollsLeft: number }
+  >();
   let failListStatus: number | undefined;
   /** 一次性失败注入，按槽位索引：命中即取出（下一次请求恢复正常）。 */
   const failures: Partial<
@@ -727,6 +809,25 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
             }
           }
         }
+        // 帧身份计划 PR4：排队中的单帧预览终态按帧 id 落到帧上（在途期间前面的帧被删也不串）；
+        // 同时写回 storyboards 里存的那份（后续 GET 看的是它）。帧已不存在 → 这一期作废。
+        for (const [key, entry] of previewQueue) {
+          if (!key.startsWith(`${taskId}:`)) continue;
+          const frameKey = key.slice(taskId.length + 1);
+          const f = payload.frames?.find((fr) => fr.id === frameKey);
+          if (!f) {
+            previewQueue.delete(key);
+            previewInflight.delete(key);
+            continue;
+          }
+          entry.pollsLeft -= 1;
+          if (entry.pollsLeft > 0) continue;
+          previewQueue.delete(key);
+          previewInflight.delete(key);
+          Object.assign(f, previewTerminalPatch(frameKey, entry.outcome));
+          const stored = storyboard.frames?.find((fr) => fr.id === frameKey);
+          if (stored) Object.assign(stored, f);
+        }
         return json(route, 200, payload);
       }
 
@@ -823,6 +924,11 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
           storyboard.frames = storyboard.frames
             .filter((frame) => frame !== target)
             .map((frame, index) => ({ ...frame, index }));
+          // 帧在途中被删：它的在途登记与排队终态一并作废（后端同口径：不写任何状态，删除本轮产物）
+          previewInflight.delete(
+            `${taskId}:${target.id ?? `idx:${frameIndex}`}`,
+          );
+          previewQueue.delete(`${taskId}:${target.id ?? `idx:${frameIndex}`}`);
         }
         return json(route, 200, { status: "deleted" });
       }
@@ -935,6 +1041,111 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
           mode,
           started_at: startedAt,
         });
+      }
+
+      // 帧身份计划 PR4：单帧预览——与后端 preview_frame_visual 同序的最小实现（协议 §3.3 / §3.4）：
+      // 状态门 → storyboard → 帧（带 X-Frame-Id 按 id 定位）→ 在途登记（replayed / already_running）
+      // → 开轮写 running + op。终态由用例 queuePreviewOutcome 排队，mock 在轮询中落到帧上。
+      if (/^frames\/\d+\/preview$/.test(suffix) && method === "POST") {
+        const headers = route.request().headers();
+        const key = headers["idempotency-key"];
+        framePreviewRequests.push({
+          method,
+          url: path,
+          frameId: headers["x-frame-id"] ?? null,
+          opId: key ?? null,
+        });
+        if (
+          task.status !== "draft" &&
+          task.status !== "ready" &&
+          task.status !== "failed"
+        ) {
+          return json(route, 409, {
+            detail: "Preview only available for draft, ready, or failed tasks",
+          });
+        }
+        const storyboard = storyboards.get(taskId);
+        if (!storyboard?.frames) {
+          return json(route, 404, { detail: "Storyboard file not found" });
+        }
+        // 与后端同序：key 不合法 → 400（不读盘、不登记）
+        if (key !== undefined && !/^[A-Za-z0-9-]{1,64}$/.test(key)) {
+          return json(route, 400, { detail: "Invalid Idempotency-Key" });
+        }
+        const located = locateFrame(
+          route,
+          storyboard,
+          Number(suffix.split("/")[1]),
+        );
+        if (located === "gone") {
+          return json(route, 409, { detail: FRAME_GONE_DETAIL });
+        }
+        const frame = located;
+        if (!frame || !(frame.image_prompt ?? "").trim()) {
+          return json(route, 400, { detail: "Frame is not previewable" });
+        }
+        const inflightKey = `${taskId}:${frame.id ?? `idx:${frame.index}`}`;
+        const entry = previewInflight.get(inflightKey);
+        if (entry) {
+          const accepted = (status: "replayed" | "already_running") => {
+            const body = {
+              status,
+              op_id: entry.opId,
+              round: entry.round,
+              started_at: entry.startedAt,
+            };
+            framePreviewResponses.push(body);
+            return json(route, 202, body);
+          };
+          // 同一个 key（或记进 aliases 的 key）→ replayed，不开新轮；别的 key → 加入在途的那一轮
+          if (key && (entry.opId === key || entry.aliases.includes(key))) {
+            return accepted("replayed");
+          }
+          if (key && !entry.aliases.includes(key)) entry.aliases.push(key);
+          return accepted("already_running");
+        }
+        // 没有在途条目，但帧上记着这个 key 的那一轮（已结束）→ replayed
+        if (key && frame.preview_op_id === key) {
+          const body = {
+            status: "replayed" as const,
+            op_id: key,
+            round: frame.preview_round ?? null,
+            started_at: frame.preview_state_at ?? null,
+          };
+          framePreviewResponses.push(body);
+          return json(route, 202, body);
+        }
+        // 开轮：与后端 begin_round 同一落盘——running + op_id + round（旧值 + 1）
+        const round = (frame.preview_round ?? 0) + 1;
+        const opId = key ?? `mock-op-${(previewOpSeq += 1)}`;
+        const startedAt = now();
+        Object.assign(frame, {
+          preview_state: "running" as const,
+          preview_state_at: startedAt,
+          preview_error: null,
+          preview_op_id: opId,
+          preview_round: round,
+        });
+        previewInflight.set(inflightKey, {
+          opId,
+          round,
+          startedAt,
+          aliases: [],
+        });
+        previewQueue.delete(inflightKey);
+        const body = {
+          status: "started" as const,
+          op_id: opId,
+          round,
+          started_at: startedAt,
+        };
+        framePreviewResponses.push(body);
+        if (dropPreviewResponse) {
+          // 用例脚本：服务端已受理，但响应在代理上丢了——客户端看到网络错误，用同一个 key 重发
+          dropPreviewResponse = false;
+          return route.abort("connectionreset");
+        }
+        return json(route, 202, body);
       }
 
       // PR3：帧画面缩略图（帧条 / 操作面板共用）——回样例图 / 样例视频（按帧 visual_type），
@@ -1179,6 +1390,17 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         pollsLeft: outcome.afterPolls ?? 2,
         servedStale: false,
       });
+    },
+    framePreviewRequests,
+    framePreviewResponses,
+    queuePreviewOutcome(taskId, frameId, outcome) {
+      previewQueue.set(`${taskId}:${frameId}`, {
+        outcome,
+        pollsLeft: outcome.afterPolls ?? 2,
+      });
+    },
+    dropNextPreviewResponse() {
+      dropPreviewResponse = true;
     },
     seedSubtitle(taskId, cues) {
       subtitles.set(taskId, { cues, locked: false });

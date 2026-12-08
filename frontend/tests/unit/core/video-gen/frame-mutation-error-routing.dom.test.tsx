@@ -1,5 +1,7 @@
 /**
- * 2026-12-04 预览按轮次结案计划 Task 2（D3）：usePreviewFrame / useRegenerateFrame 的 onError 分发契约。
+ * 2026-12-04 预览按轮次结案计划 Task 2（D3）：useRegenerateFrame 的 onError 分发契约。
+ * （usePreviewFrame 的同类用例随帧身份计划 PR4 迁到轮次协议，见
+ * tests/unit/components/workspace/video-gen/preview-op-protocol.dom.test.tsx。）
  *
  * - 同步 4xx：服务端确未启动 → onSyncError（立即释放），不碰确认窗。
  * - 非 4xx（网络层 / 5xx）：接了确认窗（传了 onUnconfirmed）→ onUnconfirmed、不调 onSyncError；toast 按有无
@@ -17,12 +19,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import {
-  VideoApiError,
-  previewFrame,
-  regenerateFrame,
-} from "@/core/video-gen/api";
-import { usePreviewFrame, useRegenerateFrame } from "@/core/video-gen/hooks";
+import { VideoApiError, regenerateFrame } from "@/core/video-gen/api";
+import { useRegenerateFrame } from "@/core/video-gen/hooks";
 
 vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() },
@@ -33,7 +31,7 @@ vi.mock("@/core/config", () => ({
 vi.mock("@/core/api/fetcher", () => ({ fetch: vi.fn() }));
 vi.mock("@/core/video-gen/api", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
-  return { ...actual, previewFrame: vi.fn(), regenerateFrame: vi.fn() };
+  return { ...actual, regenerateFrame: vi.fn() };
 });
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -85,76 +83,6 @@ beforeEach(() => {
 
 afterEach(async () => {
   for (const cleanup of cleanups) await cleanup();
-});
-
-describe("usePreviewFrame 的 onError 分发", () => {
-  it("同步 4xx → onSyncError，不碰确认窗，toast 带后端 detail", async () => {
-    vi.mocked(previewFrame).mockRejectedValueOnce(
-      new VideoApiError("该镜正在重新生成画面，请等待完成后再生成预览图", 409),
-    );
-    const onSyncError = vi.fn();
-    const onUnconfirmed = vi.fn();
-    const mut = await renderHook(() =>
-      usePreviewFrame("vg_1", { onSyncError, onUnconfirmed }),
-    );
-
-    await runMutation(() => mut().mutate(0));
-
-    expect(onSyncError).toHaveBeenCalledWith(0);
-    expect(onUnconfirmed).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledWith(
-      "预览图生成失败：该镜正在重新生成画面，请等待完成后再生成预览图",
-    );
-  });
-
-  it("网络层失败 + 接了确认窗 → onUnconfirmed、不调 onSyncError，toast「网络异常…确认中」", async () => {
-    vi.mocked(previewFrame).mockRejectedValueOnce(
-      new TypeError("Failed to fetch"),
-    );
-    const onSyncError = vi.fn();
-    const onUnconfirmed = vi.fn();
-    const mut = await renderHook(() =>
-      usePreviewFrame("vg_1", { onSyncError, onUnconfirmed }),
-    );
-
-    await runMutation(() => mut().mutate(3));
-
-    expect(onUnconfirmed).toHaveBeenCalledWith(3);
-    expect(onSyncError).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledWith(
-      "网络异常，正在确认预览是否已受理…",
-    );
-  });
-
-  it("5xx + 接了确认窗 → toast「服务异常（N）…确认中」而不是「网络异常」", async () => {
-    vi.mocked(previewFrame).mockRejectedValueOnce(
-      new VideoApiError("Bad Gateway", 502),
-    );
-    const mut = await renderHook(() =>
-      usePreviewFrame("vg_1", { onSyncError: vi.fn(), onUnconfirmed: vi.fn() }),
-    );
-
-    await runMutation(() => mut().mutate(0));
-
-    expect(toast.error).toHaveBeenCalledWith(
-      "服务异常（502），正在确认预览是否已受理…",
-    );
-  });
-
-  it("网络层失败 + 未接确认窗 → 维持修前行为：不调 onSyncError（pending 交轮询 / 超时兜底），toast 旧文案", async () => {
-    vi.mocked(previewFrame).mockRejectedValueOnce(
-      new TypeError("Failed to fetch"),
-    );
-    const onSyncError = vi.fn();
-    const mut = await renderHook(() =>
-      usePreviewFrame("vg_1", { onSyncError }),
-    );
-
-    await runMutation(() => mut().mutate(0));
-
-    expect(onSyncError).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledWith("预览图生成失败：Failed to fetch");
-  });
 });
 
 describe("useRegenerateFrame 的 onError 分发", () => {

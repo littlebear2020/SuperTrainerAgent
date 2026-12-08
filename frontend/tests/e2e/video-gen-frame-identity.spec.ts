@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 import {
   mockVideoAPI,
@@ -87,4 +87,126 @@ test("过期页面上传替换：另一个标签页删过这一帧 → 409 固�
     "https://example.com/old-2.png",
   );
   expect(api.uploadVisualRequests).toHaveLength(1);
+});
+
+/** 有图帧卡的预览入口是「重新生成」。 */
+function regen(page: Page, domIndex: number) {
+  return page
+    .locator(`#frame-card-${domIndex}`)
+    .getByRole("button", { name: "重新生成" });
+}
+
+test("预览第 3 镜在途时删掉第 1 镜：结果落在原帧上（「分镜 2 画面已更新」+ 卡片显示新图），相邻帧无错误提示", async ({
+  page,
+}) => {
+  const api = mockVideoAPI(page);
+  api.seedTask({ id: TASK_ID, status: "draft", progress: 100 });
+  api.upsertStoryboard(TASK_ID, STORYBOARD);
+  // 第 3 镜的稳定身份：删帧重排后不变
+  const movingId = frame(2).id;
+  expect(movingId).toBeTruthy();
+
+  await page.goto(`/workspace/video-gen/${TASK_ID}/storyboard`);
+  await expect(page.getByText("分镜编辑器")).toBeVisible({ timeout: 10_000 });
+
+  // 第 3 镜点「重新生成」：请求带帧 id（X-Frame-Id）与本次点击的 op id（Idempotency-Key）；
+  // mock 与真实后端同序——同步写 running、开第 1 轮
+  await regen(page, 2).click();
+  await expect
+    .poll(() => api.framePreviewRequests.length, { timeout: 5_000 })
+    .toBe(1);
+  expect(api.framePreviewRequests[0]).toMatchObject({
+    method: "POST",
+    url: `/api/video/tasks/${TASK_ID}/frames/2/preview`,
+    frameId: movingId,
+  });
+  expect(api.framePreviewRequests[0]?.opId).toMatch(/^[0-9a-f-]{36}$/);
+  expect(api.framePreviewResponses[0]).toMatchObject({
+    status: "started",
+    op_id: api.framePreviewRequests[0]?.opId,
+    round: 1,
+  });
+  await expect(regen(page, 2)).toBeDisabled(); // 在途：转圈
+
+  // 删掉第 1 镜（本页的删除入口；效果等同另一个标签页）
+  await page.locator("#frame-card-0").getByTitle("删除该分镜").click();
+  await page.getByRole("button", { name: "确定" }).click();
+
+  // 后端重排 0..N：原第 3 镜现在是第 2 镜，仍在途——按帧 id 跟踪，没有被静默收口
+  const moved = page.locator("#frame-card-1");
+  await expect(moved.getByText("第 3 镜旁白")).toBeVisible({ timeout: 10_000 });
+  await expect(regen(page, 1)).toBeDisabled();
+  await expect(page.locator("#frame-card-2")).toHaveCount(0);
+  await expect(page.getByText(/预览失败|预览超时|未能确认/)).toHaveCount(0);
+
+  // 服务端本轮结束：终态带着本轮的 op 落回原来那一帧
+  api.queuePreviewOutcome(TASK_ID, movingId ?? "", {
+    state: "done",
+    visualUrl: `https://example.com/new-${movingId}.png`,
+    afterPolls: 1,
+  });
+  await expect(page.getByText("分镜 2 画面已更新")).toBeVisible({
+    timeout: 10_000,
+  });
+  await expect(moved.getByRole("img", { name: "分镜 2" })).toHaveAttribute(
+    "src",
+    `https://example.com/new-${movingId}.png`,
+  );
+  await expect(regen(page, 1)).toBeEnabled();
+
+  // 相邻帧没被改、没有任何错误提示；全程只发过一次请求
+  await expect(page.getByRole("img", { name: "分镜 1" })).toHaveAttribute(
+    "src",
+    "https://example.com/old-1.png",
+  );
+  await expect(page.getByText("画面已更新")).toHaveCount(1);
+  expect(api.framePreviewRequests).toHaveLength(1);
+});
+
+test("服务端已受理但响应丢失：自动重试用同一个 key 重发，命中 replayed——只开一轮、只提示一次", async ({
+  page,
+}) => {
+  const api = mockVideoAPI(page);
+  api.seedTask({ id: TASK_ID, status: "draft", progress: 100 });
+  api.upsertStoryboard(TASK_ID, STORYBOARD);
+  const targetId = frame(1).id ?? "";
+  // 第一次 POST：mock 照常受理（写 running + 开轮），但响应在代理上丢了
+  api.dropNextPreviewResponse();
+
+  await page.goto(`/workspace/video-gen/${TASK_ID}/storyboard`);
+  await expect(page.getByText("分镜编辑器")).toBeVisible({ timeout: 10_000 });
+  await regen(page, 1).click();
+
+  // 约 1 秒后重试：同一个 Idempotency-Key、同一个帧 id
+  await expect
+    .poll(() => api.framePreviewRequests.length, { timeout: 10_000 })
+    .toBe(2);
+  const [first, second] = api.framePreviewRequests;
+  expect(second).toMatchObject({ opId: first?.opId, frameId: targetId });
+
+  // 服务端视角：第一次开轮（started），第二次命中 replayed——没有第二轮
+  expect(api.framePreviewResponses).toHaveLength(2);
+  expect(api.framePreviewResponses[0]).toMatchObject({
+    status: "started",
+    op_id: first?.opId,
+    round: 1,
+  });
+  expect(api.framePreviewResponses[1]).toMatchObject({
+    status: "replayed",
+    op_id: first?.opId,
+    round: 1,
+  });
+  await expect(page.getByText(/未能确认|预览失败|预览超时/)).toHaveCount(0);
+
+  api.queuePreviewOutcome(TASK_ID, targetId, {
+    state: "done",
+    visualUrl: "https://example.com/new-1.png",
+    afterPolls: 1,
+  });
+  await expect(page.getByText("分镜 2 画面已更新")).toBeVisible({
+    timeout: 10_000,
+  });
+  await expect(page.getByText("画面已更新")).toHaveCount(1);
+  await expect(regen(page, 1)).toBeEnabled();
+  expect(api.framePreviewRequests).toHaveLength(2);
 });

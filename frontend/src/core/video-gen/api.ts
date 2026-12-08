@@ -6,6 +6,7 @@ import { fetch } from "@/core/api/fetcher";
 import { readFastApiErrorDetail } from "@/core/api/read-fastapi-error";
 import { getBackendBaseURL } from "@/core/config";
 
+import type { FrameOpAccepted, FrameOpVars } from "./frameOps";
 import type {
   BGMListResponse,
   ProviderListResponse,
@@ -402,29 +403,26 @@ export async function updateSubtitle(
   return res.json();
 }
 
-/**
- * 单帧预览 202 响应（2026-12-04 D2）：`started_at` = 路由派发前同步写 running 时的 `preview_state_at`（服务端时钟），
- * 前端据此判代——只接受 `preview_state_at ≥ started_at` 的终态；`already_running` 也带该帧当前 running 的时间戳
- * （他标签页在跑 / 批量占位时读不到 → null，退回「任一终态释放」旧语义）。旧后端不带 `started_at`（undefined）。
- */
-export type PreviewAccepted = {
-  status: "started" | "already_running";
-  started_at?: string | null;
-};
-
-/** Generate a preview image for a single draft frame — 异步：202 started，结果经 storyboard 轮询下发（visual_url / preview_error）。 */
+/** Generate a preview image for a single draft frame — 异步：202 受理，结果经 storyboard 轮询下发（visual_url / preview_error）。
+ *  帧身份计划 §3.2 / §3.3：带 X-Frame-Id（按帧寻址，过期页面上不会生成到别的帧）与 Idempotency-Key（= 本次点击的
+ *  op id：同一个 key 重发命中 replayed，不开新轮、不重复派发）。响应的 op_id / round 是要盯的那一轮。 */
 export async function previewFrame(
   taskId: string,
-  frameIndex: number,
-): Promise<PreviewAccepted> {
+  vars: FrameOpVars,
+): Promise<FrameOpAccepted> {
   const res = await fetch(
-    `${BASE}/tasks/${encodeURIComponent(taskId)}/frames/${frameIndex}/preview`,
-    { method: "POST" },
+    `${BASE}/tasks/${encodeURIComponent(taskId)}/frames/${vars.frameIndex}/preview`,
+    {
+      method: "POST",
+      headers: {
+        ...frameHeaders(vars.frameId),
+        "Idempotency-Key": vars.opId,
+      },
+    },
   );
   if (!res.ok) {
     const detail = await readFastApiErrorDetail(res, "Failed to preview frame");
-    // 带 status：调用方据此区分「同步 4xx（服务端未启动）」与「5xx（可能已启动）」——
-    // 只有前者才立即释放 pending（2026-12-03 分镜画面隔离）
+    // 带 status：调用方据此区分「同步 4xx（服务端未启动：不重试、立即释放）」与「5xx / 网络失败（同一个 key 自动重试）」
     throw new VideoApiError(detail, res.status);
   }
   return res.json();
