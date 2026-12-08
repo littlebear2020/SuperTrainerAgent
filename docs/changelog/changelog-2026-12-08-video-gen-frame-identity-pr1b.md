@@ -1,6 +1,6 @@
 # Video-gen 帧稳定身份 PR1b：单帧接口按 X-Frame-Id 定位，在途登记与写回按帧 id
 
-> **状态**：已执行（2026-12-08；执行计划 `docs/plans/pending/2026-12-08-video-gen-frame-op-identity-plan.md` Task 1b；分支 `video-gen-frame-identity-pr1b` → main，PR 号与合入信息随合入回填；未部署、未调用付费 API、未跑 live）。
+> **状态**：已执行（2026-12-08；执行计划 `docs/plans/pending/2026-12-08-video-gen-frame-op-identity-plan.md` Task 1b；分支 `video-gen-frame-identity-pr1b` → PR #100 → main，rebase 合入 `f947ec79`（2026-12-08T05:36:56Z）；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：PR1a 给了每帧一个持久 id，这一批把单帧操作全部改成按 id 走——8 个单帧接口带 `X-Frame-Id` 时按 id 定位（找不到 409、文案固定），受理之后在途登记、后台、提交、错误写回、过期重置一律按帧 id。修前的三条缺陷（过期页面改到别的帧、在途预览遇到删帧把错误写到邻帧、批量预览排队中重复生成邻帧）各有一条行为用例钉住。
 > **关键决策**：重生后台的内部逻辑（音频拼接、`pending_regen_frames`、`dirty_frames`、文件名）仍按 index，代价是给增删 / 重排加一道「同任务有重生在途 → 409」；本轮 `op_id` 由服务端生成并写在帧上，终态写入三重守卫里「op_id 缺失按继续」；提交点指纹复核保留。
 > **影响面**：`backend/app/gateway/video_gen/service.py`、`backend/app/gateway/routers/video_gen.py`；新增 `test_frame_id_addressing.py`（14 条）、`test_preview_frame_identity.py`（11 条）、`test_regen_frame_identity.py`（5 条）；28 个既有测试文件随签名迁移（只改键与签名、夹具落盘即带 id，不删用例）。前端、worker、config 一行未动；用户可感知的变更是计划的 ④（过期页面上的操作返回「该镜已被删除或位置已变化，请刷新后重试」，不再改到别的帧）。
@@ -151,6 +151,8 @@
 - 评审第 1 轮修复后的后端全量 `cd backend && make test` → `11227 passed, 108 skipped, 564 warnings in 85.69s (0:01:25)`，exit 0
 - 根目录 `make check` → exit 0（backend ruff 通过；frontend eslint `✖ 120 problems (0 errors, 120 warnings)`，warning 为存量；prettier `All matched files use Prettier code style!`；knip 通过；i18n `829 个叶子全活`；docs convention OK）；评审第 1 轮修复后重跑 → 同样 exit 0（ruff `1384 files already formatted`）
 - `python3 scripts/check_docs_convention.py` → `OK 仓库治理约定全过（docs 命名/位置/月度归档/根目录白名单/CLAUDE 指针/测试落位/plan 状态头/backend/docs 形态/二进制禁区门禁/禁区规则镜像一致性）`
+- 评审第 2 轮（head `e7b8d3fe`）：`gh pr checks 100` → `backend-unit-tests pass 3m51s` / `quick-checks pass 21s` / `review pass 2m58s`；`gh pr view 100 --json mergeStateStatus` → `CLEAN`；评审摘要 `OpenCodeReview found 2 issue(s)`（1 条 medium 婉拒 / 1 条 low 登记，见「评审处置」）
+- 合入 `GH_REPO=littlebear2020/SuperTrainerAgent gh pr merge 100 --rebase` → exit 0；`gh pr view 100 --json state,mergedAt,mergeCommit` → `state=MERGED mergedAt=2026-12-08T05:36:56Z mergeCommit=f947ec79`；`git diff --stat e7b8d3fe origin/main` → 空（分支内容与合入后的 main 一致）；远程分支与 worktree 已清
 
 ## 旧前端套件（兼容判据）
 
@@ -184,6 +186,15 @@ PR1b 不改前端，CI 不触发前端任务（同 PR1a 的口径）；前端目
 
 第 1 轮没有需要登记 backlog 的婉拒项。
 
+**第 2 轮**（head `e7b8d3fe`，CI 三项 pass：`backend-unit-tests` 3m51s / `quick-checks` 21s / `review` 2m58s；PR 状态 CLEAN）：`OpenCodeReview found 2 issue(s)`——1 条 `medium`、1 条 `low`，没有 `high`。本轮没有改代码，合入的就是已评审的这个 head。
+
+| # | 严重度 | 位置 | 发现 | 处置 |
+|---|---|---|---|---|
+| 13 | medium | `service.py` 重生链路（内联在 L5263–5268） | 「混合身份」：状态按 frame id 写，`_regenerate_frame` 内部落盘（`_cas_updater` / `_audio_updater` / `_restore_frame_visual` / 后置验收）仍按 `frame_index`；担心重生期间前面的帧被删时，音频元数据 / 画面回滚写到挪过来的邻帧 | **婉拒，不改代码**。发现的前提走不到：增帧 / 删帧 / 重排三个入口都只允许 draft，单帧重生只在 ready / failed 受理，两组入口的状态域不相交；同任务有重生在途（含批量配音）时结构编辑另有 409（`_structural_edit_blocked`），守卫 `test_structural_edits_409_while_regen_inflight`。这是计划 D4 的明确决策，重生入口的 docstring 已写明；把入参切到 frame id 要改四处定位，属于计划外改动。PR2 在 `backend/docs/VIDEO_GEN_NOTES.md` 把 §1 不变量与这个前提写进「帧身份与单帧操作轮次协议」一节；收尾批次登记 backlog |
+| 14 | low | `service.py` `_delete_frame` | 带 id 找不到帧时 updater 置 `_gone` 后返回，但 `_update_storyboard` 仍在锁内重读并整文件回写一次（含帧 id 懒迁移） | **登记**：锁内重读、不丢更新、没有删任何帧，只是一次无意义的写盘。收尾批次登记 backlog |
+
+处置评论：https://github.com/littlebear2020/SuperTrainerAgent/pull/100#issuecomment-7507217205 。
+
 ## 未验证边界
 
 - **未部署、未调用付费 API、未跑 live**。Provider 一律是桩并断言 `generate_image` 调用次数。
@@ -193,3 +204,4 @@ PR1b 不改前端，CI 不触发前端任务（同 PR1a 的口径）；前端目
 - **旧前端兼容的证据形态同 PR1a**：CI 对不改前端的 PR 不触发前端任务；前端目录与基准逐哈希相同（`git rev-parse HEAD:frontend 5522128e:frontend` → 都是 `b06784d21de462c3fcb688249d20f0a1810a247f`），本地套件结果见下方「旧前端套件」。
 - **「仍在途」的判据用了既有的 10 分钟折算线**：守卫②区分「被更新的一轮取代」与「帧上残留的旧 op_id」靠的是帧状态 running 且未过折算线（`_frame_state_is_stale`），没有新增时间戳比较。一轮合法地跑超过 10 分钟时，并发的批量结果可以先提交、随后被这一轮覆盖——两份都是同一帧的图，不产生跨帧写入。
 - **PR1a 遗留**：PR #99 评审 low 发现 1（`write_storyboard_file` 未做 tmp+rename、不持写锁）仍待 Task 6 登记 backlog。
+- **评审第 2 轮留给收尾批次的两条**（PR #100 已关闭、分支侧无法再推，随 PR2 的 changelog 记录）：medium「重生链路内部落盘仍按 index」按 D4 婉拒，前提（帧表在重生期间不变）由 PR2 的 `backend/docs/VIDEO_GEN_NOTES.md` 写明，并在 Task 6 登记 backlog（将来放开任一侧状态门时须先切到 frame id）；low「`_delete_frame` 找不到帧时仍有一次整文件回写」在 Task 6 登记 backlog。
