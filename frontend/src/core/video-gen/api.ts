@@ -51,10 +51,11 @@ export const FRAME_GONE_MESSAGE = "该镜已被删除或位置已变化，请刷
 
 /** 这次失败是否为「帧已被删除或位置已变化」的前置条件拒绝——调用方据此重新拉取分镜。 */
 export function isFrameGoneError(err: unknown): boolean {
-  if (!(err instanceof Error) || err.message !== FRAME_GONE_MESSAGE) {
-    return false;
-  }
-  return !(err instanceof VideoApiError) || err.status === 409;
+  return (
+    err instanceof VideoApiError &&
+    err.status === 409 &&
+    err.message === FRAME_GONE_MESSAGE
+  );
 }
 
 const BASE = `${getBackendBaseURL()}/api/video`;
@@ -195,7 +196,8 @@ export async function updateStoryboardFrame(
   );
   if (!res.ok) {
     const detail = await readFastApiErrorDetail(res, "Failed to update frame");
-    throw new Error(detail);
+    // 带状态码（PR3 评审跟进）：调用方据此区分「409 帧已不在」（isFrameGoneError）与其他失败
+    throw new VideoApiError(detail, res.status);
   }
   return res.json();
 }
@@ -306,7 +308,8 @@ export async function dismissFrameRegen(
       res,
       "Failed to dismiss frame regeneration",
     );
-    throw new Error(detail);
+    // 带状态码（PR3 评审跟进）：调用方据此区分「409 帧已不在」（isFrameGoneError）与其他失败
+    throw new VideoApiError(detail, res.status);
   }
   return res.json();
 }
@@ -499,7 +502,8 @@ export async function regenerateFramePrompt(
       res,
       "Failed to regenerate prompt",
     );
-    throw new Error(detail);
+    // 带状态码（PR3 评审跟进）：调用方据此区分「409 帧已不在」（isFrameGoneError）与其他失败
+    throw new VideoApiError(detail, res.status);
   }
 }
 
@@ -623,7 +627,8 @@ export async function reorderFrames(
       res,
       "Failed to reorder frames",
     );
-    throw new Error(detail);
+    // 带状态码（PR3 评审跟进）：调用方据此区分「409 帧已不在」（isFrameGoneError）与其他失败
+    throw new VideoApiError(detail, res.status);
   }
   return res.json();
 }
@@ -992,7 +997,8 @@ export async function uploadFrameVisual(
       res,
       "Failed to upload frame visual",
     );
-    throw new Error(detail);
+    // 带状态码（PR3 评审跟进）：调用方据此区分「409 帧已不在」（isFrameGoneError）与其他失败
+    throw new VideoApiError(detail, res.status);
   }
   return res.json();
 }
@@ -1017,7 +1023,8 @@ export async function updateFrameLayout(
       res,
       "Failed to update frame layout",
     );
-    throw new Error(detail);
+    // 带状态码（PR3 评审跟进）：调用方据此区分「409 帧已不在」（isFrameGoneError）与其他失败
+    throw new VideoApiError(detail, res.status);
   }
   return res.json();
 }
@@ -1085,7 +1092,8 @@ export async function updateFrameVisualSource(
       res,
       "Failed to update frame visual source",
     );
-    throw new Error(detail);
+    // 带状态码（PR3 评审跟进）：调用方据此区分「409 帧已不在」（isFrameGoneError）与其他失败
+    throw new VideoApiError(detail, res.status);
   }
   return res.json();
 }

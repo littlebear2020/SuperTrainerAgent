@@ -11,8 +11,11 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import { fetch } from "@/core/api/fetcher";
 import {
+  FRAME_GONE_MESSAGE,
+  VideoApiError,
   deleteFrame,
   dismissFrameRegen,
+  isFrameGoneError,
   regenerateFramePrompt,
   reorderFrames,
   updateFrameLayout,
@@ -164,4 +167,56 @@ test("上传替换不替浏览器设 Content-Type（multipart 边界由浏览器
     (callAt(0)[1] as RequestInit | undefined)?.headers,
   );
   expect([...headers.keys()]).toEqual(["x-frame-id"]);
+});
+
+/** 后端 D3 的固定 409 文案（routers/video_gen.py `_FRAME_GONE_DETAIL`），逐字。 */
+const FRAME_GONE = "该镜已被删除或位置已变化，请刷新后重试";
+
+describe.each(CASES)("$name：失败时保留状态码", ({ call }) => {
+  test("非 2xx → 抛 VideoApiError（status 与后端 detail 都在）", async () => {
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValueOnce(
+      asRes({
+        ok: false,
+        status: 409,
+        json: () => Promise.resolve({ detail: FRAME_GONE }),
+      }),
+    );
+
+    const err: unknown = await call(FID).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(VideoApiError);
+    expect(err).toMatchObject({ status: 409, message: FRAME_GONE });
+  });
+});
+
+describe("isFrameGoneError：只认「409 + 固定文案」的 VideoApiError", () => {
+  test("409 + 固定文案 → true", () => {
+    expect(isFrameGoneError(new VideoApiError(FRAME_GONE_MESSAGE, 409))).toBe(
+      true,
+    );
+  });
+
+  test("不带状态码的普通 Error，即使文案相同 → false", () => {
+    expect(isFrameGoneError(new Error(FRAME_GONE_MESSAGE))).toBe(false);
+  });
+
+  test("文案相同但不是 409 → false", () => {
+    expect(isFrameGoneError(new VideoApiError(FRAME_GONE_MESSAGE, 500))).toBe(
+      false,
+    );
+  });
+
+  test("409 但文案不同（如「任务正在合成中」）→ false", () => {
+    expect(
+      isFrameGoneError(
+        new VideoApiError("任务正在合成中，请等待完成后再操作", 409),
+      ),
+    ).toBe(false);
+  });
+
+  test("非 Error → false", () => {
+    expect(isFrameGoneError(null)).toBe(false);
+    expect(isFrameGoneError("x")).toBe(false);
+  });
 });
