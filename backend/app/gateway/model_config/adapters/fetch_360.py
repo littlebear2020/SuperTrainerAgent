@@ -27,6 +27,10 @@ class Fetch360Adapter(Adapter):
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
 
+    @property
+    def endpoint(self) -> str:
+        return self.base_url + self.PATH
+
     async def fetch(self, url: str) -> FetchResult:
         body = {
             "model": self.upstream_model,

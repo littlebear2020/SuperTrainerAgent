@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from app.gateway.model_config.adapters.base import Adapter, AdapterError, AudioInput, Transcript, Utterance, Word, data_url
+from app.gateway.model_config.adapters.base import Adapter, AdapterError, AudioInput, EmptyResult, Transcript, Utterance, Word, data_url
 from app.gateway.model_config.adapters.registry import register
 from app.gateway.model_config.schemas import JSON_ASR
 
@@ -53,6 +53,10 @@ class ASR360Adapter(Adapter):
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
 
+    @property
+    def endpoint(self) -> str:
+        return self.base_url + _PATH
+
     async def transcribe(self, audio: AudioInput) -> Transcript:
         body = {
             "model": self.upstream_model,
@@ -73,7 +77,10 @@ class ASR360Adapter(Adapter):
         text = str(result.get("text") or "")
         utterances = tuple(_utterance(item) for item in result.get("utterances") or [] if isinstance(item, dict))
         if not text and not utterances:
-            raise AdapterError("语音识别的响应里没有转写结果（响应结构与文档不符）。", status_code=502, retryable=True)
+            if not isinstance(data, dict) or not extra:
+                raise AdapterError("语音识别的响应里没有转写结果（响应结构与文档不符）。", status_code=502, retryable=True)
+            # 信封是完整的（data 与 extra_data 都解析出来了），只是没识别到东西
+            raise EmptyResult("没有识别出任何内容。")
         audio_info = extra.get("audio_info") if isinstance(extra.get("audio_info"), dict) else {}
         duration = audio_info.get("duration")
         return Transcript(text=text, utterances=utterances, duration_ms=_int(duration, 0) or None)

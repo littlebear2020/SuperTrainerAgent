@@ -24,6 +24,10 @@ SAMPLE_RATE = 24000
 class TTS360Adapter(Adapter):
     timeout_seconds = 120.0
 
+    @property
+    def endpoint(self) -> str:
+        return self.base_url + _PATH
+
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
 

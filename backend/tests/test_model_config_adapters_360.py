@@ -18,8 +18,8 @@ import httpx
 import pytest
 
 from app.gateway.model_config import adapters
-from app.gateway.model_config.adapters import asr_360, fetch_360, legacy, search_360, tts_360
-from app.gateway.model_config.adapters.base import Adapter, AdapterError, AudioInput, FetchResult, SearchItem, SearchResult, Speech, Transcript, Utterance, Word
+from app.gateway.model_config.adapters import asr_360, base, fetch_360, legacy, search_360, tts_360
+from app.gateway.model_config.adapters.base import Adapter, AdapterError, AudioInput, EmptyResult, FetchResult, SearchItem, SearchResult, Speech, Transcript, Utterance, Word, data_url
 from app.gateway.model_config.materialize import DispatchTarget
 
 KEY = "sk-360-" + pysecrets.token_hex(8)
@@ -360,6 +360,27 @@ async def test_transcribe_rejects_a_response_without_any_transcript() -> None:
         await adapter.transcribe(AudioInput(data=b"x"))
 
     assert exc.value.retryable is True, "结构与文档不符：不静默成「没识别到语音」"
+    assert type(exc.value) is AdapterError, "信封残缺是协议问题，不是「这段音频里没有话」"
+
+
+@pytest.mark.asyncio
+async def test_transcribe_tells_silence_apart_from_a_broken_envelope() -> None:
+    """信封完整、只是没识别到东西（比如一段静音）是 EmptyResult：值得换下一条绑定，探活却算调通。"""
+    extra = json.dumps({"audio_info": {"duration": 200}, "result": {"text": "", "utterances": []}})
+    adapter = asr_360.ASR360Adapter(_target("json_asr", capability="asr", upstream_model="volcengine/asr-turbo"), transport=_client(lambda request: httpx.Response(200, json={"data": {"id": "x", "status": "", "extra_data": extra}})))
+
+    with pytest.raises(EmptyResult) as recognized_nothing:
+        await adapter.transcribe(AudioInput(data=b"x"))
+
+    assert recognized_nothing.value.retryable is True, "交给下一条绑定再试"
+
+
+def test_the_data_url_mime_type_does_not_depend_on_the_platform(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(base.mimetypes, "guess_type", lambda *_args, **_kwargs: ("audio/x-wav", None))
+
+    assert data_url(AudioInput(data=b"RIFF", suffix=".wav")) == "data:audio/wav;base64,UklGRg=="
+    assert data_url(AudioInput(data=b"ID3", suffix=".MP3")).startswith("data:audio/mpeg;base64,"), "后缀不分大小写"
+    assert data_url(AudioInput(data=b"x", suffix=".unknown")).startswith("data:audio/x-wav;base64,"), "表里没有的才交给 mimetypes"
 
 
 # ---------------------------------------------------------------------------

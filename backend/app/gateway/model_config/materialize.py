@@ -99,6 +99,15 @@ def channel_voice_id(namespace: str, speaker: str) -> str:
     return speaker if speaker.startswith(f"{namespace}:") else f"{namespace}:{speaker}"
 
 
+def resolve_pricing_provider(params: Mapping[str, Any], capability: str, protocol_family: str, preset: str | None) -> str | None:
+    """绑定在成本账本里的 provider 键：绑定参数里指定的优先，否则是组合自带的；None = 不进账本（无密钥的免费实现）。
+
+    物化的分发段与探活共用这一个口径——两边各写一遍的话，探活估出的花费会与运行时记账的价目对不上。
+    """
+    combo_default, _ = combo_pricing_provider(capability, protocol_family, preset)
+    return params.get("pricing_provider") or combo_default
+
+
 @dataclass(frozen=True)
 class DispatchTarget:
     """一条启用的工具类能力绑定折成的分发目标。
@@ -373,7 +382,7 @@ def _build_capabilities(rows: _Rows, warnings: list[str]) -> dict[str, tuple[Dis
             if owner != binding.name:
                 warnings.append(f"{label} {binding.name} 未生效：音色 id {voice_id} 已被绑定 {owner} 使用。")
                 continue
-        pricing_provider, _ = combo_pricing_provider(binding.capability, channel.protocol_family, channel.preset)
+        pricing_provider = resolve_pricing_provider(params, binding.capability, channel.protocol_family, channel.preset)
         out.setdefault(binding.capability, []).append(
             DispatchTarget(
                 binding_id=binding.id,
@@ -388,7 +397,7 @@ def _build_capabilities(rows: _Rows, warnings: list[str]) -> dict[str, tuple[Dis
                 upstream_model=binding.upstream_model,
                 params=params,
                 visible_to_users=bool(binding.visible_to_users),
-                pricing_provider=params.get("pricing_provider") or pricing_provider,
+                pricing_provider=pricing_provider,
                 voice_id=voice_id,
             )
         )
@@ -424,4 +433,4 @@ async def build_registry_snapshot(session_factory: async_sessionmaker[AsyncSessi
     )
 
 
-__all__ = ["DISPATCH_CAPABILITIES", "SLOT_FIELDS", "DispatchTarget", "RegistryBuildError", "RegistrySnapshot", "apply_video_gen", "build_registry_snapshot", "channel_voice_id", "voice_namespace"]
+__all__ = ["DISPATCH_CAPABILITIES", "SLOT_FIELDS", "DispatchTarget", "RegistryBuildError", "RegistrySnapshot", "apply_video_gen", "build_registry_snapshot", "channel_voice_id", "resolve_pricing_provider", "voice_namespace"]

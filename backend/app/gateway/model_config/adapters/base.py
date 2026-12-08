@@ -38,6 +38,17 @@ class AdapterError(Exception):
         self.retryable = retryable
 
 
+class EmptyResult(AdapterError):
+    """上游调用成功、信封也完整，只是这一段输入没有产生任何内容（比如一段静音）。
+
+    值得换下一条绑定再试（所以 ``retryable`` 为真）；探活则把它算作「调通」——探活验的是这把 key、这个端点、
+    这个上游模型认不认，不是识别质量。
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, retryable=True)
+
+
 # ── 结果形状 ─────────────────────────────────────────────────────────────────
 
 
@@ -142,6 +153,11 @@ class Adapter:
     @property
     def base_url(self) -> str:
         return (self.target.base_url or "").rstrip("/")
+
+    @property
+    def endpoint(self) -> str | None:
+        """这类调用最终打的上游地址（探活审计用）。由 adapter 自己给：端点由宿主配置决定的既有实现给 None。"""
+        return None
 
     async def search(self, query: str, *, max_results: int = 5) -> SearchResult:
         raise self._unsupported("搜索")
@@ -255,9 +271,28 @@ class _Stopwatch:
         return int((time.monotonic() - self.started) * 1000)
 
 
+#: 后缀 → MIME。不交给 ``mimetypes`` 猜：它跟着平台的系统表走（同一份 .wav 在 macOS 上是 ``audio/wav``、
+#: 在 Linux 上是 ``audio/x-wav``），发往上游的请求形态不该取决于网关跑在哪台机器上
+_AUDIO_MIME: dict[str, str] = {
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".ogg": "audio/ogg",
+    ".flac": "audio/flac",
+    ".amr": "audio/amr",
+    ".wma": "audio/x-ms-wma",
+    ".webm": "audio/webm",
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime",
+    ".avi": "video/x-msvideo",
+    ".mkv": "video/x-matroska",
+}
+
+
 def data_url(audio: AudioInput) -> str:
     """本地音频 → ``data:`` URL（字节走 base64）。"""
-    mime = mimetypes.guess_type(f"audio{audio.suffix}")[0] or "audio/mpeg"
+    mime = _AUDIO_MIME.get(audio.suffix.lower()) or mimetypes.guess_type(f"audio{audio.suffix}")[0] or "audio/mpeg"
     return f"data:{mime};base64,{base64.b64encode(audio.data or b'').decode('ascii')}"
 
 
@@ -266,6 +301,7 @@ __all__ = [
     "AdapterError",
     "AudioInput",
     "DocumentInput",
+    "EmptyResult",
     "FetchResult",
     "OcrResult",
     "SearchItem",

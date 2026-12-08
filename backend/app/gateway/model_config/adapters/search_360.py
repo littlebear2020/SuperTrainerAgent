@@ -71,6 +71,10 @@ class Search360Adapter(Adapter):
         # 预设端点带 /v1（对话 / 音频都在它下面）；智搜在 /v2 下
         return self.base_url[: -len("/v1")] if self.base_url.endswith("/v1") else self.base_url
 
+    @property
+    def endpoint(self) -> str:
+        return self._root() + self.PATH
+
     async def search(self, query: str, *, max_results: int = 5) -> SearchResult:
         count = max(1, min(int(max_results), int(self.params.get("count") or max_results), 20))
         params: dict[str, Any] = {"q": query, "ref_prom": self.upstream_model, "sid": str(uuid.uuid4()), "count": str(count)}
