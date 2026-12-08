@@ -4,6 +4,15 @@ import asyncio
 import json
 
 import pytest
+from _regen_helpers import frame_id
+
+from app.gateway.video_gen.service import VideoGenService
+
+
+def _frame_ids(task_dir) -> list[str]:
+    """夹具分镜就地补齐帧 id（帧身份计划 PR1b：批量预览按帧 id 快照 / 登记 / 写回），按盘面顺序返回。"""
+    raw = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
+    return [frame_id(task_dir, f["index"]) for f in raw["frames"]]
 
 
 @pytest.fixture(autouse=True)
@@ -43,6 +52,7 @@ async def test_preview_all_returns_started_count(tmp_path):
         ],
     }
     (task_dir / "storyboard.json").write_text(json.dumps(sb), encoding="utf-8")
+    _frame_ids(task_dir)  # 帧身份计划 PR1b：入口先读出帧 id 快照（夹具落盘即带 id）
 
     class _Task:
         status = "draft"
@@ -50,6 +60,7 @@ async def test_preview_all_returns_started_count(tmp_path):
     class _Svc:
         _storage_dir = str(tmp_path)
         _active_tasks: dict = {}  # 任务级 × 预览互斥反方向预检读取（D11）：无在途管线
+        _frame_ids_ready = VideoGenService._frame_ids_ready  # 夹具已带帧 id → 真实现只读盘、不取写锁
 
         async def get_task(self, task_id, user_id):
             return _Task()
@@ -75,6 +86,7 @@ async def test_preview_all_already_done(tmp_path):
         ],
     }
     (task_dir / "storyboard.json").write_text(json.dumps(sb), encoding="utf-8")
+    _frame_ids(task_dir)  # 帧身份计划 PR1b：入口先读出帧 id 快照（夹具落盘即带 id）
 
     class _Task:
         status = "draft"
@@ -82,6 +94,7 @@ async def test_preview_all_already_done(tmp_path):
     class _Svc:
         _storage_dir = str(tmp_path)
         _active_tasks: dict = {}  # 任务级 × 预览互斥反方向预检读取（D11）：无在途管线
+        _frame_ids_ready = VideoGenService._frame_ids_ready  # 夹具已带帧 id → 真实现只读盘、不取写锁
 
         async def get_task(self, task_id, user_id):
             return _Task()
@@ -104,6 +117,7 @@ async def test_preview_all_dedup_already_running(tmp_path):
         "frames": [{"index": 0, "narration": "n0"}],
     }
     (task_dir / "storyboard.json").write_text(json.dumps(sb), encoding="utf-8")
+    _frame_ids(task_dir)  # 帧身份计划 PR1b：入口先读出帧 id 快照（夹具落盘即带 id）
 
     class _Task:
         status = "draft"
@@ -111,6 +125,7 @@ async def test_preview_all_dedup_already_running(tmp_path):
     class _Svc:
         _storage_dir = str(tmp_path)
         _active_tasks: dict = {}  # 任务级 × 预览互斥反方向预检读取（D11）：无在途管线
+        _frame_ids_ready = VideoGenService._frame_ids_ready  # 夹具已带帧 id → 真实现只读盘、不取写锁
 
         async def get_task(self, task_id, user_id):
             return _Task()
@@ -150,16 +165,17 @@ async def test_preview_all_bg_skips_prefilled_frames(tmp_path):
         def __init__(self):
             self.generated = []
 
-        async def _generate_frame_preview(self, task_id, frame_index, user_id):
-            self.generated.append(frame_index)
+        async def _generate_frame_preview(self, task_id, fid, user_id, *, op_id):  # 按帧 id + 本轮 op_id
+            self.generated.append(fid)
             return "http://x/gen.png"
 
-        async def _write_preview_error(self, *a):
+        async def _write_preview_error(self, *a, **kw):
             return None
 
+    ids = _frame_ids(task_dir)
     svc = _Svc()
-    await vg._preview_all_bg(svc, "vg_skip", [0, 1], "test-user-autouse")
-    assert svc.generated == [0]
+    await vg._preview_all_bg(svc, "vg_skip", [ids[0], ids[1]], "test-user-autouse")
+    assert svc.generated == [ids[0]]
     assert "vg_skip" not in vg._preview_all_running
 
 
@@ -186,18 +202,19 @@ async def test_preview_all_bg_skips_inflight_frames(tmp_path):
         def __init__(self):
             self.generated = []
 
-        async def _generate_frame_preview(self, task_id, frame_index, user_id):
-            self.generated.append(frame_index)
+        async def _generate_frame_preview(self, task_id, fid, user_id, *, op_id):  # 按帧 id + 本轮 op_id
+            self.generated.append(fid)
             return "http://x/gen.png"
 
-        async def _write_preview_error(self, *a):
+        async def _write_preview_error(self, *a, **kw):
             return None
 
+    ids = _frame_ids(task_dir)
     svc = _Svc()
-    vg._preview_inflight[("vg_dedup", 1)] = object()  # 哨兵：模拟单帧预览在途
-    await vg._preview_all_bg(svc, "vg_dedup", [0, 1], "test-user-autouse")
-    assert svc.generated == [0], "在途占位帧被跳过（不重复烧配额、不抢同一帧）"
-    assert ("vg_dedup", 1) in vg._preview_inflight, "占位登记不被批量循环误清"
+    vg._preview_inflight[("vg_dedup", ids[1])] = object()  # 哨兵：模拟单帧预览在途（登记键 = (task_id, frame_id)）
+    await vg._preview_all_bg(svc, "vg_dedup", [ids[0], ids[1]], "test-user-autouse")
+    assert svc.generated == [ids[0]], "在途占位帧被跳过（不重复烧配额、不抢同一帧）"
+    assert ("vg_dedup", ids[1]) in vg._preview_inflight, "占位登记不被批量循环误清"
 
 
 @pytest.mark.asyncio
@@ -219,17 +236,17 @@ async def test_preview_all_bg_runs_concurrently(tmp_path):
     class _Svc:
         _storage_dir = str(tmp_path)
 
-        async def _generate_frame_preview(self, task_id, frame_index, user_id):
+        async def _generate_frame_preview(self, task_id, fid, user_id, *, op_id):  # 按帧 id + 本轮 op_id
             in_flight["n"] += 1
             in_flight["max"] = max(in_flight["max"], in_flight["n"])
             await asyncio.sleep(0.02)
             in_flight["n"] -= 1
             return "http://x/gen.png"
 
-        async def _write_preview_error(self, *a):
+        async def _write_preview_error(self, *a, **kw):
             return None
 
-    await vg._preview_all_bg(_Svc(), "vg_conc", list(range(12)), "test-user-autouse")
+    await vg._preview_all_bg(_Svc(), "vg_conc", _frame_ids(task_dir), "test-user-autouse")
     assert in_flight["max"] > 1, f"批量预览须并发跑（修前串行 for = 90 帧 ≈90 分钟根因），实测峰值 {in_flight['max']}"
     assert in_flight["max"] <= 12, f"派发不超帧数（12 帧 ≤12），实测峰值 {in_flight['max']}"
     assert not vg._preview_inflight, "全部帧的在途登记须随任务结束清理"
@@ -260,17 +277,18 @@ async def test_preview_all_bg_failure_writes_preview_error(tmp_path):
         def __init__(self):
             self.errors = []
 
-        async def _generate_frame_preview(self, task_id, frame_index, user_id):
-            if frame_index == 0:
+        async def _generate_frame_preview(self, task_id, fid, user_id, *, op_id):
+            if fid == ids[0]:
                 raise RuntimeError("ark 429")
             return "http://x/ok.png"
 
-        async def _write_preview_error(self, task_id, frame_index, user_id, exc):
-            self.errors.append((frame_index, str(exc)))
+        async def _write_preview_error(self, task_id, fid, user_id, exc, *, op_id):
+            self.errors.append((fid, str(exc)))
 
+    ids = _frame_ids(task_dir)
     svc = _Svc()
-    await vg._preview_all_bg(svc, "vg_berr", [0, 1], "test-user-autouse")
-    assert svc.errors == [(0, "ark 429")]
+    await vg._preview_all_bg(svc, "vg_berr", [ids[0], ids[1]], "test-user-autouse")
+    assert svc.errors == [(ids[0], "ark 429")]
 
 
 # ── T6（2026-09-01 审查 #3）：派发快照——修前每帧全量重读+parse（82 帧 ~164 次）
@@ -291,6 +309,7 @@ async def test_preview_all_bg_reads_storyboard_once(tmp_path, monkeypatch):
         "frames": [{"index": i, "narration": f"n{i}", "image_prompt": f"p{i}"} for i in range(4)],
     }
     (task_dir / "storyboard.json").write_text(json.dumps(sb), encoding="utf-8")
+    ids = _frame_ids(task_dir)  # 帧 id 快照在计数之前取（下面的读盘计数只量 _preview_all_bg）
 
     reads = {"n": 0}
     _orig_read_text = pathlib.Path.read_text
@@ -308,16 +327,16 @@ async def test_preview_all_bg_reads_storyboard_once(tmp_path, monkeypatch):
         def __init__(self):
             self.generated = []
 
-        async def _generate_frame_preview(self, task_id, frame_index, user_id):
-            self.generated.append(frame_index)
+        async def _generate_frame_preview(self, task_id, fid, user_id, *, op_id):  # 按帧 id + 本轮 op_id
+            self.generated.append(fid)
             return "http://x/gen.png"
 
-        async def _write_preview_error(self, *a):
+        async def _write_preview_error(self, *a, **kw):
             return None
 
     svc = _Svc()
-    await vg._preview_all_bg(svc, "vg_snap", [0, 1, 2, 3], "test-user-autouse")
-    assert svc.generated == [0, 1, 2, 3], "快照不改变生成语义"
+    await vg._preview_all_bg(svc, "vg_snap", ids, "test-user-autouse")
+    assert svc.generated == ids, "快照不改变生成语义"
     assert reads["n"] == 1, f"storyboard.json 须只读 1 次（快照派发），实际 {reads['n']} 次"
 
 
@@ -339,15 +358,15 @@ async def test_preview_all_bg_snapshot_failure_aborts_clean(tmp_path, mode):
         def __init__(self):
             self.generated = []
 
-        async def _generate_frame_preview(self, task_id, frame_index, user_id):
-            self.generated.append(frame_index)
+        async def _generate_frame_preview(self, task_id, fid, user_id, *, op_id):  # 按帧 id + 本轮 op_id
+            self.generated.append(fid)
             return "http://x/gen.png"
 
-        async def _write_preview_error(self, *a):
+        async def _write_preview_error(self, *a, **kw):
             return None
 
     svc = _Svc()
     vg._preview_all_running[f"vg_{mode}"] = object()  # 模拟端点侧登记
-    await vg._preview_all_bg(svc, f"vg_{mode}", [0, 1], "test-user-autouse")
+    await vg._preview_all_bg(svc, f"vg_{mode}", ["f0", "f1"], "test-user-autouse")  # 快照读不出即中止，id 不会被用到
     assert svc.generated == [], "快照失败不派发任何帧"
     assert f"vg_{mode}" not in vg._preview_all_running, "失败路径也要清理 _preview_all_running 登记"

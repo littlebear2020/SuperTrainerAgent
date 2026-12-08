@@ -6,8 +6,9 @@ import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from _regen_helpers import GeneratingVisualSource
+from _regen_helpers import GeneratingVisualSource, frame_id
 
+from app.gateway.routers.video_gen import InflightOp
 from app.gateway.video_gen.storyboard import Storyboard, StoryboardConfig, StoryboardFrame
 
 
@@ -522,7 +523,7 @@ async def test_preview_localizes_image_and_marks_dirty_in_ready(tmp_path):
     image_ref.url = preview_data_uri
     svc._providers.ai_image.generate_image = AsyncMock(return_value=image_ref)
 
-    url = await svc._generate_frame_preview("vg_pv", 0, "u1")
+    url = await svc._generate_frame_preview("vg_pv", frame_id(task_dir, 0), "u1", op_id="op-pv")  # 帧身份计划 PR1b：按帧 id 写回
 
     assert url == preview_data_uri
     updated = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
@@ -558,7 +559,7 @@ async def test_preview_in_draft_does_not_mark_dirty(tmp_path):
     image_ref.url = "http://cdn/preview.png"
     svc._providers.ai_image.generate_image = AsyncMock(return_value=image_ref)
 
-    await svc._generate_frame_preview("vg_pv2", 0, "u1")
+    await svc._generate_frame_preview("vg_pv2", frame_id(task_dir, 0), "u1", op_id="op-pv2")
 
     svc.repo.add_dirty_frame.assert_not_awaited()
 
@@ -583,14 +584,14 @@ async def test_regen_bg_success_marks_done_and_dirty(tmp_path):
     svc.repo.add_dirty_frame = AsyncMock()
     svc._regenerate_frame = AsyncMock(return_value={"frame_index": 0})
 
-    _regen_inflight[("vg_bg", 0)] = asyncio.current_task()  # 模拟路由登记（bg finally 清理）
-    await _regenerate_frame_bg(svc, "vg_bg", 0, "u1")
+    _regen_inflight[("vg_bg", frame_id(task_dir, 0))] = InflightOp(frame_id=frame_id(task_dir, 0), frame_index=0, op_id="0" * 32, task=asyncio.current_task())  # 模拟路由登记（bg finally 清理）
+    await _regenerate_frame_bg(svc, "vg_bg", frame_id(task_dir, 0), 0, "u1")
 
     svc._regenerate_frame.assert_awaited_once()
     svc.repo.add_dirty_frame.assert_awaited_once_with("vg_bg", 0)
     data = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
     assert data["frames"][0]["regen_state"] == "done"
-    assert ("vg_bg", 0) not in _regen_inflight
+    assert ("vg_bg", frame_id(task_dir, 0)) not in _regen_inflight
 
 
 @pytest.mark.asyncio
@@ -610,14 +611,14 @@ async def test_regen_bg_failure_writes_error_state(tmp_path):
     svc.repo.add_dirty_frame = AsyncMock()
     svc._regenerate_frame = AsyncMock(side_effect=RuntimeError("doubao TTS failed"))
 
-    _regen_inflight[("vg_bg2", 0)] = asyncio.current_task()
-    await _regenerate_frame_bg(svc, "vg_bg2", 0, "u1")
+    _regen_inflight[("vg_bg2", frame_id(task_dir, 0))] = InflightOp(frame_id=frame_id(task_dir, 0), frame_index=0, op_id="0" * 32, task=asyncio.current_task())
+    await _regenerate_frame_bg(svc, "vg_bg2", frame_id(task_dir, 0), 0, "u1")
 
     data = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
     assert data["frames"][0]["regen_state"] == "error"
     assert "doubao TTS failed" in data["frames"][0]["regen_error"]
     svc.repo.add_dirty_frame.assert_not_awaited()
-    assert ("vg_bg2", 0) not in _regen_inflight
+    assert ("vg_bg2", frame_id(task_dir, 0)) not in _regen_inflight
 
 
 @pytest.mark.asyncio
@@ -653,7 +654,7 @@ async def test_regen_bg_serializes_per_task_via_synth_lock(tmp_path):
     svc._regenerate_frame = fake_regen
     hold.set()  # 帧 0 进入临界区（测试体代持锁）
     async with lock:  # 模拟帧 0 持锁中
-        t = asyncio.create_task(_regenerate_frame_bg(svc, "vg_bg3", 1, "u1"))
+        t = asyncio.create_task(_regenerate_frame_bg(svc, "vg_bg3", frame_id(task_dir, 1), 1, "u1"))
         await asyncio.sleep(0.05)  # 给帧 1 抢锁的机会
         assert not t.done() or not overlap  # 帧 1 未完成或未进入临界区
     hold.clear()  # 帧 0 退出临界区
@@ -694,11 +695,12 @@ async def test_regenerate_route_202_and_dedupe(tmp_path):
         assert r1["started_at"] == json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))["frames"][0]["regen_state_at"]
         r2 = await regenerate_frame(_make_route_request(svc), "vg_rt", 0)
         assert r2 == {"status": "already_running", "started_at": r1["started_at"]}
-        pending = _regen_inflight.get(("vg_rt", 0))
+        entry = _regen_inflight.get(("vg_rt", frame_id(task_dir, 0)))  # 登记键 = (task_id, frame_id)
+        pending = getattr(entry, "task", None)
         if pending is not None and pending is not asyncio.current_task():
             await pending  # 等在途 bg 收尾，防跨测试泄漏
     finally:
-        _regen_inflight.pop(("vg_rt", 0), None)
+        _regen_inflight.pop(("vg_rt", frame_id(task_dir, 0)), None)
 
 
 @pytest.mark.asyncio
@@ -852,7 +854,7 @@ async def test_regen_bg_success_clears_pending_regen(tmp_path):
     svc.repo.add_dirty_frame = AsyncMock()
     svc._regenerate_frame = AsyncMock(return_value={"frame_index": 0})
 
-    await _regenerate_frame_bg(svc, "vg_pc", 0, "u1")
+    await _regenerate_frame_bg(svc, "vg_pc", frame_id(task_dir, 0), 0, "u1")
 
     data = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
     assert data.get("pending_regen_frames", []) == []
@@ -876,7 +878,7 @@ async def test_regen_bg_failure_keeps_pending_regen(tmp_path):
     svc.repo.add_dirty_frame = AsyncMock()
     svc._regenerate_frame = AsyncMock(side_effect=RuntimeError("doubao TTS failed"))
 
-    await _regenerate_frame_bg(svc, "vg_pf", 0, "u1")
+    await _regenerate_frame_bg(svc, "vg_pf", frame_id(task_dir, 0), 0, "u1")
 
     data = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
     assert data.get("pending_regen_frames") == [0]  # 失败不清——守卫仍应拦截
@@ -908,7 +910,7 @@ async def test_regenerate_route_409_when_pipeline_active(tmp_path):
             await regenerate_frame(_make_route_request(svc), "vg_pa", 0)
         assert exc.value.status_code == 409
         assert "合成中" in exc.value.detail
-        assert ("vg_pa", 0) not in _regen_inflight  # 未登记在途
+        assert not [k for k in _regen_inflight if k[0] == "vg_pa"]  # 未登记在途
     finally:
         blocker.cancel()
         svc._active_tasks.pop("vg_pa", None)
@@ -931,7 +933,7 @@ async def test_recompose_route_409_when_regen_inflight(tmp_path):
     svc.get_task = AsyncMock(return_value=task)
     svc.recompose_task = AsyncMock()
 
-    _regen_inflight[("vg_rc", 2)] = asyncio.current_task()  # 模拟帧 2 重生在途
+    _regen_inflight[("vg_rc", "frame-2")] = InflightOp(frame_id="frame-2", frame_index=2, op_id="0" * 32)  # 模拟帧 2 重生在途（登记键 = (task_id, frame_id)）
     try:
         with pytest.raises(HTTPException) as exc:
             await recompose_task(_make_route_request(svc), "vg_rc")
@@ -939,7 +941,7 @@ async def test_recompose_route_409_when_regen_inflight(tmp_path):
         assert "重新生成" in exc.value.detail
         svc.recompose_task.assert_not_called()
     finally:
-        _regen_inflight.pop(("vg_rc", 2), None)
+        _regen_inflight.pop(("vg_rc", "frame-2"), None)
 
 
 @pytest.mark.asyncio
@@ -960,7 +962,7 @@ async def test_re_render_route_409_when_regen_inflight(tmp_path):
     svc.get_task = AsyncMock(return_value=task)
     svc.re_render_task = AsyncMock()
 
-    _regen_inflight[("vg_rr", 1)] = asyncio.current_task()  # 模拟帧 1 重生在途
+    _regen_inflight[("vg_rr", "frame-1")] = InflightOp(frame_id="frame-1", frame_index=1, op_id="0" * 32)  # 模拟帧 1 重生在途
     try:
         with pytest.raises(HTTPException) as exc:
             await re_render_task(_make_route_request(svc), "vg_rr")
@@ -968,7 +970,7 @@ async def test_re_render_route_409_when_regen_inflight(tmp_path):
         assert "重新生成" in exc.value.detail
         svc.re_render_task.assert_not_called()
     finally:
-        _regen_inflight.pop(("vg_rr", 1), None)
+        _regen_inflight.pop(("vg_rr", "frame-1"), None)
 
 
 @pytest.mark.asyncio
@@ -1010,4 +1012,4 @@ async def test_retired_voice_frame_regen_rejected_before_cas_or_background(tmp_p
         assert exc.value.detail == "原音色已停用，请改选字节直连音色"
         create_task.assert_not_called()
     finally:
-        vg._regen_inflight.pop(("vg_retired", 0), None)
+        vg._regen_inflight.pop(("vg_retired", frame_id(task_dir, 0)), None)

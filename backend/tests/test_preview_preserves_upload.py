@@ -118,5 +118,6 @@ def test_upload_guard_runs_synchronously_on_the_preview_route():
 
     src = (Path(__file__).resolve().parents[1] / "app/gateway/routers/video_gen.py").read_text(encoding="utf-8")
     # 找到同步校验块：validate_frame_previewable 与上传守卫必须在同一个 try 内
-    block = src.split("validate_frame_previewable(task_dir, frame_index)")[1].split("except ValueError")[0]
-    assert "assert_frame_previewable_not_upload(task_dir, frame_index)" in block, "上传守卫须与 validate_frame_previewable 同步并列（同一 try），否则拒绝会伪装成预览失败"
+    # （帧身份计划 PR1b 起两道守卫都带 frame_id= 按 id 定位——同步点的位置不变）
+    block = src.split("validate_frame_previewable(task_dir, frame_index, frame_id=")[1].split("except ValueError")[0]
+    assert "assert_frame_previewable_not_upload(task_dir, frame_index, frame_id=" in block, "上传守卫须与 validate_frame_previewable 同步并列（同一 try），否则拒绝会伪装成预览失败"

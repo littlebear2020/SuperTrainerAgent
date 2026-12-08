@@ -12,6 +12,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from _regen_helpers import frame_id
+
+
+def _fid(tmp_path) -> str:
+    """夹具分镜（单帧）的帧 id——帧身份计划 PR1b：预览受理 / 写回按帧 id。"""
+    return frame_id(tmp_path / "u1" / "tasks" / "t1", 0)
 
 
 async def _make_preview_svc(tmp_path, config=None):
@@ -91,7 +97,7 @@ async def test_preview_sem_default_caps_at_12(tmp_path, monkeypatch):
     _stub_irrelevant_helpers(monkeypatch, svc_mod)
     svc, task_id, user_id, in_flight = await _make_preview_svc(tmp_path)
 
-    await asyncio.gather(*[svc._generate_frame_preview(task_id, 0, user_id) for _ in range(16)])
+    await asyncio.gather(*[svc._generate_frame_preview(task_id, _fid(tmp_path), user_id, op_id="op-sem") for _ in range(16)])
     assert in_flight["max"] <= 12, f"默认闸 12 须限并发≤12，实测 {in_flight['max']}"
     assert in_flight["max"] == 12, f"16 路并发应打满 12 闸（懒单例定容正确），实测 {in_flight['max']}"
     assert in_flight["max"] >= 1, "须确实跑了 generate_image"
@@ -105,5 +111,5 @@ async def test_preview_sem_respects_configured_cap(tmp_path, monkeypatch):
     _stub_irrelevant_helpers(monkeypatch, svc_mod)
     svc, task_id, user_id, in_flight = await _make_preview_svc(tmp_path, config=SimpleNamespace(preview_all_concurrency=3))
 
-    await asyncio.gather(*[svc._generate_frame_preview(task_id, 0, user_id) for _ in range(10)])
+    await asyncio.gather(*[svc._generate_frame_preview(task_id, _fid(tmp_path), user_id, op_id="op-sem") for _ in range(10)])
     assert in_flight["max"] <= 3, f"配置闸 3 须限并发≤3，实测 {in_flight['max']}"

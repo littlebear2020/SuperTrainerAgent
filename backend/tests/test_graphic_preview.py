@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from _regen_helpers import frame_id
 
 from app.gateway.video_gen.config import VideoGenConfig
 from app.gateway.video_gen.service import VideoGenService
@@ -45,6 +46,11 @@ def _make_service(tmp_path, task_status="draft"):
     return svc, task
 
 
+def _fid(tmp_path) -> str:
+    """``_seed`` 落盘的那一帧的帧 id（帧身份计划 PR1b：预览按帧 id 受理与写回；旧夹具无 id 时就地补齐）。"""
+    return frame_id(tmp_path / "default" / "tasks" / "vg_w1", 0)
+
+
 def _seed(tmp_path, sources: list[str], specs: list[dict | None] | None = None, upload_idx: int | None = None):
     cfg = StoryboardConfig(video_type="ai_image", width=640, height=360)
     frames = []
@@ -72,7 +78,7 @@ class TestGraphicPreviewNativeText:
         """graphic 帧预览：走 AI 生图 + prompt 含引号原文文字（与 fill 同注入器）。"""
         svc, task = _make_service(tmp_path)
         _seed(tmp_path, ["graphic"], specs=[{"type": "big_number", "number": "137", "unit": "%"}])
-        await svc._generate_frame_preview("vg_w1", 0, "default")
+        await svc._generate_frame_preview("vg_w1", _fid(tmp_path), "default", op_id="op-w1")
         stub = svc._providers.ai_image
         assert stub.calls == 1
         assert "「137%」" in stub.prompts[0], "预览 prompt 须注入图内文字指令（预览=最终所见）"
@@ -85,7 +91,7 @@ class TestGraphicPreviewNativeText:
         """无 spec（校验拒绝降级失败残留/手切未提取）：按普通画面渲染，不注入。"""
         svc, task = _make_service(tmp_path)
         _seed(tmp_path, ["graphic"], specs=[None])
-        await svc._generate_frame_preview("vg_w1", 0, "default")
+        await svc._generate_frame_preview("vg_w1", _fid(tmp_path), "default", op_id="op-w1")
         stub = svc._providers.ai_image
         assert stub.calls == 1
         assert stub.prompts[0] == "画面描述0"
@@ -100,7 +106,7 @@ class TestGraphicPreviewNativeText:
         data = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
         data["graphic_layout_card"] = card
         (task_dir / "storyboard.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        await svc._generate_frame_preview("vg_w1", 0, "default")
+        await svc._generate_frame_preview("vg_w1", _fid(tmp_path), "default", op_id="op-w1")
         stub = svc._providers.ai_image
         assert stub.calls == 1
         assert f"。全片信息图版式统一：{card}" in stub.prompts[0], "预览 prompt 须带任务级版式卡（与 fill 同源）"
@@ -109,7 +115,7 @@ class TestGraphicPreviewNativeText:
     async def test_non_graphic_frame_unchanged(self, tmp_path):
         svc, task = _make_service(tmp_path)
         _seed(tmp_path, ["ai_image"])
-        await svc._generate_frame_preview("vg_w1", 0, "default")
+        await svc._generate_frame_preview("vg_w1", _fid(tmp_path), "default", op_id="op-w1")
         stub = svc._providers.ai_image
         assert stub.calls == 1 and stub.prompts[0] == "画面描述0"
 
@@ -118,4 +124,4 @@ class TestGraphicPreviewNativeText:
         svc, task = _make_service(tmp_path)
         _seed(tmp_path, ["graphic"], specs=[{"type": "text_card", "title": "t", "points": ["甲", "乙"]}], upload_idx=0)
         with pytest.raises(ValueError):
-            await svc._generate_frame_preview("vg_w1", 0, "default")
+            await svc._generate_frame_preview("vg_w1", _fid(tmp_path), "default", op_id="op-w1")

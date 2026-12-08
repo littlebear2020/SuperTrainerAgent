@@ -4,6 +4,9 @@ import json
 
 import pytest
 
+from app.gateway.video_gen.service import VideoGenService
+from app.gateway.video_gen.storyboard import ensure_frame_ids
+
 
 def _make_request(svc):
     class _Req:
@@ -27,6 +30,7 @@ def _write_storyboard(tmp_path, task_id="vg_x", n_frames=1):
         "config": {"video_type": "ai_image", "width": 1080, "height": 1920},
         "frames": [{"index": i, "narration": f"n{i}"} for i in range(n_frames)],
     }
+    ensure_frame_ids(sb)  # 帧身份计划 PR1b：受理按帧 id，夹具落盘即带 id（= 真实盘面首次写入后的形态）
     (task_dir / "storyboard.json").write_text(json.dumps(sb), encoding="utf-8")
     return task_dir
 
@@ -44,6 +48,8 @@ async def test_preview_all_accepts_failed(tmp_path, monkeypatch):
 
         async def get_task(self, task_id, user_id):
             return _Task("failed")
+
+        _frame_ids_ready = VideoGenService._frame_ids_ready  # 夹具已带帧 id → 真实现只读盘、不取写锁
 
         async def _expire_stale_running_state(self, *a, **kw):  # 条目 35：POST 入口失效重置（no-op）
             return None
@@ -77,10 +83,12 @@ async def test_preview_frame_accepts_failed(tmp_path, monkeypatch):
         async def get_task(self, task_id, user_id):
             return _Task("failed")
 
+        _frame_ids_ready = VideoGenService._frame_ids_ready  # 夹具已带帧 id → 真实现只读盘、不取写锁
+
         async def _expire_stale_running_state(self, *a, **kw):  # 条目 35：POST 入口失效重置（no-op）
             return None
 
-        async def _set_preview_state(self, task_id, frame_index, user_id, state, error=None):  # 路由派发前同步写 running（D2）
+        async def _set_preview_state(self, task_id, fid, user_id, state, error=None, *, op_id):  # 路由派发前同步写 running（D2）；按帧 id
             return "2026-12-04T00:00:00+00:00"
 
     async def _no_bg(*a):

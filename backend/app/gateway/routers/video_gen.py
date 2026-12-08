@@ -11,6 +11,7 @@ import unicodedata
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
@@ -57,18 +58,32 @@ _FRAME_GONE_DETAIL = "该镜已被删除或位置已变化，请刷新后重试"
 _STRUCTURAL_EDIT_BLOCKED_DETAIL = "有帧正在重新生成，请等待完成后再增删或重排分镜"
 
 
-# 在途单帧预览（(task_id, frame_index) → asyncio.Task）。双重职责：
+@dataclass(eq=False)
+class InflightOp:
+    """在途单帧操作（预览 / 重生共用，帧身份计划 D4）。登记键 ``(task_id, frame_id)``——在途期间增删帧，
+    按 index 记的键会指向别的帧。``frame_index`` 只是受理时的镜号（409 文案 / 日志用，增删帧后会过期）。
+    ``starting``：受理中（还没写 running）的占位，派发后置 None；``task``：派发后的后台任务，bg 的 finally
+    按身份比对摘登记（摘不掉并发请求重新登记的条目）。"""
+
+    frame_id: str
+    frame_index: int
+    op_id: str
+    starting: _RegenStarting | None = None
+    task: asyncio.Task | None = None
+
+
+# 在途单帧预览（(task_id, frame_id) → InflightOp）。双重职责：
 # 1) 去重门——手动点击与 preview-all 不重复生成同一帧；
 # 2) 持强引用防后台任务被 GC（asyncio.create_task 官方要求持引用）。
-_preview_inflight: dict[tuple[str, int], asyncio.Task] = {}
+_preview_inflight: dict[tuple[str, str], InflightOp] = {}
 # H4: 单帧重生在途登记（202 异步化，与 _preview_inflight 同模式）。
-_regen_inflight: dict[tuple[str, int], asyncio.Task] = {}
+_regen_inflight: dict[tuple[str, str], InflightOp] = {}
 # D4（2026-12-03 分镜画面隔离）：画面模式重生（mode ∈ {all, visual_only}）的在途集合——与同帧画面预览
 # 双向互斥。只登记路由派发的画面模式：audio_only 与批量配音（regenerate_all_audio 把全部帧登记进
 # _regen_inflight）不写入，纯配音不被画面互斥误伤；独立集合也让只登记 _regen_inflight 的手工状态不受影响。
 # 与 _regen_inflight 占位同段登记/摘除（登记在 setdefault 成功后的同一同步段；摘除在 bg finally 身份比对
 # 通过的同一同步段）——set 无身份可比，靠同段保证摘不掉后来者的登记。进程内结构，单 Gateway 进程下成立。
-_regen_visual_inflight: set[tuple[str, int]] = set()
+_regen_visual_inflight: set[tuple[str, str]] = set()
 # 在途 preview-all 循环（task_id → asyncio.Task），防同任务批量预览叠加。
 _preview_all_running: dict[str, asyncio.Task] = {}
 # 任务级「启动中」标记（2026-12-04 预览按轮次结案与任务级入口防护计划 Task 1 / D11）：/recompose、/re-render、/render
@@ -131,17 +146,49 @@ def _structural_edit_blocked(task_id: str) -> bool:
     return any(k[0] == task_id for k in _regen_inflight)
 
 
+def _ids_blocked_409(sb: dict | None, busy_detail: str) -> dict | None:
+    """写入口的帧 id 前置：``_frame_ids_ready`` 返回后仍缺 id，只可能是补齐被 guard 拦下（任务级管线启动中 /
+    在途，D2）——此时受理无 id 可依，按该入口「任务正在合成中」的原文案 409，而不是带着缺 id 的分镜往下走
+    （``frame["id"]`` KeyError → 500）。文件缺失仍返回 ``None``，由调用方按既有 404 处理。"""
+    if sb is not None and frame_ids_missing(sb):
+        raise HTTPException(status_code=409, detail=busy_detail)
+    return sb
+
+
+async def _join_inflight(entry: InflightOp) -> tuple[InflightOp | None, str | None]:
+    """并发请求遇到在途条目：占位未落定 → 等它拿真实 started_at；占位以 ``None`` 落定（先到的请求写 running
+    失败并撤掉了登记）→ 当作没有条目。返回 ``(条目 | None, started_at | None)``。"""
+    starting = entry.starting
+    if starting is None:
+        return entry, None
+    if not starting.done():
+        started_at = None
+        try:
+            started_at = await starting
+        except asyncio.CancelledError:
+            # 本请求自己被取消时，await 也会把占位 Future 置为 cancelled——两者要分开：
+            # 只有"占位被别的等待方取消、本请求没有待处理取消"才按未拿到处理，否则照常上抛。
+            if starting.cancelled() and not asyncio.current_task().cancelling():
+                started_at = None
+            else:
+                raise
+        if started_at is None:
+            return None, None
+        return entry, started_at
+    return entry, None
+
+
 def _regen_error_text(frame_index: int, stage: str | None, exc: BaseException | str) -> str:
     """regen_error 文案：镜号 + 阶段 + to_user_message 映射后的原因（不再拼 `类型名: 原文`）。"""
     label = _REGEN_STAGE_LABELS.get(stage or "", "重生失败")
     return f"第 {frame_index + 1} 镜{label}：{to_user_message(exc)}"
 
 
-def _frame_visual_committed(task_dir: Path, frame_index: int) -> bool:
+def _frame_visual_committed(task_dir: Path, frame_id: str) -> bool:
     """磁盘 storyboard 上该帧是否 visual_committed=True（新画面已提交）。读失败按未提交。"""
     try:
         data = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
-        f = next((x for x in data.get("frames", []) if x.get("index") == frame_index), None)
+        f = find_frame_by_id(data, frame_id)
     except (OSError, json.JSONDecodeError):
         return False
     return bool(f) and f.get("visual_committed") is True
@@ -2516,22 +2563,36 @@ async def reparse_course_storyboard(request: Request, task_id: str, body: Repars
     }
 
 
-def _task_preview_inflight(task_id: str) -> list[int]:
+def _task_preview_inflight(task_id: str, sb_path: Path | None = None) -> list[int]:
     """同任务在途的单帧预览镜号（升序）。批量在途由调用方按任务级（``_preview_all_running``）另报、不逐帧展开：
-    批量循环的 ``_one`` 也会往 ``_preview_inflight`` 登记当前帧，逐帧展开会把一次批量说成零散的单帧预览。"""
-    return sorted(i for (t, i) in _preview_inflight if t == task_id)
+    批量循环的 ``_one`` 也会往 ``_preview_inflight`` 登记当前帧，逐帧展开会把一次批量说成零散的单帧预览。
+
+    在途登记按帧 id 键（帧身份计划 D4）：镜号读盘面当前 index（在途期间增删帧后会变），文件缺失 /
+    帧已删 / 未传 ``sb_path`` 时退回受理时的 ``entry.frame_index``。
+    """
+    current: dict[str, int] = {}
+    if sb_path is not None:
+        try:
+            current = {f["id"]: f["index"] for f in json.loads(sb_path.read_text(encoding="utf-8")).get("frames", []) if isinstance(f, dict) and f.get("id") and isinstance(f.get("index"), int)}
+        except (OSError, ValueError, AttributeError):
+            current = {}
+    return sorted({current.get(fid, entry.frame_index) for (t, fid), entry in _preview_inflight.items() if t == task_id})
 
 
-def _task_level_preview_guard_detail(task_id: str, action: str) -> str | None:
+def _task_level_preview_guard_detail(task_id: str, action: str, sb_path: Path | None = None) -> str | None:
     """任务级三入口的预览预检（D1）：同任务有预览在途 → 用户向 409 文案（批量在途 = 任务级口径；否则列单帧镜号，
     1 基升序、「、」分隔）；无在途 → None。只认预览：audio_only / 批量配音不进本 guard（仍由既有 ``_regen_inflight``
     预检按原文案拒绝）。文案要说清在等什么——批量可能持续数分钟。"""
     if task_id in _preview_all_running:
         return f"本任务正在批量生成预览图，请等待完成后再{action}"
-    frames = _task_preview_inflight(task_id)
+    frames = _task_preview_inflight(task_id, sb_path)
     if frames:
         return f"第 {'、'.join(str(i + 1) for i in frames)} 镜正在生成预览图，请等待完成后再{action}"
     return None
+
+
+def _storyboard_path_for(svc, user_id: str, task_id: str) -> Path:
+    return Path(svc._storage_dir) / user_id / "tasks" / task_id / "storyboard.json"
 
 
 def _task_level_pipeline_active(svc, task_id: str) -> bool:
@@ -2569,7 +2630,7 @@ async def render_from_draft(
 
     # 任务级 × 预览互斥（D1/D11）：草稿渲染按「已有期望类型视觉」跳过帧，预览在途时启动会让刚预览的帧被跳过、
     # worker 读到旧 payload 或占位。预检通过 → 同一同步段登记启动中（见 _task_level_starting）。
-    _preview_blocked = _task_level_preview_guard_detail(task_id, "开始渲染")
+    _preview_blocked = _task_level_preview_guard_detail(task_id, "开始渲染", _storyboard_path_for(svc, user_id, task_id))
     if _preview_blocked is not None:
         raise HTTPException(status_code=409, detail=_preview_blocked)
     # 重复请求预检（OCR R2）：同任务已有任务级调用启动中 / 管线在途 → 挡在 service 之前（见 _task_level_pipeline_active）。
@@ -2633,7 +2694,7 @@ async def recompose_task(
 
     # 任务级 × 预览互斥（D1/D11）：预览在途时合成会读到预览提交前的 payload，worker 读本地文件缺帧即回落远程
     # 地址或出占位。预检通过 → 同一同步段登记启动中（见 _task_level_starting），持有到 service 返回。
-    _preview_blocked = _task_level_preview_guard_detail(task_id, "重新合成")
+    _preview_blocked = _task_level_preview_guard_detail(task_id, "重新合成", _storyboard_path_for(svc, user_id, task_id))
     if _preview_blocked is not None:
         raise HTTPException(status_code=409, detail=_preview_blocked)
     # 重复请求预检（OCR R2）：同任务已有任务级调用启动中 / 管线在途 → 挡在 service 之前（见 _task_level_pipeline_active）。
@@ -2683,7 +2744,7 @@ async def re_render_task(
 
     # 任务级 × 预览互斥（D1/D11）：预览在途时重跑视觉会拾取预览提交前的分镜，收尾整份写回还会把刚提交的
     # 预览结果还原成旧图。预检通过 → 同一同步段登记启动中，持有到 service 返回。
-    _preview_blocked = _task_level_preview_guard_detail(task_id, "重新生成画面")
+    _preview_blocked = _task_level_preview_guard_detail(task_id, "重新生成画面", _storyboard_path_for(svc, user_id, task_id))
     if _preview_blocked is not None:
         raise HTTPException(status_code=409, detail=_preview_blocked)
     # 重复请求预检（OCR R2）：同任务已有任务级调用启动中 / 管线在途 → 挡在 service 之前（见 _task_level_pipeline_active）。
@@ -2707,13 +2768,22 @@ async def re_render_task(
 
 
 @router.post("/tasks/{task_id}/frames/{frame_index}/preview", status_code=202)
-async def preview_frame_visual(request: Request, task_id: str, frame_index: int):
+async def preview_frame_visual(
+    request: Request,
+    task_id: str,
+    frame_index: int,
+    x_frame_id: Annotated[str | None, Header(alias="X-Frame-Id")] = None,
+):
     """生成单帧预览图（draft 阶段）——异步：202 立即返回，后台生成写 storyboard.json。
 
     设计约束（2026-07-21 预览 504/浏览器连接耗尽修复）：本端点绝不同步等待生图
     （Ark seedream 单帧可达 240s×重试，同步等待会超 nginx 300s → 504，且每个挂起
     POST 占 1 个浏览器连接，6 连接耗尽后全站"卡死"）。前端靠 storyboard 轮询拿
     visual_url / preview_error。校验（404/409/400）仍同步，保证参数错误即时反馈。
+
+    帧稳定身份（2026-12-08 帧身份计划 D3 / D4）：带 ``X-Frame-Id`` 按 id 定位（找不到 409），不带头按路径
+    index（旧客户端）；受理之后一律按帧 id——在途登记的键、后台写回、过期重置都跟着帧走，在途期间增删帧
+    不再把结果写到邻帧。
     """
     svc = _get_service(request)
     user_id = get_effective_user_id()
@@ -2726,36 +2796,36 @@ async def preview_frame_visual(request: Request, task_id: str, frame_index: int)
         raise HTTPException(status_code=409, detail="Preview only available for draft, ready, or failed tasks")
     task_dir = Path(svc._storage_dir) / user_id / "tasks" / task_id
     try:
-        validate_frame_previewable(task_dir, frame_index)
+        # 旧分镜（无帧 id）在这里补齐——在途登记按帧 id 键（文件缺失时 validate 抛既有的 400；补齐被任务级
+        # 管线拦下 → 409，与下方「任务正在合成中」同文案）
+        raw = _ids_blocked_409(
+            await svc._frame_ids_ready(task_dir, guard=lambda: not _task_level_pipeline_active(svc, task_id)),
+            "任务正在合成中，请等待完成后再生成预览图",
+        )
+        if raw is None:
+            validate_frame_previewable(task_dir, frame_index)
+            raise ValueError("Storyboard not found")
+        frame = resolve_frame(raw, frame_index, x_frame_id)  # 带头找不到帧 → 409（固定文案），直接穿出
+        frame_index = int(frame.get("index") or frame_index)
         # 上传帧守卫同样要在这里同步跑：_generate_frame_preview 里的那道是
         # 纵深防御，但它在后台任务里，拒绝会被写成 preview_error（红色失败态），
         # 而这不是失败——是「按设计保护了你上传的图」。同步 400 才说得清。
-        assert_frame_previewable_not_upload(task_dir, frame_index)
+        validate_frame_previewable(task_dir, frame_index, frame_id=frame["id"])
+        assert_frame_previewable_not_upload(task_dir, frame_index, frame_id=frame["id"])
     except ValueError as e:
         logger.info("SEC-M12: frame preview rejected (task=%s frame=%d): %s", task_id, frame_index, e)
         raise HTTPException(status_code=400, detail="Frame is not previewable")
-    key = (task_id, frame_index)
+    frame_id = frame["id"]
+    key = (task_id, frame_id)
     entry = _preview_inflight.get(key)
     if entry is not None:
         # 他标签页/刷新场景：返回该帧当前 running 的 preview_state_at 作为 started_at，供前端按轮次判终态。
-        # entry 若是占位 Future，说明先到的请求还在写 running——等它写完拿真实 started_at；它写失败会撤掉
+        # entry 若是受理中的占位，说明先到的请求还在写 running——等它写完拿真实 started_at；它写失败会撤掉
         # 登记，本请求改走正常路径（沿用重生入口 _RegenStarting 的形态与取消处理）。
-        started_at = None
-        if isinstance(entry, _PreviewStarting) and not entry.done():
-            try:
-                started_at = await entry
-            except asyncio.CancelledError:
-                # 本请求自己被取消时，await 也会把占位 Future 置为 cancelled——两者要分开：
-                # 只有"占位被别的等待方取消、本请求没有待处理取消"才按未拿到处理，否则照常上抛。
-                if entry.cancelled() and not asyncio.current_task().cancelling():
-                    started_at = None
-                else:
-                    raise
-            if started_at is None:
-                entry = None  # 先到的请求写 running 失败并撤掉了登记：本请求改走正常路径
+        entry, started_at = await _join_inflight(entry)
         if entry is not None:
             # 开头的 storyboard 快照可能早于在途请求写 running：started_at 按盘面现值
-            return {"status": "already_running", "started_at": started_at or _preview_started_at(task_dir / "storyboard.json", frame_index)}
+            return {"status": "already_running", "started_at": started_at or _preview_started_at(task_dir / "storyboard.json", frame_id)}
 
     # D4：同帧画面重生在途 → 409（检查与登记之间不得有 await）。只认画面在途集合：audio_only /
     # 批量配音在途不拦。被拒的请求不登记——前端同步 409 即时释放 pending（onSyncError）。
@@ -2770,20 +2840,22 @@ async def preview_frame_visual(request: Request, task_id: str, frame_index: int)
     # 会各自写一次 running（preview_state_at 被覆盖、started_at 与帧不符）并派发两个 bg（重复计费）。
     # setdefault 原子完成「检查 + 登记」。
     placeholder = _PreviewStarting()
-    if _preview_inflight.setdefault(key, placeholder) is not placeholder:
+    op_id = uuid.uuid4().hex
+    mine = InflightOp(frame_id=frame_id, frame_index=frame_index, op_id=op_id, starting=placeholder)
+    if _preview_inflight.setdefault(key, mine) is not mine:
         raise HTTPException(status_code=409, detail="该镜正在生成预览图，请稍候再试")
     try:
         # 条目 35（2026-09-12）：写入口失效重置——崩溃滞留 >10min 的 running 落盘置 error + 可重试文案
         # （GET 轮询只折算不落盘；无时间戳旧数据不触发）。在途帧不经过这里（上方 already_running 已返回）。
-        await svc._expire_stale_running_state(task_id, frame_index, user_id, state_key="preview_state", error_key="preview_error", message=STALE_PREVIEW_RESET_MESSAGE)
+        await svc._expire_stale_running_state(task_id, frame_id, user_id, state_key="preview_state", error_key="preview_error", message=STALE_PREVIEW_RESET_MESSAGE)
         # D2（2026-12-04 预览按轮次结案）：派发前同步写 running（含 preview_state_at、清旧 preview_error），该时间戳
         # 即本次预览的身份（started_at）——前端只认 preview_state_at ≥ 它的终态，上一轮的 done/error 不再提前结案；
         # POST 响应丢失时也有 running 可供受理确认。bg 内不再写 running。
-        started_at = await svc._set_preview_state(task_id, frame_index, user_id, "running")
+        started_at = await svc._set_preview_state(task_id, frame_id, user_id, "running", op_id=op_id)
     except BaseException:
         # 只会在写 running 之前/之中走到这里（含请求被取消：取消只能在写盘之前的等锁处送达——_update_storyboard
         # 持锁后的读改写没有让出点）→ 盘面没有本轮 running：摘占位、不派发、上抛。
-        if _preview_inflight.get(key) is placeholder:
+        if _preview_inflight.get(key) is mine:
             _preview_inflight.pop(key, None)
         if not placeholder.done():
             placeholder.set_result(None)
@@ -2792,45 +2864,46 @@ async def preview_frame_visual(request: Request, task_id: str, frame_index: int)
     # 跟进」的窗口（OCR R1 #3）。
     if not placeholder.done():  # 等待方被取消会把占位置为 cancelled，此时 set_result 会抛 InvalidStateError
         placeholder.set_result(started_at)
-    _preview_inflight[key] = asyncio.create_task(_preview_frame_bg(svc, task_id, frame_index, user_id))
+    mine.starting = None
+    mine.task = asyncio.create_task(_preview_frame_bg(svc, task_id, frame_id, user_id, op_id))
     return {"status": "started", "started_at": started_at}
 
 
-def _preview_started_at(sb_path: Path, frame_index: int) -> str | None:
+def _preview_started_at(sb_path: Path, frame_id: str) -> str | None:
     """帧当前 running 的 preview_state_at（already_running 响应用）；非 running / 不可读 → None。
 
-    按帧的 ``index`` 键定位（与 ``validate_frame_previewable`` / ``_preview_all_bg`` 的
-    ``frames_by_index`` 同口径）：不能按列表下标取——删/插帧后重排或旧数据缺帧时，
-    下标与 index 不对齐会把别的镜的 running 时间戳当成这一帧的 started_at。
+    按帧 id 定位（帧身份计划 D4）：在途期间增删帧后，按 index 取会把别的镜的 running 时间戳当成这一帧的
+    started_at。
     """
     try:
-        data = json.loads(sb_path.read_text(encoding="utf-8"))
-        _f = next(
-            (f for f in data["frames"] if isinstance(f, dict) and f.get("index") == frame_index),
-            None,
-        )
+        _f = find_frame_by_id(json.loads(sb_path.read_text(encoding="utf-8")), frame_id)
     except (OSError, ValueError, KeyError, TypeError):
         return None
     return _f.get("preview_state_at") if isinstance(_f, dict) and _f.get("preview_state") == "running" else None
 
 
-async def _preview_frame_bg(svc, task_id: str, frame_index: int, user_id: str) -> None:
+async def _preview_frame_bg(svc, task_id: str, frame_id: str, user_id: str, op_id: str | None = None) -> None:
     """后台单帧预览：成功由 _generate_frame_preview 写 visual_url；失败写 preview_error；
     无论如何清理在途登记。running 由路由在派发前同步写（D2），这里不再写。"""
     # 2026-09-01 计费修复：端点直建的后台任务不经 _wrap_pipeline（唯一 ctx 设置点），
     # 付费生图成无主行（task_id IS NULL）。在此补记账上下文——create_task 的
     # context 副本私有，task 结束自动隔离，无需 reset。
     set_llm_accounting_context(task_id, user_id, domain="video_gen")
+    op_id = op_id or uuid.uuid4().hex  # 未经路由直接调用（没有本轮 op id）时现取一个
+    key = (task_id, frame_id)
     try:
-        await svc._generate_frame_preview(task_id, frame_index, user_id)
+        await svc._generate_frame_preview(task_id, frame_id, user_id, op_id=op_id)
     except Exception as e:
-        logger.warning("frame preview failed (task %s frame %d): %s", task_id, frame_index, e)
+        logger.warning("frame preview failed (task %s frame %s): %s", task_id, frame_id, e)
         try:
-            await svc._write_preview_error(task_id, frame_index, user_id, e)
+            await svc._write_preview_error(task_id, frame_id, user_id, e, op_id=op_id)
         except Exception:
-            logger.warning("write preview_error failed (task %s frame %d)", task_id, frame_index, exc_info=True)
+            logger.warning("write preview_error failed (task %s frame %s)", task_id, frame_id, exc_info=True)
     finally:
-        _preview_inflight.pop((task_id, frame_index), None)
+        # 按身份比对再摘：finally 不能把并发请求重新登记的条目弹掉
+        entry = _preview_inflight.get(key)
+        if entry is not None and entry.task is asyncio.current_task():
+            _preview_inflight.pop(key, None)
 
 
 @router.post("/tasks/{task_id}/preview-all")
@@ -2849,29 +2922,38 @@ async def preview_all_frames(request: Request, task_id: str):
         raise HTTPException(status_code=404, detail="Task not found")
     if task.status not in (DRAFT, "ready", "failed"):
         raise HTTPException(status_code=409, detail="Preview only available for draft, ready, or failed tasks")
-    if task_id in _preview_all_running:
-        return {"status": "already_running", "count": 0}
     task_dir = Path(svc._storage_dir) / user_id / "tasks" / task_id
     sb_path = task_dir / "storyboard.json"
     if not sb_path.exists():
         raise HTTPException(status_code=404, detail="Storyboard not found")
-    storyboard = Storyboard.from_dict(json.loads(sb_path.read_text(encoding="utf-8")))
+    # 帧稳定身份（2026-12-08 帧身份计划 D4）：待生成帧按帧 id 快照，镜号只用于 409 文案。补齐 id 的这次
+    # await 放在 already_running 检查**之前**——「去重检查 → 登记」仍是零 await 的一段同步代码。
+    raw = _ids_blocked_409(
+        await svc._frame_ids_ready(task_dir, guard=lambda: not _task_level_pipeline_active(svc, task_id)),
+        "任务正在合成中，请等待完成后再生成预览图",
+    )
+    if raw is None:
+        raise HTTPException(status_code=404, detail="Storyboard not found")
+    storyboard = Storyboard.from_dict(raw)
+    if task_id in _preview_all_running:
+        return {"status": "already_running", "count": 0}
     # 2026-07-29：排除用户上传帧——它们 visual_url=None，恰好命中原条件
     # `not f.visual_url` 而被 AI 图覆盖（渲染路径早有同类守卫）
-    pending = [f.index for f in storyboard.frames if not f.visual_url and not frame_has_user_visual(f)]
+    _raw_by_index = {f.get("index"): f for f in raw.get("frames", []) if isinstance(f, dict)}
+    pending = [(f.index, _raw_by_index[f.index]["id"]) for f in storyboard.frames if not f.visual_url and not frame_has_user_visual(f)]
     if not pending:
         return {"status": "already_done", "count": 0}
     # D8：待生成帧含画面重生在途帧 → 整个请求 409 并列出镜号（1 基、升序），不启动循环——否则该帧被
     # _one 跳过后既无图也无 preview_error，前端结案计数要等 5 分钟无进展兜底。只认画面在途集合：
     # audio_only 与批量配音在途不触发。入口检查之后、派发之前才启动的重生由 _one 重查跳过（窄竞态，
     # 仍走既有兜底）。前端零改动：usePreviewAll.onError 已直接 toast 后端 detail。
-    _blocked = sorted(i for i in pending if (task_id, i) in _regen_visual_inflight)
+    _blocked = sorted(i for i, fid in pending if (task_id, fid) in _regen_visual_inflight)
     if _blocked:
         raise HTTPException(status_code=409, detail=f"第 {'、'.join(str(i + 1) for i in _blocked)} 镜正在重新生成画面，请等待完成后再批量生成预览")
-    # 任务级 × 预览互斥反方向（D11）：与上方 already_running 检查、下方登记同一段同步代码（路由读盘不 await）。
+    # 任务级 × 预览互斥反方向（D11）：与上方 already_running 检查、下方登记同一段同步代码（本段不 await）。
     if _task_level_pipeline_active(svc, task_id):
         raise HTTPException(status_code=409, detail="任务正在合成中，请等待完成后再生成预览图")
-    _preview_all_running[task_id] = asyncio.create_task(_preview_all_bg(svc, task_id, pending, user_id))
+    _preview_all_running[task_id] = asyncio.create_task(_preview_all_bg(svc, task_id, [fid for _, fid in pending], user_id))
     return {"status": "started", "count": len(pending)}
 
 
@@ -2887,7 +2969,7 @@ def missing_prompt_message(frame) -> str | None:
     return "缺少画面描述（image_prompt 为空）：请编辑画面描述后生成预览图"
 
 
-async def _preview_all_bg(svc, task_id: str, frame_indices: list[int], user_id: str) -> None:
+async def _preview_all_bg(svc, task_id: str, frame_ids: list[str], user_id: str) -> None:
     """后台批量预览——**并发**逐帧生成（2026-08-31 并发化：每帧 create_task 同时派发，
     并发闸为 config ``preview_all_concurrency``（默认 12）——E2 串行 for + 实际单路
     是 90 帧 ≈90 分钟的根因，360 服务端 12 路实测零排队后按拍板放开）。
@@ -2901,6 +2983,10 @@ async def _preview_all_bg(svc, task_id: str, frame_indices: list[int], user_id: 
     preview_error 后继续，不阻塞其余帧（gather(return_exceptions)）。结束时清理
     _preview_all_running 登记。storyboard.json 写入全部经 svc._update_storyboard
     （自带锁 + 原子写），本函数不另加锁。
+
+    帧稳定身份（2026-12-08 帧身份计划 D4）：全程按帧 id——``frame_ids`` 是路由入口的待生成帧 id 快照；
+    排队期间前面的帧被删，轮到某帧时它按 id 仍找得到（修前按 index 重读会改去处理挪过来的邻帧：
+    已有图的帧被重新生成、重复扣费）。每帧的 op id 由服务端生成，随终态写在帧上。
     """
     # 2026-09-01 计费修复：同 _preview_frame_bg——端点直建后台任务补记账上下文，
     # 批量生图不再是无主行。
@@ -2917,7 +3003,7 @@ async def _preview_all_bg(svc, task_id: str, frame_indices: list[int], user_id: 
         except (OSError, json.JSONDecodeError) as e:
             logger.warning("preview-all aborted (task %s): storyboard.json unreadable (%s)", task_id, e)
             return
-        frames_by_index = {f.get("index"): f for f in data.get("frames", []) if isinstance(f, dict)}
+        frames_by_id: dict[str, dict] = {f["id"]: f for f in data.get("frames", []) if isinstance(f, dict) and f.get("id")}
 
         # D4/D12（2026-12-04）：重试先清旧错——只 pop 旧 preview_error、**不写 running**（批量 running 生命周期
         # 闭合不了：_one 对上传帧 / 重生在途帧 / 已有图的提前 return、快照缺失 return 都会让帧滞留 running）。
@@ -2928,28 +3014,28 @@ async def _preview_all_bg(svc, task_id: str, frame_indices: list[int], user_id: 
         # （_preview_inflight 占位 / 入口检查后才启动的 _regen_visual_inflight / 快照缺失 / 已有图 / 上传帧），
         # 对这些帧清掉旧错误会让它悬空为「无图无错」，前端 unresolvedPreviewCount 不归零、要等 5 分钟兜底；
         # 修前旧错误留在盘上至少能结案。
-        def _will_dispatch(idx: int) -> bool:
-            frame = frames_by_index.get(idx)
+        def _will_dispatch(fid: str) -> bool:
+            frame = frames_by_id.get(fid)
             if frame is None or frame.get("visual_url") or frame_has_user_visual(frame):
                 return False
-            if (task_id, idx) in _preview_inflight or (task_id, idx) in _regen_visual_inflight:
+            if (task_id, fid) in _preview_inflight or (task_id, fid) in _regen_visual_inflight:
                 return False
             return True
 
-        _pending_indices = {i for i in frame_indices if _will_dispatch(i)}
+        _pending_ids = {fid for fid in frame_ids if _will_dispatch(fid)}
         # OCR R3：_will_dispatch 基于快照判定，而下面的写盘是真实让出点——写盘完成到 _one 真正执行之间，
         # 并发的单帧预览 / 画面重生可以登记在途集合，帧被清错后 _one 却走跳过分支 → 「无图无错」悬空。
         # 记录被清掉的旧值，跳过时原样恢复（只恢复我们清掉的，不写新错误）。
-        cleared_old_errors: dict[int, dict] = {}
+        cleared_old_errors: dict[str, dict] = {}
 
         def _clear_old_errors(d: dict) -> None:
             for f in d.get("frames", []):
-                if isinstance(f, dict) and f.get("index") in _pending_indices:
+                if isinstance(f, dict) and f.get("id") in _pending_ids:
                     # 成对清理（OCR R2）：只 pop preview_error 会留下「state=error 但无文案」的半清理态，
                     # 与单帧路径的双清、_write_preview_error 的成对写入约定不一致。
                     old = {k: f.get(k) for k in ("preview_error", "preview_state", "preview_state_at")}
                     if old["preview_error"] is not None:
-                        cleared_old_errors[f["index"]] = old
+                        cleared_old_errors[f["id"]] = old
                     f.pop("preview_error", None)
                     f.pop("preview_state", None)
                     f.pop("preview_state_at", None)
@@ -2959,62 +3045,65 @@ async def _preview_all_bg(svc, task_id: str, frame_indices: list[int], user_id: 
         except Exception as e:  # noqa: BLE001
             logger.warning("preview-all clear-old-errors failed (task %s): %s", task_id, e)
 
-        async def _restore_cleared_old_error(idx: int) -> None:
+        async def _restore_cleared_old_error(fid: str) -> None:
             """跳过且不写新终态的帧：把本批清掉的旧错误原样恢复，避免「无图无错」悬空（OCR R3）。"""
-            old = cleared_old_errors.pop(idx, None)
+            old = cleared_old_errors.pop(fid, None)
             if not old:
                 return
 
             def _up(d: dict) -> None:
-                for f in d.get("frames", []):
-                    if isinstance(f, dict) and f.get("index") == idx and not f.get("visual_url"):
-                        for k, v in old.items():
-                            if v is not None:
-                                f[k] = v
+                f = find_frame_by_id(d, fid)
+                if f is not None and not f.get("visual_url"):
+                    for k, v in old.items():
+                        if v is not None:
+                            f[k] = v
 
             try:
                 await svc._update_storyboard(task_dir, _up)
             except Exception as e:  # noqa: BLE001
-                logger.warning("preview-all restore-cleared-error failed (task %s frame %d): %s", task_id, idx, e)
+                logger.warning("preview-all restore-cleared-error failed (task %s frame %s): %s", task_id, fid, e)
 
-        async def _one(idx: int) -> None:
-            key = (task_id, idx)
+        async def _one(fid: str) -> None:
+            key = (task_id, fid)
             if key in _preview_inflight:
-                await _restore_cleared_old_error(idx)
+                await _restore_cleared_old_error(fid)
                 return
             if key in _regen_visual_inflight:
                 # D4 派发前重查：入口检查通过后才启动的画面重生 → 跳过，不调 Provider、不写 preview_error
-                logger.info("preview-all frame %d skipped: visual regen in flight (task %s)", idx, task_id)
-                await _restore_cleared_old_error(idx)
+                logger.info("preview-all frame %s skipped: visual regen in flight (task %s)", fid, task_id)
+                await _restore_cleared_old_error(fid)
                 return
-            frame = frames_by_index.get(idx)
+            frame = frames_by_id.get(fid)
             if frame is None or frame.get("visual_url") or frame_has_user_visual(frame):
                 return
             # P0：空 image_prompt 帧给明确跳过态（写 preview_error），不再每轮
             # 反复尝试 _generate_frame_preview 然后失败刷日志（新增帧默认空 prompt）。
             _missing = missing_prompt_message(frame)
             if _missing is not None:
-                logger.info("preview-all frame %d skipped: no image_prompt (task %s)", idx, task_id)
+                logger.info("preview-all frame %s skipped: no image_prompt (task %s)", fid, task_id)
                 try:
-                    await svc._write_preview_error(task_id, idx, user_id, RuntimeError(_missing))
+                    await svc._write_preview_error(task_id, fid, user_id, RuntimeError(_missing), op_id=uuid.uuid4().hex)
                 except Exception:
                     pass
                 return
-            _preview_inflight[key] = asyncio.current_task()  # type: ignore[dict-item]
+            op_id = uuid.uuid4().hex
+            mine = InflightOp(frame_id=fid, frame_index=int(frame.get("index") or 0), op_id=op_id, task=asyncio.current_task())
+            _preview_inflight[key] = mine
             try:
-                await svc._generate_frame_preview(task_id, idx, user_id)
+                await svc._generate_frame_preview(task_id, fid, user_id, op_id=op_id)
             except Exception as e:
-                logger.warning("preview-all frame %d failed (task %s): %s", idx, task_id, e)
+                logger.warning("preview-all frame %s failed (task %s): %s", fid, task_id, e)
                 try:
-                    await svc._write_preview_error(task_id, idx, user_id, e)
+                    await svc._write_preview_error(task_id, fid, user_id, e, op_id=op_id)
                 except Exception:
                     pass
             finally:
-                _preview_inflight.pop(key, None)
+                if _preview_inflight.get(key) is mine:
+                    _preview_inflight.pop(key, None)
 
-        if frame_indices:
+        if frame_ids:
             # 失败隔离：_one 自吞单帧异常，return_exceptions 再兜一层（绝不取消其余帧）
-            await asyncio.gather(*[asyncio.create_task(_one(idx)) for idx in frame_indices], return_exceptions=True)
+            await asyncio.gather(*[asyncio.create_task(_one(fid)) for fid in frame_ids], return_exceptions=True)
     finally:
         _preview_all_running.pop(task_id, None)
 
@@ -3167,6 +3256,7 @@ async def regenerate_frame(
     task_id: str,
     frame_index: int,
     body: RegenerateFrameRequest | None = None,
+    x_frame_id: Annotated[str | None, Header(alias="X-Frame-Id")] = None,
 ):
     """重新生成单帧视觉——异步：202 立即返回，后台生成写 storyboard.json（regen_state/regen_error）。
 
@@ -3174,6 +3264,11 @@ async def regenerate_frame(
     同步等待可超 nginx 300s → 504，且 504 时后端实际已成功 → toast 与真实状态矛盾。
     校验（404/409/422/400）仍同步，保证参数错误即时反馈；生成失败写 regen_state=error。
     mode（2026-07-27）：all（默认，画面+音频）/ audio_only（只重配音）/ visual_only（只重画面）。
+
+    帧稳定身份（2026-12-08 帧身份计划 D3 / D4）：带 ``X-Frame-Id`` 按 id 定位（找不到 409），不带头按路径
+    index（旧客户端）；受理之后在途登记、状态写回、错误写回都按帧 id。重生后台的内部逻辑（音频拼接、
+    ``pending_regen_frames``、``dirty_frames``、文件名）仍按 index——增删 / 重排只在 draft、重生只在 ready / failed，
+    且结构编辑另有「重生在途 → 409」加固，帧表在重生期间不变。
     """
     svc = _get_service(request)
     user_id = get_effective_user_id()
@@ -3193,14 +3288,23 @@ async def regenerate_frame(
     sb_path = task_dir / "storyboard.json"
     if not sb_path.exists():
         raise HTTPException(status_code=404, detail="Storyboard not found for this task")
-    # 同步边界校验（即时反馈，不进后台）
+    # 同步边界校验（即时反馈，不进后台）；旧分镜（无帧 id）在这里补齐——在途登记按帧 id 键。补齐被任务级
+    # 管线拦下 → 409（与下方 H4 互斥①同文案）
     try:
-        _sb = json.loads(sb_path.read_text(encoding="utf-8"))
-        n_frames = len(_sb.get("frames", []))
+        _sb = _ids_blocked_409(
+            await svc._frame_ids_ready(task_dir, guard=lambda: not _task_level_pipeline_active(svc, task_id)),
+            "任务正在合成中，请等待完成后再重新生成帧",
+        )
     except (OSError, json.JSONDecodeError):
-        n_frames = 0
-    if frame_index < 0 or frame_index >= n_frames:
+        _sb = None
+    if _sb is None:
+        raise HTTPException(status_code=404, detail="Storyboard not found for this task")
+    n_frames = len(_sb.get("frames", []))
+    if x_frame_id is None and (frame_index < 0 or frame_index >= n_frames):
         raise HTTPException(status_code=400, detail=f"frame_index {frame_index} out of range (0-{n_frames - 1})")
+    _frame = resolve_frame(_sb, frame_index, x_frame_id)  # 带头找不到帧 → 409（固定文案），直接穿出
+    frame_id = _frame["id"]
+    frame_index = int(_frame.get("index") or frame_index)
     _ensure_regen_voice_supported(_sb)
 
     # 条目 3（2026-09-12 缺陷批）：残留旧图帧「重新生成视频」同步预检 → 400（判定
@@ -3210,7 +3314,7 @@ async def regenerate_frame(
     if mode != "audio_only":
         from app.gateway.video_gen.visual_sources.remotion_course_visuals import residual_visual_regen_block_reason
 
-        _block = residual_visual_regen_block_reason(getattr(task, "task_type", ""), _sb["frames"][frame_index])
+        _block = residual_visual_regen_block_reason(getattr(task, "task_type", ""), _frame)
         if _block:
             raise HTTPException(status_code=400, detail=_block)
 
@@ -3220,40 +3324,30 @@ async def regenerate_frame(
     if existing is not None and not existing.done():
         raise HTTPException(status_code=409, detail="任务正在合成中，请等待完成后再重新生成帧")
 
-    key = (task_id, frame_index)
+    key = (task_id, frame_id)
     entry = _regen_inflight.get(key)
     if entry is not None:
         # 在途帧不做过期重置：合法的长生视频重生最坏约 13.5min > 10min 阈值，第二次点击不得把在途
         # running 折成 error（否则 already_running 的 started_at 变成折算时间、前端判代失配）。
         # 入口规则按在途帧的快照判：在途的是覆盖操作而本请求不覆盖 → 409（先等它结束）。
-        _unresolved = frame_unresolved_regen_stage(_sb["frames"][frame_index])
+        _unresolved = frame_unresolved_regen_stage(_frame)
         if _unresolved and _unresolved not in _REGEN_STAGE_COVERS[mode]:
             raise HTTPException(status_code=409, detail=_regen_entry_block_message(frame_index, _unresolved))
         # 他标签页/刷新场景：返回该帧当前 regen_state_at 作为 started_at，供前端按代际判终态。
-        # entry 若是占位 Future，说明先到的请求还在写 running——等它写完拿真实 started_at；
+        # entry 若是受理中的占位，说明先到的请求还在写 running——等它写完拿真实 started_at；
         # 它写失败会撤掉登记，本请求改走正常路径。
-        started_at = None
-        if isinstance(entry, _RegenStarting) and not entry.done():
-            try:
-                started_at = await entry
-            except asyncio.CancelledError:
-                # 本请求自己被取消时，await 也会把占位 Future 置为 cancelled——两者要分开：
-                # 只有"占位被别的等待方取消、本请求没有待处理取消"才按未拿到处理，否则照常上抛。
-                if entry.cancelled() and not asyncio.current_task().cancelling():
-                    started_at = None
-                else:
-                    raise
-            if started_at is None:
-                entry = None  # 先到的请求写 running 失败并撤掉了登记：本请求改走正常路径
+        entry, started_at = await _join_inflight(entry)
         if entry is not None:
             # 开头的 storyboard 快照可能早于在途请求写 running：started_at 按盘面现值
-            return {"status": "already_running", "started_at": started_at or _regen_started_at(sb_path, frame_index)}
+            return {"status": "already_running", "started_at": started_at or _regen_started_at(sb_path, frame_id)}
 
     # 占位登记必须先于任何 await（失效重置/重读盘面）：否则检查与登记之间有让出点，两个并发请求
     # 会各自写一次 running（regen_state_at 被覆盖、started_at 与帧不符）并派发两个 bg（重复计费）。
     # setdefault 原子完成「检查 + 登记」。
     placeholder = _RegenStarting()
-    if _regen_inflight.setdefault(key, placeholder) is not placeholder:
+    op_id = uuid.uuid4().hex
+    mine = InflightOp(frame_id=frame_id, frame_index=frame_index, op_id=op_id, starting=placeholder)
+    if _regen_inflight.setdefault(key, mine) is not mine:
         raise HTTPException(status_code=409, detail="该镜正在重新生成，请等待完成后再操作")
     # D4（2026-12-03 分镜画面隔离）：画面模式与同帧画面预览互斥——占位登记成功后的同一同步段内检查并
     # 登记画面在途集合（中间无 await）。冲突时摘占位（等待占位的并发请求改走正常路径）并 409，不留登记。
@@ -3266,13 +3360,13 @@ async def regenerate_frame(
         _regen_visual_inflight.add(key)
     try:
         # 条目 35（2026-09-12）：写入口失效重置（regen_state 同 preview 机制）——只对不在途的帧做。
-        await svc._expire_stale_running_state(task_id, frame_index, user_id, state_key="regen_state", error_key="regen_error", message=STALE_REGEN_RESET_MESSAGE)
+        await svc._expire_stale_running_state(task_id, frame_id, user_id, state_key="regen_state", error_key="regen_error", message=STALE_REGEN_RESET_MESSAGE)
         # 失效重置可能已把 running 折算成 error——入口规则必须按重置后的盘面判，不能用过期快照
         try:
             _sb = json.loads(sb_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             _sb = {"frames": []}
-        _frame_now = _sb["frames"][frame_index] if 0 <= frame_index < len(_sb.get("frames", [])) else {}
+        _frame_now = find_frame_by_id(_sb, frame_id) or {}
 
         # 入口规则（2026-11-29 R-11）：帧有未解决错误时，不覆盖该阶段的操作不得启动——同步 409、
         # 不登记 inflight、不改状态。否则非覆盖操作的失败会覆盖 regen_failed_stage，或其成功
@@ -3283,12 +3377,14 @@ async def regenerate_frame(
 
         # 派发前同步写 running（含 regen_state_at；画面模式同次写 visual_committed=False），该时间戳即
         # 本次操作身份（started_at / 本地化文件 op 标记）；bg 内不再重复刷新。
-        started_at = await svc._set_regen_state(task_dir, frame_index, "running", visual_committed=False if mode in ("all", "visual_only") else None)
+        _visual_start = False if mode in ("all", "visual_only") else None
+        started_at = await svc._set_regen_state(task_dir, frame_id, "running", visual_committed=_visual_start, op_id=op_id)
         if not placeholder.done():  # 等待方被取消会把占位置为 cancelled，此时 set_result 会抛 InvalidStateError
             placeholder.set_result(started_at)
-        _regen_inflight[key] = asyncio.create_task(_regenerate_frame_bg(svc, task_id, frame_index, user_id, mode))
+        mine.starting = None
+        mine.task = asyncio.create_task(_regenerate_frame_bg(svc, task_id, frame_id, frame_index, user_id, mode, op_id))
     except BaseException:
-        if _regen_inflight.get(key) is placeholder:
+        if _regen_inflight.get(key) is mine:
             _regen_inflight.pop(key, None)
             _regen_visual_inflight.discard(key)  # 与摘占位同一同步段
         if not placeholder.done():
@@ -3297,14 +3393,13 @@ async def regenerate_frame(
     return {"status": "started", "mode": mode, "started_at": started_at}
 
 
-def _regen_started_at(sb_path: Path, frame_index: int) -> str | None:
-    """帧当前 running 的 regen_state_at（already_running 响应用）；非 running / 不可读 → None。"""
+def _regen_started_at(sb_path: Path, frame_id: str) -> str | None:
+    """帧当前 running 的 regen_state_at（already_running 响应用）；非 running / 不可读 → None。按帧 id 定位。"""
     try:
-        data = json.loads(sb_path.read_text(encoding="utf-8"))
-        f = data["frames"][frame_index]
-    except (OSError, json.JSONDecodeError, KeyError, IndexError, TypeError):
+        f = find_frame_by_id(json.loads(sb_path.read_text(encoding="utf-8")), frame_id)
+    except (OSError, json.JSONDecodeError, AttributeError):
         return None
-    return f.get("regen_state_at") if f.get("regen_state") == "running" else None
+    return f.get("regen_state_at") if isinstance(f, dict) and f.get("regen_state") == "running" else None
 
 
 def _regen_entry_block_message(frame_index: int, stage: str) -> str:
@@ -3340,7 +3435,11 @@ async def dismiss_frame_regen(request: Request, task_id: str, frame_index: int, 
     if not sb_path.exists():
         raise HTTPException(status_code=404, detail="Storyboard not found for this task")
     try:
-        _sb = await svc._frame_ids_ready(task_dir)  # 在途登记按帧 id 键：旧分镜先补齐 id
+        # 在途登记按帧 id 键：旧分镜先补齐 id；补齐被任务级管线拦下 → 409（与下方同文案）
+        _sb = _ids_blocked_409(
+            await svc._frame_ids_ready(task_dir, guard=lambda: not _task_level_pipeline_active(svc, task_id)),
+            "任务正在合成中，请等待完成后再操作",
+        )
     except (OSError, json.JSONDecodeError):
         _sb = None
     if _sb is None:
@@ -3351,7 +3450,7 @@ async def dismiss_frame_regen(request: Request, task_id: str, frame_index: int, 
     _frame = resolve_frame(_sb, frame_index, x_frame_id)
     _fid = _frame.get("id")
     _cur = int(_frame.get("index") or frame_index)
-    if (task_id, _cur) in _regen_inflight:  # 在途登记改按帧 id 键之前，先按当前 index 查
+    if (task_id, _fid) in _regen_inflight:
         raise HTTPException(status_code=409, detail=_regen_inflight_detail(task, task_id, _cur))
     existing = svc._active_tasks.get(task_id)
     if existing is not None and not existing.done():
@@ -3389,9 +3488,13 @@ async def dismiss_frame_regen(request: Request, task_id: str, frame_index: int, 
     return {"status": "dismissed", "frame_index": _cur}
 
 
-async def _regenerate_frame_bg(svc, task_id: str, frame_index: int, user_id: str, mode: str = "all") -> None:
+async def _regenerate_frame_bg(svc, task_id: str, frame_id: str, frame_index: int, user_id: str, mode: str = "all", op_id: str | None = None) -> None:
     """后台单帧重生：成功 regen_state=done + 标 dirty；失败 regen_state=error + regen_error +
     regen_failed_stage（画面/配音/字幕分轨）；无论如何清理在途登记。
+
+    帧稳定身份（2026-12-08 帧身份计划 D4）：状态写回与在途登记按帧 id（``frame_id`` / ``op_id``）；
+    ``frame_index`` 是受理时的镜号，只给按 index 记的内部逻辑用（音频拼接、pending_regen_frames、
+    dirty_frames、文件名）。
 
     H4 核心：整段持该任务的合成锁（与批量 TTS 路径 :1517 同一把）——
     两帧并发重生时各自持旧快照并发 _concat_audio 直接写同一 audio.mp3（非原子）+
@@ -3407,17 +3510,19 @@ async def _regenerate_frame_bg(svc, task_id: str, frame_index: int, user_id: str
     # 2026-09-01 计费修复：同 _preview_frame_bg——端点直建后台任务补记账上下文，
     # 重生帧的生图/生视频/TTS 不再是无主行。
     set_llm_accounting_context(task_id, user_id, domain="video_gen")
+    op_id = op_id or uuid.uuid4().hex  # 未经路由直接调用（没有本轮 op id）时现取一个
     task_dir = Path(svc._storage_dir) / user_id / "tasks" / task_id
+    key = (task_id, frame_id)
     try:
         # 本次操作标记（= 路由同步写 running 的 regen_state_at 毫秒；直接调用时补写 running）
-        op = await svc._regen_op_tag(task_dir, frame_index, covers_visual=mode in ("all", "visual_only"))
+        op = await svc._regen_op_tag(task_dir, frame_id, covers_visual=mode in ("all", "visual_only"), op_id=op_id)
         # final-review finding 1: 记录起始时刻旁白。_regenerate_frame 在锁内起始读快照，
         # TTS 用快照旧文本——若 regen 途中用户 PUT 改了旁白，本次产出的音频属上一代。
         # 读盘失败/帧缺失退化为 None：保持现状无条件清除，不引入新阻塞。
         narration_at_start = None
         try:
             _sb = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
-            _frame = next((f for f in _sb.get("frames", []) if f.get("index") == frame_index), None)
+            _frame = find_frame_by_id(_sb, frame_id)
             if _frame is not None:
                 narration_at_start = _frame.get("narration")
         except (OSError, json.JSONDecodeError):
@@ -3435,34 +3540,35 @@ async def _regenerate_frame_bg(svc, task_id: str, frame_index: int, user_id: str
             # 本次 regen 用的是起始快照旧文本，音频属上一代；保留 pending 让守卫继续
             # 409（用户再重生一次即愈合），不得无条件清除放行音画错位。
             if narration_at_start is not None:
-                current = next((f for f in data.get("frames", []) if f.get("index") == frame_index), None)
+                current = find_frame_by_id(data, frame_id)
                 if current is not None and current.get("narration") != narration_at_start:
                     return
             pend.remove(frame_index)
 
         await svc._update_storyboard(task_dir, _clear_pending)
-        await svc._set_regen_state(task_dir, frame_index, "done")
+        await svc._set_regen_state(task_dir, frame_id, "done", op_id=op_id)
     except Exception as e:
-        logger.warning("frame regen failed (task %s frame %d): %s", task_id, frame_index, e)
+        logger.warning("frame regen failed (task %s frame %s): %s", task_id, frame_id, e)
         # 阶段由 _regenerate_frame 按段标记；未经它（桩/未知）按模式推断
         stage = getattr(e, "regen_stage", None) or ("tts" if mode == "audio_only" else "visual")
         try:
             # 新画面已提交到 storyboard 之后的任何失败（后置验收/配音/字幕/pending 清理写回）：新画面已在盘，
             # 必须保留真实 dirty 让用户能重试或先合成，不得静默吞掉（add_dirty_frame 去重）。
-            committed = _frame_visual_committed(task_dir, frame_index)
+            committed = _frame_visual_committed(task_dir, frame_id)
             if committed:
                 await svc.repo.add_dirty_frame(task_id, frame_index)
             # 已提交 + 画面段失败（如后置验收）：阶段字段与 _relax_committed_visual_stage 同口径落 tts——
             # 否则放弃（已提交）与 audio_only（不覆盖 visual）都不可用，用户只剩付费重试画面；文案仍按真实失败段。
-            await svc._set_regen_state(task_dir, frame_index, "error", error=_regen_error_text(frame_index, stage, e), stage="tts" if (committed and stage == "visual") else stage)
+            await svc._set_regen_state(task_dir, frame_id, "error", error=_regen_error_text(frame_index, stage, e), stage="tts" if (committed and stage == "visual") else stage, op_id=op_id)
         except Exception:
-            logger.warning("write regen_error failed (task %s frame %d)", task_id, frame_index, exc_info=True)
+            logger.warning("write regen_error failed (task %s frame %s)", task_id, frame_id, exc_info=True)
     finally:
-        # 按身份比对再摘：finally 不能把并发请求重新登记的条目弹掉；画面在途集合与摘占位同一同步段
+        # 按身份比对再摘：finally 不能把并发请求重新登记的条目弹掉；画面在途集合与摘登记同一同步段
         # （audio_only / 批量配音 / 直接调用的 bg 未登记过，discard 为空操作）
-        if _regen_inflight.get((task_id, frame_index)) is asyncio.current_task():
-            _regen_inflight.pop((task_id, frame_index), None)
-            _regen_visual_inflight.discard((task_id, frame_index))
+        entry = _regen_inflight.get(key)
+        if entry is not None and entry.task is asyncio.current_task():
+            _regen_inflight.pop(key, None)
+            _regen_visual_inflight.discard(key)
 
 
 # ---------------------------------------------------------------------------
@@ -3519,7 +3625,7 @@ async def upload_frame_visual(
     frame_index = int(_frame.get("index") or frame_index)
     # 2026-11-30：在途重生的帧不接受上传替换——重生后置验收失败时 _restore_frame_visual 的回滚
     # 会把上传引用覆盖回重生前画面（与 dismiss 端点同口径同步 409，前端上传按钮同步禁用）
-    if (task_id, frame_index) in _regen_inflight:  # 在途登记改按帧 id 键之前，先按当前 index 查
+    if (task_id, _fid) in _regen_inflight:
         raise HTTPException(status_code=409, detail=_regen_inflight_detail(task, task_id, frame_index))
 
     # Validate file type
@@ -3823,6 +3929,8 @@ async def regenerate_all_audio(request: Request, task_id: str):
     202 异步执行（_regenerate_frame_bg 同模式）；进度经帧级 regen_state 轮询
     （逐帧置/清，白得 fold_stale_running_states 的 10min 滞留兜底）。
     前端弹层文案须明示「将按新配音重排字幕，手动修改的字幕文本将被覆盖」。
+
+    帧稳定身份（2026-12-08 帧身份计划 D4）：登记键与逐帧状态写回按帧 id；每帧的 op id 由服务端生成。
     """
     svc = _get_service(request)
     user_id = get_effective_user_id()
@@ -3846,10 +3954,17 @@ async def regenerate_all_audio(request: Request, task_id: str):
 
     task_dir = Path(svc._storage_dir) / user_id / "tasks" / task_id
     try:
-        sb = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
+        # 旧分镜（无帧 id）补齐——登记键按帧 id；补齐被任务级管线拦下 → 409（与上方双重互斥①同文案）
+        sb = _ids_blocked_409(
+            await svc._frame_ids_ready(task_dir, guard=lambda: not _task_level_pipeline_active(svc, task_id)),
+            "任务正在合成中，请等待完成后再重生配音",
+        )
     except (OSError, json.JSONDecodeError):
+        sb = None
+    if sb is None:
         raise HTTPException(status_code=404, detail="Storyboard not found")
-    frame_indices = [f.get("index") for f in sb.get("frames", []) if isinstance(f.get("index"), int)]
+    _frames = [f for f in sb.get("frames", []) if isinstance(f, dict) and isinstance(f.get("index"), int)]
+    frame_indices = [f["index"] for f in _frames]
     if not frame_indices:
         raise HTTPException(status_code=400, detail="无帧可重生配音")
     _ensure_regen_voice_supported(sb)
@@ -3857,17 +3972,19 @@ async def regenerate_all_audio(request: Request, task_id: str):
     # v5：入口一次性登记**全部**目标帧键（值统一指向同一后台任务；create_task 后、
     # 本协程让出事件循环前的同步段完成登记，杜绝「起步后、登记前」漏防窗口）；
     # 逐帧完成由后台任务在 finally 摘除。
-    for i in frame_indices:
-        if (task_id, i) in _regen_inflight:
+    op_ids = {f["id"]: uuid.uuid4().hex for f in _frames}
+    for f in _frames:
+        if (task_id, f["id"]) in _regen_inflight:
             raise HTTPException(status_code=409, detail="有帧正在重新生成，请等待完成后再重生配音")
-    bg = asyncio.create_task(_regenerate_all_audio_bg(svc, task_id, user_id, frame_indices))
-    for i in frame_indices:
-        _regen_inflight[(task_id, i)] = bg
+    frame_ids = [f["id"] for f in _frames]
+    bg = asyncio.create_task(_regenerate_all_audio_bg(svc, task_id, user_id, frame_ids, op_ids))
+    for f in _frames:
+        _regen_inflight[(task_id, f["id"])] = InflightOp(frame_id=f["id"], frame_index=f["index"], op_id=op_ids[f["id"]], task=bg)
     return {"status": "started", "frames": frame_indices}
 
 
-async def _regenerate_all_audio_bg(svc, task_id: str, user_id: str, frame_indices: list[int]) -> None:
-    """B4 后台：置 audio_regen_running → service 批量重生 → 终态清除；逐帧摘登记。
+async def _regenerate_all_audio_bg(svc, task_id: str, user_id: str, frame_ids: list[str], op_ids: dict[str, str]) -> None:
+    """B4 后台：置 audio_regen_running → service 批量重生 → 终态清除；逐帧摘登记（按帧 id，身份比对）。
 
     进程重启即死——残留标记由启动清理 recover_audio_regen_flags 折算失败态。
     """
@@ -3878,7 +3995,7 @@ async def _regenerate_all_audio_bg(svc, task_id: str, user_id: str, frame_indice
         pl["audio_regen_running"] = True
         await svc.repo.update(task_id, payload=json.dumps(pl, ensure_ascii=False))
         try:
-            await svc.regenerate_all_audio(task_id, user_id)
+            await svc.regenerate_all_audio(task_id, user_id, op_ids)
         finally:
             task = await svc.repo.get(task_id, user_id=user_id)
             pl2 = json.loads(task.payload) if isinstance(task.payload, str) else (task.payload or {})
@@ -3895,8 +4012,10 @@ async def _regenerate_all_audio_bg(svc, task_id: str, user_id: str, frame_indice
         except Exception:
             logger.warning("write audio_error failed (task %s)", task_id, exc_info=True)
     finally:
-        for i in frame_indices:
-            _regen_inflight.pop((task_id, i), None)
+        for fid in frame_ids:
+            entry = _regen_inflight.get((task_id, fid))
+            if entry is not None and entry.task is asyncio.current_task():
+                _regen_inflight.pop((task_id, fid), None)
 
 
 @router.post("/tasks/{task_id}/generate-audio")

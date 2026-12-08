@@ -13,9 +13,10 @@ import asyncio
 from datetime import UTC, datetime
 
 import pytest
+from _regen_helpers import frame_id, inflight_op
 from fastapi import HTTPException
 from test_frame_regenerate_target_outcome import U, _make_route_request
-from test_frame_visual_operation_conflicts import _drain, _fr, _GateProvider, _svc
+from test_frame_visual_operation_conflicts import _drain, _fr, _GateProvider, _k, _svc
 
 _WAIT = 5
 
@@ -74,7 +75,7 @@ async def test_route_writes_running_before_202_and_returns_started_at(tmp_path):
     assert "preview_error" not in on_disk, "受理即清旧错误"
     assert r["started_at"] == on_disk["preview_state_at"], "started_at = 该帧 running 的 preview_state_at"
     preview_p.release.set()
-    await _drain(vg._preview_inflight, ("rs_202", 1))
+    await _drain(vg._preview_inflight, _k("rs_202", task_dir, 1))
 
 
 # ── ② 并发第二请求在占位期等到真实 started_at ─────────────────────────────────
@@ -92,12 +93,12 @@ async def test_concurrent_request_waits_for_placeholder_and_gets_real_started_at
     orig = svc._set_preview_state
     writes: list[str] = []
 
-    async def _slow_running(task_id, frame_index, user_id, state, error=None):
+    async def _slow_running(task_id, fid, user_id, state, error=None, *, op_id):  # 按帧 id + 本轮 op_id
         writes.append(state)
         if state == "running":
             entered.set()
             await release.wait()
-        return await orig(task_id, frame_index, user_id, state, error)
+        return await orig(task_id, fid, user_id, state, error, op_id=op_id)
 
     monkeypatch.setattr(svc, "_set_preview_state", _slow_running)
     first = asyncio.create_task(vg.preview_frame_visual(req, "rs_dup", 1))
@@ -117,7 +118,7 @@ async def test_concurrent_request_waits_for_placeholder_and_gets_real_started_at
     assert r1["started_at"] == _frame(task_dir, 1)["preview_state_at"]
     assert writes.count("running") == 1, "并发请求只写一次 running"
     preview_p.release.set()
-    await _drain(vg._preview_inflight, ("rs_dup", 1))
+    await _drain(vg._preview_inflight, _k("rs_dup", task_dir, 1))
 
 
 # ── ③ 写 running 失败 → 不派发、不留在途登记 ─────────────────────────────────
@@ -146,11 +147,11 @@ async def test_running_write_failure_does_not_dispatch_or_register(tmp_path, mon
     with pytest.raises(OSError):
         await vg.preview_frame_visual(req, "rs_fail", 1)
 
-    assert ("rs_fail", 1) not in vg._preview_inflight, "失败路径须摘占位"
+    assert _k("rs_fail", task_dir, 1) not in vg._preview_inflight, "失败路径须摘占位"
     for _ in range(2):  # 若仍派发了 bg，后台任务在这两拍内必然跑过函数体
         await asyncio.sleep(0)
     assert dispatched == [], "写 running 失败不得派发后台任务"
-    assert ("rs_fail", 1) not in vg._preview_inflight
+    assert _k("rs_fail", task_dir, 1) not in vg._preview_inflight
 
 
 @pytest.mark.asyncio
@@ -165,13 +166,13 @@ async def test_waiter_does_not_hang_when_first_running_write_fails(tmp_path, mon
     orig = svc._set_preview_state
     writes: list[str] = []
 
-    async def _fail_first(task_id, frame_index, user_id, state, error=None):
+    async def _fail_first(task_id, fid, user_id, state, error=None, *, op_id):
         writes.append(state)
         if len(writes) == 1:
             entered.set()
             await release.wait()
             raise OSError("disk full")
-        return await orig(task_id, frame_index, user_id, state, error)
+        return await orig(task_id, fid, user_id, state, error, op_id=op_id)
 
     monkeypatch.setattr(svc, "_set_preview_state", _fail_first)
     first = asyncio.create_task(vg.preview_frame_visual(req, "rs_waiter", 1))
@@ -194,7 +195,7 @@ async def test_waiter_does_not_hang_when_first_running_write_fails(tmp_path, mon
             if t is not None and not t.done():
                 t.cancel()
         await asyncio.gather(first, *([second] if second is not None else []), return_exceptions=True)
-        await _drain(vg._preview_inflight, ("rs_waiter", 1))
+        await _drain(vg._preview_inflight, _k("rs_waiter", task_dir, 1))
 
     assert r2["status"] == "started", "占位被置结果后第二请求改走正常路径"
     assert r2["started_at"] == running_at, "started_at = 第二请求自己写的那次 running 的时间戳"
@@ -209,10 +210,11 @@ async def test_success_terminal_refreshes_preview_state_at(tmp_path):
     svc, task_dir, preview_p = _svc_with(tmp_path, "rs_done")
     preview_p.release.set()  # 预览立即成功
 
-    await svc._set_preview_state("rs_done", 1, U, "running")
+    fid = frame_id(task_dir, 1)
+    await svc._set_preview_state("rs_done", fid, U, "running", op_id="op-done")  # 路由写 running 与后台提交用同一个 op_id
     running_at = _frame(task_dir, 1)["preview_state_at"]
 
-    await svc._generate_frame_preview("rs_done", 1, U)
+    await svc._generate_frame_preview("rs_done", fid, U, op_id="op-done")
 
     f = _frame(task_dir, 1)
     assert f["preview_state"] == "done" and f["visual_url"]
@@ -223,10 +225,11 @@ async def test_success_terminal_refreshes_preview_state_at(tmp_path):
 async def test_error_terminal_refreshes_preview_state_at(tmp_path):
     svc, task_dir, preview_p = _svc_with(tmp_path, "rs_err")
 
-    await svc._set_preview_state("rs_err", 1, U, "running")
+    fid = frame_id(task_dir, 1)
+    await svc._set_preview_state("rs_err", fid, U, "running", op_id="op-err")
     running_at = _frame(task_dir, 1)["preview_state_at"]
 
-    await svc._write_preview_error("rs_err", 1, U, RuntimeError("ark boom"))
+    await svc._write_preview_error("rs_err", fid, U, RuntimeError("ark boom"), op_id="op-err")
 
     f = _frame(task_dir, 1)
     assert f["preview_state"] == "error" and "ark boom" in f["preview_error"]
@@ -243,23 +246,24 @@ async def test_conflict_rejections_leave_no_running_state(tmp_path):
 
     svc, task_dir, preview_p = _svc_with(tmp_path, "rs_409")
     req = _make_route_request(svc)
-    vg._regen_visual_inflight.add(("rs_409", 1))
-    vg._regen_inflight[("rs_409", 1)] = asyncio.current_task()
+    vg._regen_visual_inflight.add(_k("rs_409", task_dir, 1))
+    vg._regen_inflight[_k("rs_409", task_dir, 1)] = inflight_op(task_dir, 1)
     try:
         with pytest.raises(HTTPException) as ei:
             await vg.preview_frame_visual(req, "rs_409", 1)
         assert ei.value.status_code == 409
         assert "preview_state" not in _frame(task_dir, 1), "被拒的请求不得写 running"
-        assert ("rs_409", 1) not in vg._preview_inflight
+        assert _k("rs_409", task_dir, 1) not in vg._preview_inflight
     finally:
-        vg._regen_visual_inflight.discard(("rs_409", 1))
-        vg._regen_inflight.pop(("rs_409", 1), None)
+        vg._regen_visual_inflight.discard(_k("rs_409", task_dir, 1))
+        vg._regen_inflight.pop(_k("rs_409", task_dir, 1), None)
 
 
-# ── OCR R4：already_running 的 started_at 必须按帧 index 定位，不按列表下标 ─────
+# ── OCR R4：already_running 的 started_at 必须按帧身份定位，不按列表下标 ─────
+# （帧身份计划 PR1b 起帧身份 = 帧 id：同一道保证，定位键从 index 换成 id；用例随签名改名）
 
 
-def test_preview_started_at_locates_frame_by_index_not_position(tmp_path):
+def test_preview_started_at_locates_frame_by_id_not_position(tmp_path):
     """frames 顺序与 index 不对齐（删/插帧后重排、旧数据缺帧）时，按下标取会读到别的镜的时间戳。"""
     import json
 
@@ -270,12 +274,13 @@ def test_preview_started_at_locates_frame_by_index_not_position(tmp_path):
         json.dumps(
             {
                 "frames": [
-                    {"index": 1, "preview_state": "running", "preview_state_at": "T1"},
-                    {"index": 0, "preview_state": "done", "preview_state_at": "T0"},
+                    {"index": 1, "id": "f1", "preview_state": "running", "preview_state_at": "T1"},
+                    {"index": 0, "id": "f0", "preview_state": "done", "preview_state_at": "T0"},
                 ]
             }
         ),
         encoding="utf-8",
     )
-    assert vg._preview_started_at(sb, 0) is None, "帧 0 已终态，不得读到帧 1 的 running 时间戳"
-    assert vg._preview_started_at(sb, 1) == "T1", "帧 1 的 running 时间戳须按 index 找到"
+    assert vg._preview_started_at(sb, "f0") is None, "帧 0 已终态，不得读到帧 1 的 running 时间戳"
+    assert vg._preview_started_at(sb, "f1") == "T1", "帧 1 的 running 时间戳须按帧 id 找到"
+    assert vg._preview_started_at(sb, "f-gone") is None, "已删的帧读不到任何时间戳"
