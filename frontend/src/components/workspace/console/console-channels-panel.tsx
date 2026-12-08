@@ -139,18 +139,23 @@ function presetChoices(
   };
 }
 
-/** 选了预设就带上它的默认端点与鉴权方式（端点已填的不覆盖）。 */
+/**
+ * 选了预设就带上它的默认端点与鉴权方式。端点还是「上一个预设带出来的默认值」（或没填）时跟着预设走；
+ * 管理员手填过的一律不覆盖。不比上一个预设的话，A → B 切完会留下「A 的端点 + B 的鉴权方式」。
+ */
 function withPresetDefaults(
   next: ChannelDraft,
   presets: ModelConfigForms["presets"],
+  previousPreset: string = next.preset,
 ): ChannelDraft {
+  const defaultUrlOf = (name: string) =>
+    presets.find((preset) => preset.name === name)?.default_base_url ?? "";
   const spec = presets.find((preset) => preset.name === next.preset);
+  const followsPreset =
+    next.base_url.trim() === defaultUrlOf(previousPreset).trim();
   return {
     ...next,
-    base_url:
-      next.base_url.trim() === ""
-        ? (spec?.default_base_url ?? "")
-        : next.base_url,
+    base_url: followsPreset ? (spec?.default_base_url ?? "") : next.base_url,
     auth_style: spec?.auth_style ?? next.auth_style,
   };
 }
@@ -246,14 +251,20 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
   ): ChannelDraft => {
     const { names, allowAny } = presetChoices(families, protocol_family);
     const preset = !allowAny && names.length === 1 ? (names[0] ?? "") : "";
-    return withPresetDefaults({ ...next, protocol_family, preset }, presets);
+    return withPresetDefaults(
+      { ...next, protocol_family, preset },
+      presets,
+      next.preset,
+    );
   };
 
   const applyFamily = (protocol_family: string) =>
     setDraft((prev) => withFamily(prev, protocol_family));
 
   const applyPreset = (preset: string) =>
-    setDraft((prev) => withPresetDefaults({ ...prev, preset }, presets));
+    setDraft((prev) =>
+      withPresetDefaults({ ...prev, preset }, presets, prev.preset),
+    );
 
   const startCreate = () => {
     setCredentialFor(null);

@@ -603,6 +603,55 @@ describe("model-config panels", () => {
     });
   });
 
+  it("切换预设时端点跟着换：上一个预设带出的默认端点不残留，手填过的端点不动", async () => {
+    await render(<ConsoleChannelsPanel enabled />);
+    await click('[data-testid="mc-channel-new"]');
+    const baseUrl = () =>
+      one<HTMLInputElement>(
+        container,
+        '[data-testid="mc-channel-base-url-input"]',
+      ).value;
+    const authStyle = () =>
+      one<HTMLSelectElement>(
+        container,
+        '[data-testid="mc-field-auth-style"] select',
+      ).value;
+    const pickPreset = (preset: string) =>
+      act(async () => {
+        setValue(
+          one<HTMLSelectElement>(
+            container,
+            '[data-testid="mc-field-preset"] select',
+          ),
+          preset,
+        );
+      });
+
+    await pickPreset("qihu");
+    expect(baseUrl()).toBe("https://api.360.cn/v1");
+
+    // qihu → ark：端点与鉴权方式一起换，不留「360 的端点 + 方舟的鉴权」这种错配
+    await pickPreset("ark");
+    expect(baseUrl()).toBe("https://ark.example/api/v3");
+    expect(authStyle()).toBe("raw");
+
+    // ark → 不限预设：预设带出来的端点清空，等管理员自己填
+    await pickPreset("");
+    expect(baseUrl()).toBe("");
+
+    // 管理员手填的端点：之后切预设也不覆盖
+    await act(async () => {
+      setValue(
+        one<HTMLInputElement>(
+          container,
+          '[data-testid="mc-channel-base-url-input"]',
+        ),
+        "https://mine.example/v1",
+      );
+    });
+    await pickPreset("qihu");
+    expect(baseUrl()).toBe("https://mine.example/v1");
+  });
   it("新建渠道：协议族下拉默认显示的那一项就是提交值，不是空串", async () => {
     await render(<ConsoleChannelsPanel enabled />);
     await click('[data-testid="mc-channel-new"]');
