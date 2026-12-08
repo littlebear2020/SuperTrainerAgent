@@ -8,6 +8,8 @@
 协议族 = 线上形态，预设 = 厂商方言；二者与能力一起决定 adapter。同一把 360 key 的五种能力
 协议族各不相同（对话 openai_chat / 搜索 json_search / …），所以「渠道 = 账号 + 端点 + 协议族」
 意味着同一账号要接入几种协议族就建几个渠道，凭据各自引用同一个 env 名。
+
+可建 ≠ 可用：组合决定管理员能不能建出绑定，``adapters`` 里的登记决定它运行时生不生效。
 """
 
 from __future__ import annotations
@@ -137,7 +139,7 @@ class Preset:
 
 
 PRESETS: dict[str, Preset] = {
-    "qihu": Preset("qihu", "360", "https://api.360.cn/v1", "bearer", "QIHU_API_KEY", "deerflow.models.patched_openai:PatchedChatOpenAI", (OPENAI_CHAT, QIHU_UNIFIED)),
+    "qihu": Preset("qihu", "360", "https://api.360.cn/v1", "bearer", "QIHU_API_KEY", "deerflow.models.patched_openai:PatchedChatOpenAI", (OPENAI_CHAT, QIHU_UNIFIED, SSE_TTS, JSON_ASR, JSON_SEARCH, CHAT_BROWSER)),
     "ark": Preset("ark", "火山方舟", "https://ark.cn-beijing.volces.com/api/v3", "bearer", "ARK_API_KEY", "deerflow.models.patched_openai:PatchedChatOpenAI", (OPENAI_CHAT, ARK_ASYNC_TASK)),
     "volcengine": Preset("volcengine", "火山引擎 openspeech", "https://openspeech.bytedance.com", "raw", "VOLCENGINE_VOICE_ACCESS_KEY", None, (OPENSPEECH_TTS,)),
     "jina": Preset("jina", "Jina Reader", "https://r.jina.ai", "bearer", "JINA_API_KEY", None, (READER_FETCH,)),
@@ -206,15 +208,36 @@ class VideoProviderParams(ParamsModel):
 
 
 class TTSVoiceParams(ParamsModel):
-    """TTS 绑定 = 一个音色：``upstream_model`` 是该渠道的音色 id，这里是音色的展示属性。"""
+    """TTS 绑定 = 一个音色：``upstream_model`` 是该渠道的音色 id，这里是音色的属性。
+
+    ``speed_ratio`` 只是展示属性（任务上的语速才是生效的那个）。``model`` 是合成模型——音色是挂在
+    模型下面的，绑定的上游模型位给了音色，模型只能放这里；留空用该预设的默认模型。
+    ``concurrency`` 是这条渠道的并发上限（限流档位）：付费云 TTS 默认按 3 并发，渠道限流更严时往下调。
+    """
 
     locale: str = Field(default="zh-CN", description="语种区域", max_length=16)
     gender: Literal["male", "female"] = Field(description="性别")
     speed_ratio: float = Field(default=1.0, ge=0.5, le=2.0, description="语速倍率")
+    model: str | None = Field(default=None, description="合成模型 id（如 volcengine/seed-tts-2.0）；留空用该预设的默认模型", max_length=128)
+    concurrency: int | None = Field(default=None, ge=1, le=10, description="该渠道的并发上限；留空用 3")
 
 
 class FreeParams(ParamsModel):
-    """无固定参数形态的能力（搜索 / 抓取）：其余键由 adapter 自行解释。"""
+    """无固定参数形态的能力：其余键由 adapter 自行解释。"""
+
+
+class Search360Params(ParamsModel):
+    """360 智搜的输出控制。接口档位（``ref_prom``，如 ``aiso-pro``）写在绑定的上游模型上——档位不同价不同，
+    写在那里才能按档位建模型级的价、同一账号的不同档位各建一条绑定。"""
+
+    count: int = Field(default=5, ge=1, le=20, description="返回条数上限（官方上限 20）")
+    summary_len: int | None = Field(default=None, ge=120, le=3000, description="AI 摘要长度倾向值（aiso 系列有效）")
+    fresh_day: int | None = Field(default=None, ge=0, le=3650, description="只检索最近多少天")
+    date_range: str | None = Field(default=None, description="时间范围，如 2025-01-01,2025-01-30", max_length=64)
+
+
+class BrowserFetchParams(ParamsModel):
+    """360 网页分析：``upstream_model`` 是用来读网页的对话模型（如 ``360gpt-pro``），没有别的可调参数。"""
 
 
 @dataclass(frozen=True)
@@ -229,6 +252,8 @@ class Combo:
     restart_required: bool = False
     # 成本账本的 provider 键；None = 取 params.provider（provider 槽位名）或按预设推导
     pricing_provider: str | None = None
+    # 不进成本账本的实现（无密钥的免费搜索 / 抓取）：没有价可查，不算「未定价」，分发时也不写账本行
+    unmetered: bool = False
 
 
 #: 已登记的可建组合。后续批次接入 adapter 时在此追加。
@@ -239,9 +264,13 @@ COMBOS: tuple[Combo, ...] = (
     Combo(CAPABILITY_IMAGE, OPENAI_COMPATIBLE_IMAGE, None, "OpenAI 兼容生图", ImageProviderParams, restart_required=True),
     Combo(CAPABILITY_VIDEO, ARK_ASYNC_TASK, "ark", "方舟生视频", VideoProviderParams, restart_required=True),
     Combo(CAPABILITY_VIDEO, QIHU_UNIFIED, "qihu", "360 生视频", VideoProviderParams, restart_required=True),
-    Combo(CAPABILITY_TTS, OPENSPEECH_TTS, "volcengine", "火山 openspeech TTS", TTSVoiceParams),
-    Combo(CAPABILITY_SEARCH, DDG_SEARCH, "ddg", "DuckDuckGo 搜索", FreeParams),
-    Combo(CAPABILITY_FETCH, READER_FETCH, None, "Reader 抓取", FreeParams),
+    Combo(CAPABILITY_TTS, OPENSPEECH_TTS, "volcengine", "火山 openspeech TTS", TTSVoiceParams, pricing_provider="doubao_tts"),
+    Combo(CAPABILITY_TTS, SSE_TTS, "qihu", "360 语音合成", TTSVoiceParams, pricing_provider="qihu_tts"),
+    Combo(CAPABILITY_ASR, JSON_ASR, "qihu", "360 语音识别", FreeParams, pricing_provider="qihu_asr"),
+    Combo(CAPABILITY_SEARCH, DDG_SEARCH, "ddg", "DuckDuckGo 搜索", FreeParams, unmetered=True),
+    Combo(CAPABILITY_SEARCH, JSON_SEARCH, "qihu", "360 智搜", Search360Params, ("按接口档位计费：上游模型填该账号开通的档位（如 aiso-pro）。",), pricing_provider="qihu_search"),
+    Combo(CAPABILITY_FETCH, READER_FETCH, None, "Reader 抓取", FreeParams, unmetered=True),
+    Combo(CAPABILITY_FETCH, CHAT_BROWSER, "qihu", "360 网页分析（有损）", BrowserFetchParams, ("有损：只抓静态页面，需要动态加载的页面效果差；新建的绑定排在能力内最后，只在 Reader 抓取之后才轮到它。",), pricing_provider="qihu_fetch"),
 )
 
 
@@ -286,13 +315,26 @@ def validate_params(capability: str, protocol_family: str, preset: str | None, p
     return parsed.model_dump(mode="json", exclude_unset=True)
 
 
-def default_pricing_provider(capability: str, params: dict | None) -> str | None:
+def combo_pricing_provider(capability: str, protocol_family: str | None, preset: str | None) -> tuple[str | None, bool]:
+    """组合自带的 (成本账本 provider 键, 是否不进账本)。组合查不到时是 ``(None, False)``。"""
+    combo = find_combo(capability, protocol_family, preset) if protocol_family is not None else None
+    if combo is None:
+        return None, False
+    return combo.pricing_provider, combo.unmetered
+
+
+def default_pricing_provider(capability: str, params: dict | None, *, protocol_family: str | None = None, preset: str | None = None) -> str | None:
     """媒体绑定在成本账本里的 provider 键（与 ``media_pricing.provider`` 对齐）。
 
-    生图 / 生视频取 ``params.provider`` 槽位名；``seedance-fast`` 与 ``seedance`` 同价目。
-    ``PROVIDER_MODEL_ALIASES`` 是代码契约，这里不扩张它——查不到价就显式 unpriced。
+    工具类能力（TTS / ASR / 搜索 / 抓取）由组合带出来；生图 / 生视频取 ``params.provider`` 槽位名，
+    ``seedance-fast`` 与 ``seedance`` 同价目。不带协议族的调用沿用批次 1a 的口径（只认得生图 / 生视频
+    与火山的 TTS）。``PROVIDER_MODEL_ALIASES`` 是代码契约，这里不扩张它——查不到价就显式 unpriced。
     """
     params = params or {}
+    if protocol_family is not None:
+        provider, _ = combo_pricing_provider(capability, protocol_family, preset)
+        if provider is not None:
+            return provider
     if capability == CAPABILITY_IMAGE:
         return params.get("provider")
     if capability == CAPABILITY_VIDEO:

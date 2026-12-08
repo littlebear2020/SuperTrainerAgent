@@ -1,0 +1,250 @@
+"""能力 adapter 的公共底座：错误语义、结果形状、HTTP 调用。
+
+adapter 只依赖协议（搜索 / 抓取 / 识别 / 合成），不依赖具体渠道；「协议族 × 预设」决定用哪个 adapter。
+一次调用建一个实例：它持有分发目标——包括解密后的凭据，所以不可跨调用复用、不进日志。
+
+错误语义（计划「回退与可见性」）：``AdapterError.retryable`` 为真表示值得换下一条绑定再试——429 / 5xx /
+超时 / 传输层失败；其余 4xx 是配置或请求本身的问题，换一条绑定也不会好，直接抛给调用方。
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+import httpx
+
+if TYPE_CHECKING:
+    from app.gateway.model_config.materialize import DispatchTarget
+
+#: 测试钩子：换成 ``httpx.MockTransport`` 就不必打真实上游（与 ``probe.py`` 同一手法）。
+_transport: httpx.AsyncBaseTransport | None = None
+
+#: 上游报错正文进异常消息前的截断长度
+_EXCERPT = 300
+
+
+class AdapterError(Exception):
+    """adapter 调用失败。``status_code`` 是上游的 HTTP 状态（超时 / 传输层失败时是网关侧的等效码）。"""
+
+    def __init__(self, message: str, *, status_code: int | None = None, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.retryable = retryable
+
+
+# ── 结果形状 ─────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class SearchItem:
+    title: str
+    url: str
+    content: str
+
+
+@dataclass(frozen=True)
+class SearchResult:
+    query: str
+    items: tuple[SearchItem, ...] = ()
+
+
+@dataclass(frozen=True)
+class FetchResult:
+    text: str
+    #: 抓了几页：``per_page`` 价目按它计
+    pages: int = 1
+
+
+@dataclass(frozen=True)
+class Word:
+    text: str
+    start_ms: int
+    end_ms: int
+    confidence: float | None = None
+
+
+@dataclass(frozen=True)
+class Utterance:
+    text: str
+    start_ms: int
+    end_ms: int
+    words: tuple[Word, ...] = ()
+
+
+@dataclass(frozen=True)
+class Transcript:
+    text: str
+    utterances: tuple[Utterance, ...] = ()
+    duration_ms: int | None = None
+
+
+@dataclass(frozen=True)
+class Speech:
+    """一次合成的音频。``words`` 的形状与字节 SSE 的字级时间戳相同（``word`` / ``startTime`` /
+    ``endTime`` / ``confidence``，秒），字幕生成可以复用同一段代码。"""
+
+    audio: bytes
+    audio_format: str
+    words: tuple[dict[str, Any], ...] = ()
+
+
+@dataclass(frozen=True)
+class AudioInput:
+    """送去识别的音频：一段字节（本地文件读出来的）或一个上游能访问的 URL。"""
+
+    data: bytes | None = None
+    url: str | None = None
+    suffix: str = ".mp3"
+    duration_ms: int | None = field(default=None, repr=False)
+
+
+# ── 基类 ─────────────────────────────────────────────────────────────────────
+
+
+class Adapter:
+    """按协议实现自己那一个方法，其余保持「不支持」。"""
+
+    #: 没有可用凭据时这条绑定还能不能用：无密钥的免费实现是 False
+    credential_required: bool = True
+    timeout_seconds: float = 30.0
+
+    def __init__(self, target: DispatchTarget, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self.target = target
+        self.api_key = target.api_key or ""
+        self.params = dict(target.params or {})
+        self.upstream_model = target.upstream_model
+        self._transport = transport
+
+    @property
+    def base_url(self) -> str:
+        return (self.target.base_url or "").rstrip("/")
+
+    async def search(self, query: str, *, max_results: int = 5) -> SearchResult:
+        raise self._unsupported("搜索")
+
+    async def fetch(self, url: str) -> FetchResult:
+        raise self._unsupported("抓取")
+
+    async def transcribe(self, audio: AudioInput) -> Transcript:
+        raise self._unsupported("语音识别")
+
+    async def synthesize(self, text: str, *, speed: float = 1.0, output_format: str = "mp3") -> Speech:
+        raise self._unsupported("语音合成")
+
+    def _unsupported(self, what: str) -> AdapterError:
+        return AdapterError(f"绑定 {self.target.name} 的协议族 {self.target.protocol_family} 不支持{what}。")
+
+    # ── HTTP ──
+
+    def _excerpt(self, text: str | None) -> str:
+        """上游报错正文：先擦掉密钥再截断（顺序不能反）。与探针共用同一段擦除，密钥与 ``Bearer …`` 形态都掩掉。"""
+        from app.gateway.model_config import probe
+
+        return probe._excerpt(text, self.api_key or None)
+
+    def _http_error(self, response: httpx.Response) -> AdapterError:
+        status = response.status_code
+        excerpt = self._excerpt(response.text)
+        suffix = f"：{excerpt}" if excerpt else ""
+        if status in (401, 403):
+            head = f"鉴权失败（HTTP {status}）"
+        else:
+            head = f"上游返回 HTTP {status}"
+        return AdapterError(head + suffix, status_code=status, retryable=status == 429 or status >= 500)
+
+    async def _request(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        params: Mapping[str, Any] | None = None,
+        json: Any = None,
+        timeout: float | None = None,
+    ) -> httpx.Response:
+        timeout = self.timeout_seconds if timeout is None else timeout
+        try:
+            async with httpx.AsyncClient(transport=self._transport or _transport, timeout=timeout) as client:
+                response = await client.request(method, url, headers=headers, params=params, json=json)
+        except httpx.TimeoutException as exc:
+            raise AdapterError(f"连接超时（{timeout:g} 秒内无响应）", status_code=504, retryable=True) from exc
+        except httpx.HTTPError as exc:
+            raise AdapterError(f"连接失败：{type(exc).__name__}", status_code=502, retryable=True) from exc
+        if response.is_error:
+            raise self._http_error(response)
+        return response
+
+    async def _stream_sse(
+        self,
+        url: str,
+        *,
+        headers: Mapping[str, str],
+        json_body: Any,
+        on_event: Callable[[dict[str, Any]], Awaitable[None]],
+        timeout: float,
+    ) -> None:
+        """POST 一个 JSON、逐条读回 SSE（``data: {…}``）；每条交给 ``on_event``。"""
+        try:
+            async with httpx.AsyncClient(transport=self._transport or _transport, timeout=timeout) as client:
+                async with client.stream("POST", url, headers=headers, json=json_body) as response:
+                    if response.is_error:
+                        await response.aread()
+                        raise self._http_error(response)
+                    async for line in response.aiter_lines():
+                        if not line.startswith("data:"):
+                            continue
+                        payload = line[len("data:") :].strip()
+                        if not payload or payload == "[DONE]":
+                            continue
+                        try:
+                            event = json.loads(payload)
+                        except ValueError:
+                            continue
+                        if isinstance(event, dict):
+                            await on_event(event)
+        except AdapterError:
+            raise
+        except httpx.TimeoutException as exc:
+            raise AdapterError(f"连接超时（{timeout:g} 秒内无响应）", status_code=504, retryable=True) from exc
+        except httpx.HTTPError as exc:
+            raise AdapterError(f"连接失败：{type(exc).__name__}", status_code=502, retryable=True) from exc
+
+    def _timed(self) -> _Stopwatch:
+        return _Stopwatch()
+
+
+@dataclass
+class _Stopwatch:
+    started: float = field(default_factory=time.monotonic)
+
+    @property
+    def elapsed_ms(self) -> int:
+        return int((time.monotonic() - self.started) * 1000)
+
+
+def data_url(audio: AudioInput) -> str:
+    """本地音频 → ``data:`` URL（字节走 base64）。"""
+    import base64
+    import mimetypes
+
+    mime = mimetypes.guess_type(f"audio{audio.suffix}")[0] or "audio/mpeg"
+    return f"data:{mime};base64,{base64.b64encode(audio.data or b'').decode('ascii')}"
+
+
+__all__ = [
+    "Adapter",
+    "AdapterError",
+    "AudioInput",
+    "FetchResult",
+    "SearchItem",
+    "SearchResult",
+    "Speech",
+    "Transcript",
+    "Utterance",
+    "Word",
+    "data_url",
+]

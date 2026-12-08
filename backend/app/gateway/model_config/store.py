@@ -51,6 +51,7 @@ from app.gateway.model_config.schemas import (
     PROBE_STATUS_PASS,
     READER_FETCH,
     SkillExports,
+    combo_pricing_provider,
     default_pricing_provider,
     find_combo,
     validate_channel_shape,
@@ -249,12 +250,17 @@ def _validate_base_url(base_url: str | None) -> str | None:
     return value
 
 
-def _is_priced(capability: str, name: str, upstream_model: str, params: dict | None, priced: _PricedKeys) -> bool:
-    """定价选填；查不到价不是错误，只是落 ``unpriced``（成本报表标黄）。"""
+def _is_priced(capability: str, name: str, upstream_model: str, params: dict | None, priced: _PricedKeys, *, protocol_family: str | None = None, preset: str | None = None) -> bool:
+    """定价选填；查不到价不是错误，只是落 ``unpriced``（成本报表标黄）。
+
+    不进成本账本的实现（无密钥的免费搜索 / 抓取）没有价可查，不算未定价。
+    """
     params = params or {}
     if capability == CAPABILITY_LLM:
         return name in priced.llm_names or bool(params.get("pricing"))
-    provider = params.get("pricing_provider") or default_pricing_provider(capability, params)
+    if protocol_family is not None and combo_pricing_provider(capability, protocol_family, preset)[1]:
+        return True
+    provider = params.get("pricing_provider") or default_pricing_provider(capability, params, protocol_family=protocol_family, preset=preset)
     media_type = CAPABILITY_SPECS[capability].media_type if capability in CAPABILITY_SPECS else None
     if not provider or not media_type:
         return False
@@ -389,8 +395,14 @@ class ModelConfigStore:
             return []
         channels = await self._channels_map(session)
         priced = await _load_priced_keys(session)
+
         # 调用方按 priority 排序；非 LLM 能力的 priority 是能力内的位次
-        return [_binding_view(row, channels.get(row.channel_id), unpriced=not _is_priced(row.capability, row.name, row.upstream_model, row.params_json, priced)) for row in rows]
+        def _view(row: CapabilityBindingRow) -> dict[str, Any]:
+            channel = channels.get(row.channel_id)
+            family, preset = (channel.protocol_family, channel.preset) if channel is not None else (None, None)
+            return _binding_view(row, channel, unpriced=not _is_priced(row.capability, row.name, row.upstream_model, row.params_json, priced, protocol_family=family, preset=preset))
+
+        return [_view(row) for row in rows]
 
     # ── 渠道 ────────────────────────────────────────────────────────────────
 
