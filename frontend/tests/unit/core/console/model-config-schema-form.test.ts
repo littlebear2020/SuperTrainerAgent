@@ -48,6 +48,7 @@ const LLM_SCHEMA: ModelConfigJsonSchema = {
     display_name: {
       anyOf: [{ type: "string", maxLength: 64 }, { type: "null" }],
       default: null,
+      description: "用户侧显示名",
     },
     modes: {
       type: "array",
@@ -92,6 +93,14 @@ describe("listSchemaFields: pydantic JSON Schema → 可渲染字段", () => {
     expect(field(LLM_SCHEMA, "supports_vision").kind).toBe("boolean");
     expect(field(LLM_SCHEMA, "when_thinking_enabled").kind).toBe("json");
     expect(field(LLM_SCHEMA, "pricing").kind).toBe("json");
+  });
+
+  it("anyOf(str|null) 的字段：anyOf 外层的 default / description 不丢（pydantic 就把它们放在外层）", () => {
+    expect(field(LLM_SCHEMA, "display_name")).toMatchObject({
+      kind: "text",
+      description: "用户侧显示名",
+      defaultValue: null,
+    });
   });
 
   it("读出 enum / 数字边界 / required", () => {

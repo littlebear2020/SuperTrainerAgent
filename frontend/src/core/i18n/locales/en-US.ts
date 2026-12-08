@@ -292,6 +292,8 @@ export const enUS: Translations = {
     mcCredentials: "Credentials",
     mcDeleteCredential: "Delete",
     mcEdit: "Edit",
+    mcEnableFailedKeptDisabled: (error: string) =>
+      `The probe passed but enabling failed: ${error}. The binding was created and kept disabled; enable it from the list.`,
     mcEnabled: "Enabled",
     mcFallback: "Fall back to",
     mcFallbackHint:

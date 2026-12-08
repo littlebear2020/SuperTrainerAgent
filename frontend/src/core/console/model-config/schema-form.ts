@@ -79,14 +79,20 @@ export function isSecretLikeKey(key: string): boolean {
     .some((segment) => SECRET_SEGMENTS.has(segment));
 }
 
-/** pydantic 对 `str | None` 输出 `anyOf: [{…}, {type: "null"}]`：取第一个非 null 分支。 */
+/**
+ * pydantic 对 `str | None` 输出 `anyOf: [{…}, {type: "null"}]`，而 `default` / `description`
+ * 放在 anyOf **外层**、分支里只有 `type`：取第一个非 null 分支，并与外层合并。
+ */
 function unwrap(prop: ModelConfigJsonSchema): ModelConfigJsonSchema {
   const branches = prop.anyOf;
   if (!Array.isArray(branches)) return prop;
   const branch = branches.find(
     (item) => isPlainObject(item) && item.type !== "null",
   );
-  return isPlainObject(branch) ? branch : prop;
+  if (!isPlainObject(branch)) return prop;
+  const rest: ModelConfigJsonSchema = { ...prop };
+  delete rest.anyOf;
+  return { ...rest, ...branch };
 }
 
 export function listSchemaFields(schema: ModelConfigJsonSchema): SchemaField[] {

@@ -283,6 +283,8 @@ export const zhCN: Translations = {
     mcCredentials: "凭据",
     mcDeleteCredential: "删除",
     mcEdit: "编辑",
+    mcEnableFailedKeptDisabled: (error: string) =>
+      `探活通过，但启用失败：${error}。绑定已创建并保持停用，可在列表里手动启用。`,
     mcEnabled: "启用",
     mcFallback: "回退到",
     mcFallbackHint: "仅在产生任何输出之前出错时触发一次；流式中途不切换。",

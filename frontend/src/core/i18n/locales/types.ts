@@ -250,6 +250,7 @@ export interface Translations {
     mcCredentials: string;
     mcDeleteCredential: string;
     mcEdit: string;
+    mcEnableFailedKeptDisabled: (error: string) => string;
     mcEnabled: string;
     mcFallback: string;
     mcFallbackHint: string;

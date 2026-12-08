@@ -1240,6 +1240,232 @@ describe("model-config panels", () => {
     });
   });
 
+  it("协议族没接探针、照常启用之后也提示已保存：不能只关表单不吭声", async () => {
+    const created = makeBinding("b3", {
+      priority: 3,
+      enabled: false,
+      version: 1,
+      params: {},
+    });
+    mocks.api.createCapabilityBinding.mockResolvedValue(created);
+    mocks.api.probeCapabilityBinding.mockRejectedValue(
+      new ModelConfigApiError(
+        422,
+        "协议族 'openai_chat' 的探针尚未接入。",
+        "probe_unsupported",
+      ),
+    );
+    mocks.api.patchCapabilityBinding.mockResolvedValue({
+      ...created,
+      enabled: true,
+      version: 2,
+    });
+    await render(<ConsoleCapabilitiesPanel enabled />);
+    await click('[data-testid="mc-binding-new"]');
+    await act(async () => {
+      setValue(
+        one<HTMLInputElement>(
+          container,
+          '[data-testid="mc-binding-name-input"]',
+        ),
+        "m-new",
+      );
+      setValue(
+        one<HTMLInputElement>(
+          container,
+          '[data-testid="mc-binding-model-input"]',
+        ),
+        "up-new",
+      );
+    });
+    await click('[data-testid="mc-binding-save"]');
+    await tick(6);
+
+    expect(mocks.toast.success).toHaveBeenCalled();
+    expect(
+      container.querySelector('[data-testid="mc-binding-form"]'),
+    ).toBeNull();
+  });
+
+  it("探活通过但启用失败：关表单，并说明绑定已创建但保持停用", async () => {
+    const created = makeBinding("b3", {
+      priority: 3,
+      enabled: false,
+      version: 1,
+      params: {},
+    });
+    mocks.api.createCapabilityBinding.mockResolvedValue(created);
+    mocks.api.probeCapabilityBinding.mockResolvedValue({
+      binding_id: "b3",
+      channel_id: "c1",
+      capability: "llm",
+      tier: "connect",
+      ok: true,
+      probe_status: "pass",
+      http_status: 200,
+      duration_ms: 5,
+      estimated_cost: null,
+      error: null,
+    });
+    mocks.api.patchCapabilityBinding.mockRejectedValue(
+      new ModelConfigApiError(409, "已被他人修改", "version_conflict"),
+    );
+    await render(<ConsoleCapabilitiesPanel enabled />);
+    await click('[data-testid="mc-binding-new"]');
+    await act(async () => {
+      setValue(
+        one<HTMLInputElement>(
+          container,
+          '[data-testid="mc-binding-name-input"]',
+        ),
+        "m-new",
+      );
+      setValue(
+        one<HTMLInputElement>(
+          container,
+          '[data-testid="mc-binding-model-input"]',
+        ),
+        "up-new",
+      );
+    });
+    await click('[data-testid="mc-binding-save"]');
+    await tick(6);
+
+    expect(
+      container.querySelector('[data-testid="mc-binding-form"]'),
+      "绑定已经建出来了，表单不该还开着让人以为没保存",
+    ).toBeNull();
+    expect(
+      mocks.toast.warning.mock.calls
+        .map((call) => String(call[0]))
+        .some((text) => text.includes("保持停用")),
+    ).toBe(true);
+  });
+
+  it("探活链路走到一半时切到别的能力并开了新表单：迟到的回调不关别人的表单", async () => {
+    const created = makeBinding("b3", {
+      priority: 3,
+      enabled: false,
+      version: 1,
+      params: {},
+    });
+    mocks.api.createCapabilityBinding.mockResolvedValue(created);
+    let releaseProbe!: (value: unknown) => void;
+    mocks.api.probeCapabilityBinding.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releaseProbe = resolve;
+        }),
+    );
+    mocks.api.patchCapabilityBinding.mockResolvedValue({
+      ...created,
+      enabled: true,
+      version: 2,
+    });
+    mocks.api.fetchModelChannels.mockResolvedValue({
+      channels: [
+        CHANNEL,
+        makeChannel({
+          id: "c2",
+          name: "ark",
+          protocol_family: "ark_async_task",
+          preset: "ark",
+          base_url: "https://ark.example/api/v3",
+          auth_style: "raw",
+          credentials: [],
+        }),
+      ],
+      registry_version: 4,
+    });
+    await render(<ConsoleCapabilitiesPanel enabled />);
+    await click('[data-testid="mc-binding-new"]');
+    await act(async () => {
+      setValue(
+        one<HTMLInputElement>(
+          container,
+          '[data-testid="mc-binding-name-input"]',
+        ),
+        "m-new",
+      );
+      setValue(
+        one<HTMLInputElement>(
+          container,
+          '[data-testid="mc-binding-model-input"]',
+        ),
+        "up-new",
+      );
+    });
+    await click('[data-testid="mc-binding-save"]');
+    await tick(3);
+    expect(mocks.api.probeCapabilityBinding).toHaveBeenCalledTimes(1);
+
+    await click('[data-testid="mc-capability-tab-image"]');
+    await click('[data-testid="mc-binding-new"]');
+    expect(
+      container.querySelector('[data-testid="mc-binding-form"]'),
+    ).not.toBeNull();
+
+    releaseProbe({
+      binding_id: "b3",
+      channel_id: "c1",
+      capability: "llm",
+      tier: "connect",
+      ok: true,
+      probe_status: "pass",
+      http_status: 200,
+      duration_ms: 5,
+      estimated_cost: null,
+      error: null,
+    });
+    await tick(6);
+
+    expect(
+      mocks.api.patchCapabilityBinding,
+      "启用照常发出：绑定不该因为管理员切了页签就停在停用",
+    ).toHaveBeenCalledWith("b3", {
+      version: 1,
+      enabled: true,
+    });
+    expect(
+      container.querySelector('[data-testid="mc-binding-form"]'),
+      "别的能力上新开的表单不能被迟到的回调关掉",
+    ).not.toBeNull();
+  });
+
+  it("停用的绑定不提供「设为系统默认」：后端会拒绝一条停用的默认", async () => {
+    mocks.api.fetchCapabilityBindings.mockResolvedValue({
+      bindings: [BINDINGS[0], makeBinding("b2", { enabled: false })],
+      registry_version: 4,
+    });
+    await render(<ConsoleCapabilitiesPanel enabled />);
+
+    expect(
+      one<HTMLButtonElement>(container, '[data-testid="mc-binding-default-b2"]')
+        .disabled,
+    ).toBe(true);
+  });
+
+  it("编辑中的绑定从列表消失：关掉表单，不留一个保存了没反应的表单", async () => {
+    await render(<ConsoleCapabilitiesPanel enabled />);
+    await click('[data-testid="mc-binding-edit-b2"]');
+    expect(
+      container.querySelector('[data-testid="mc-binding-form"]'),
+    ).not.toBeNull();
+
+    mocks.api.fetchCapabilityBindings.mockResolvedValue({
+      bindings: [BINDINGS[0]],
+      registry_version: 5,
+    });
+    await act(async () => {
+      await queryClient.invalidateQueries();
+    });
+    await tick(4);
+
+    expect(
+      container.querySelector('[data-testid="mc-binding-form"]'),
+    ).toBeNull();
+  });
+
   it("重排提交该能力下的完整 id 序列", async () => {
     mocks.api.reorderCapabilityBindings.mockResolvedValue({
       bindings: [...BINDINGS].reverse(),

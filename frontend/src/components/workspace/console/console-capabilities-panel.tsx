@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -124,6 +124,8 @@ export function ConsoleCapabilitiesPanel({
   const { t } = useI18n();
   const c = t.console;
   const confirmDialog = useConfirm();
+  /** 表单会话号：每打开 / 关闭一次表单就 +1。「保存后探活」的回调是异步链，回来时靠它认出那张表单还在不在。 */
+  const formSession = useRef(0);
 
   const formsQuery = useModelConfigForms(enabled);
   const channelsQuery = useModelChannels(enabled);
@@ -133,6 +135,7 @@ export function ConsoleCapabilitiesPanel({
     useState<ModelConfigCapability>("llm");
   const activeCapability = capability ?? internalCapability;
   const handleCapabilityChange = (next: ModelConfigCapability) => {
+    formSession.current += 1;
     setEditing(null);
     if (onCapabilityChange) onCapabilityChange(next);
     else setInternalCapability(next);
@@ -155,6 +158,15 @@ export function ConsoleCapabilitiesPanel({
     : EMPTY_FORMS;
   const channels = channelsQuery.data?.channels ?? [];
   const bindings = bindingsQuery.data?.bindings ?? [];
+  // 编辑中的绑定已从列表消失（被另一位管理员改动后重取、或组合已不可用）：表单跟着关，
+  // 不留一个「保存了没反应」的表单。「新建」态不对应列表里的任何一行，恒有效
+  const editingId =
+    editing === "new" ||
+    (editing !== null &&
+      (bindingsQuery.data === undefined ||
+        bindings.some((binding) => binding.id === editing)))
+      ? editing
+      : null;
   const capabilities = forms.capabilities ?? [];
   const isLlm = activeCapability === "llm";
   const spec = capabilities.find((item) => item.name === activeCapability);
@@ -201,7 +213,7 @@ export function ConsoleCapabilitiesPanel({
       channelId,
       params: combo ? initialParams(combo.params_schema) : {},
     });
-    setEditing("new");
+    openForm("new");
   };
 
   const startEdit = (binding: ModelConfigBinding) => {
@@ -219,10 +231,14 @@ export function ConsoleCapabilitiesPanel({
       fallbackBindingId: binding.fallback_binding_id ?? "",
       probeFirst: false,
     });
-    setEditing(binding.id);
+    openForm(binding.id);
   };
 
-  const closeForm = () => setEditing(null);
+  const openForm = (next: "new" | string | null) => {
+    formSession.current += 1;
+    setEditing(next);
+  };
+  const closeForm = () => openForm(null);
 
   // 版本冲突（409）后刷新列表：否则列表里还是旧 version，用户再点一次还是 409
   const reportError = (error: unknown) =>
@@ -258,8 +274,19 @@ export function ConsoleCapabilitiesPanel({
         isLlm && draft.fallbackBindingId ? draft.fallbackBindingId : null,
     };
 
-    if (editing !== "new") {
-      const current = bindings.find((binding) => binding.id === editing);
+    // 「保存后探活」是一条异步链（建 → 探 → 启用）：回调回来时管理员可能已经切到别的能力、
+    // 开了另一张表单——按会话号只关自己这一张，请求本身照常走完
+    const session = formSession.current;
+    const closeThisForm = () => {
+      if (formSession.current === session) closeForm();
+    };
+    const saved = () => {
+      toast.success(c.mcSaved);
+      closeThisForm();
+    };
+
+    if (editingId !== "new") {
+      const current = bindings.find((binding) => binding.id === editingId);
       if (!current) return;
       // 编辑只送可修改字段：渠道与能力建完后不可改，后端 BindingPatch 是 extra=forbid，
       // 多带一个 channel_id / capability 整个请求都会被拒
@@ -271,13 +298,7 @@ export function ConsoleCapabilitiesPanel({
       };
       patchMutation.mutate(
         { bindingId: current.id, body },
-        {
-          onSuccess: () => {
-            toast.success(c.mcSaved);
-            closeForm();
-          },
-          onError: reportError,
-        },
+        { onSuccess: saved, onError: reportError },
       );
       return;
     }
@@ -290,13 +311,7 @@ export function ConsoleCapabilitiesPanel({
       // 不探活、或本来就保存为停用：直接建
       createMutation.mutate(
         { ...create, ...editable, enabled: draft.enabled },
-        {
-          onSuccess: () => {
-            toast.success(c.mcSaved);
-            closeForm();
-          },
-          onError: reportError,
-        },
+        { onSuccess: saved, onError: reportError },
       );
       return;
     }
@@ -307,26 +322,43 @@ export function ConsoleCapabilitiesPanel({
       { ...create, ...editable, is_system_default: false, enabled: false },
       {
         onSuccess: (created) => {
-          const enable = (done: () => void) =>
-            patch(
-              created,
-              draft.systemDefault
-                ? { enabled: true, is_system_default: true }
-                : { enabled: true },
-              done,
+          const enable = (enabled: () => void) => {
+            const body: CapabilityBindingPatchBody = draft.systemDefault
+              ? {
+                  version: created.version,
+                  enabled: true,
+                  is_system_default: true,
+                }
+              : { version: created.version, enabled: true };
+            patchMutation.mutate(
+              { bindingId: created.id, body },
+              {
+                onSuccess: enabled,
+                onError: (error: unknown) => {
+                  // 绑定已经建出来了（按停用）：启用这一步失败不等于没保存，说清楚再去列表里启用
+                  closeThisForm();
+                  reportError(error);
+                  toast.warning(
+                    c.mcEnableFailedKeptDisabled(
+                      modelConfigErrorDetail(error, c),
+                    ),
+                  );
+                },
+              },
             );
+          };
           probeMutation.mutate(
             { bindingId: created.id, tier: "connect" },
             {
               onSuccess: (probe) => {
                 if (probe.ok) {
                   enable(() => {
-                    closeForm();
+                    closeThisForm();
                     toast.success(c.mcProbePassed);
                   });
                   return;
                 }
-                closeForm();
+                closeThisForm();
                 toast.warning(
                   c.mcProbeFirstFailed(
                     probe.error ?? `HTTP ${probe.http_status}`,
@@ -338,11 +370,11 @@ export function ConsoleCapabilitiesPanel({
                   error instanceof ModelConfigApiError &&
                   error.code === "probe_unsupported"
                 ) {
-                  enable(closeForm);
+                  enable(saved);
                   return;
                 }
                 // 绑定已经建出来了（按停用）：说清楚，别只报探活的错、让人以为没保存再去建一条
-                closeForm();
+                closeThisForm();
                 toast.warning(
                   c.mcProbeErrorKeptDisabled(modelConfigErrorDetail(error, c)),
                 );
@@ -429,7 +461,7 @@ export function ConsoleCapabilitiesPanel({
   };
 
   const fallbackOptions = bindings
-    .filter((binding) => binding.id !== editing && binding.enabled)
+    .filter((binding) => binding.id !== editingId && binding.enabled)
     .map((binding) => ({
       value: binding.id,
       label: binding.name,
@@ -487,7 +519,7 @@ export function ConsoleCapabilitiesPanel({
             </p>
           )}
         </div>
-        {editing === null && channelOptions.length > 0 && (
+        {editingId === null && channelOptions.length > 0 && (
           <Button
             size="sm"
             variant="outline"
@@ -517,7 +549,7 @@ export function ConsoleCapabilitiesPanel({
         ))}
       </div>
 
-      {editing !== null && (
+      {editingId !== null && (
         <div
           data-testid="mc-binding-form"
           className="flex flex-col gap-3 rounded-xl border p-3"
@@ -534,7 +566,7 @@ export function ConsoleCapabilitiesPanel({
                   });
                 }}
                 options={channelOptions}
-                disabled={editing !== "new"}
+                disabled={editingId !== "new"}
               />
             </McField>
             <McField
@@ -599,7 +631,7 @@ export function ConsoleCapabilitiesPanel({
                 testId="mc-binding-default-input"
               />
             )}
-            {editing === "new" && (
+            {editingId === "new" && (
               <McToggle
                 checked={draft.probeFirst}
                 onChange={(probeFirst) => updateDraft({ probeFirst })}
@@ -894,7 +926,8 @@ export function ConsoleCapabilitiesPanel({
                               type="button"
                               className="text-[10px] underline"
                               data-testid={`mc-binding-default-${binding.id}`}
-                              disabled={busy}
+                              // 后端拒绝「停用的默认」：停用的绑定先启用，才谈得上设为默认
+                              disabled={busy || !binding.enabled}
                               onClick={() =>
                                 patch(
                                   binding,
