@@ -256,6 +256,29 @@ async def test_in_db_mode_the_registry_takes_over_search_and_fetch_and_mounts_tr
 
 
 @pytest.mark.asyncio
+async def test_a_same_name_mcp_or_builtin_tool_yields_to_the_registry_without_a_duplicate_warning(
+    store: ModelConfigStore, seeded: AppConfig, stub_legacy_adapters: None, clock_app: FastAPI, no_mcp: None, monkeypatch: pytest.MonkeyPatch, caplog
+) -> None:
+    """名册接管是有意的：内置 / MCP / ACP 里的同名工具让位，不刷「重复注册、去查 config.yaml」的告警。"""
+    from langchain_core.tools import tool as make_tool
+
+    @make_tool("web_search")
+    def mcp_web_search(query: str) -> str:
+        """MCP 上的同名搜索。"""
+        return "mcp"
+
+    monkeypatch.setattr("deerflow.config.extensions_config.ExtensionsConfig.from_file", lambda: SimpleNamespace(get_enabled_mcp_servers=lambda: ["search-mcp"]))
+    monkeypatch.setattr("deerflow.mcp.cache.get_cached_mcp_tools", lambda: [mcp_web_search])
+    set_app_config(seeded)
+    await clock.start_registry_clock(clock_app, seeded)
+
+    mounted = _by_name(get_available_tools(groups=["web"], include_mcp=True, app_config=seeded))
+
+    assert mounted["web_search"] is mc_tools.web_search, "名册的工具排在最前，同名的 MCP 工具按名字让位"
+    assert not [record for record in caplog.records if "Duplicate tool name" in record.getMessage()], "有意接管不是重复注册"
+
+
+@pytest.mark.asyncio
 async def test_disabling_a_binding_unmounts_its_tool_on_the_next_refresh(store: ModelConfigStore, seeded: AppConfig, stub_legacy_adapters: None, clock_app: FastAPI, no_mcp: None) -> None:
     """挂不挂跟着绑定走：停用搜索绑定后，搜索回到 tools 段的 DuckDuckGo；停用识别绑定后，识别工具摘掉。都是热生效。"""
     asr = await _asr_channel(store)
