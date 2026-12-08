@@ -30,6 +30,7 @@ from app.gateway.model_config.schemas import CAPABILITY_IMAGE, CAPABILITY_LLM, C
 from app.gateway.video_gen.config import VideoGenConfig
 from deerflow.config.app_config import AppConfig
 from deerflow.config.model_config import ModelConfig
+from deerflow.config.registry_overlay import fallback_uses_are_compatible
 from deerflow.persistence.model_channel.model import (
     REGISTRY_VERSION_KEY,
     SEED_MARKER_KEY,
@@ -238,6 +239,9 @@ def _build_models(rows: _Rows, config: AppConfig, warnings: list[str]) -> tuple[
     for binding in ordered:
         target = by_id.get(binding.fallback_binding_id or "")
         if target is not None and binding.name in by_name and target.name in by_name:
+            if not fallback_uses_are_compatible(by_name[binding.name].use, by_name[target.name].use):
+                warnings.append(f"对话模型 {binding.name} 的回退目标 {target.name} 与它的工具调用形态不同，带工具调用时切不过去：这条回退未启用。")
+                continue
             fallbacks[binding.name] = target.name
     return models, fallbacks
 
