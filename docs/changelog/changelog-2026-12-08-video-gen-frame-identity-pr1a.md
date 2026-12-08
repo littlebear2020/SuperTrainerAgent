@@ -1,6 +1,6 @@
 # Video-gen 帧稳定身份 PR1a：分镜帧 id 基础设施（零行为变更）
 
-> **状态**：已执行（2026-12-08；执行计划 `docs/plans/pending/2026-12-08-video-gen-frame-op-identity-plan.md` Task 0 + Task 1a；分支 `video-gen-frame-identity-pr1a` → main，PR 号与合入信息见 Task 6 回填；未部署、未调用付费 API、未跑 live）。
+> **状态**：已执行（2026-12-08；执行计划 `docs/plans/pending/2026-12-08-video-gen-frame-op-identity-plan.md` Task 0 + Task 1a；分支 `video-gen-frame-identity-pr1a` → **PR #99**，三轮评审后 `gh pr merge --rebase` 合入 main `690f28b0`（2026-12-08；本文件内的分支侧提交哈希是合入前的，rebase 合入后 main 上对应 `c4a6d3c5` … `690f28b0` 共 7 笔）；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：单帧接口全靠路径 index 定位，在途预览遇到前面的帧被删会把结果写到邻帧、批量预览会重复扣费。根治的第一步是给分镜帧一个持久身份：`StoryboardFrame` 新增 `id`，`ensure_frame_ids` 在 `_update_storyboard` 的 updater **前后各补一次**，6 处整文件写盘统一走 `write_storyboard_file`，GET 在可编辑态懒迁移。
 > **关键决策**：不做全量离线迁移、不用 `default_factory`（未落盘的对象不该凭空有身份）；updater 之后那次补齐是必需的——拆帧 / 课程重解析两个 updater 整表替换帧表，只补前面会写出 `id: null`。
 > **影响面**：`backend/app/gateway/video_gen/storyboard.py`、`service.py`（`_update_storyboard` / `_frame_ids_ready` / 6 处写盘）、`routers/video_gen.py`（仅 GET）；新增 `backend/tests/test_frame_identity.py`（13 条），3 个既有测试文件的夹具补帧 id。前端、worker、config 一行未动——**唯一可观察差异是 storyboard JSON 每帧多一个 `id` 字段**。
@@ -111,6 +111,8 @@
 - 评审第 2 轮两条修复后的后端全量 `cd backend && make test` → `11196 passed, 108 skipped, 564 warnings in 82.70s (0:01:22)`，exit 0（head `519b94fc`；基线 11180 + 本批 16）
 - PR #99 CI，评审第 1 轮修复后（head `e8b9486b`）→ 3 项全部 pass（`backend-unit-tests` 5m21s / `quick-checks` 26s / `review` 2m48s）
 - PR #99 CI，首次推送（head `3176da55`）→ 3 项全部 pass（`backend-unit-tests` 4m39s / `quick-checks` 25s / `review` 1m52s）；**前端任务未触发**（本 PR 不改前端，workflow 按 paths 过滤）
+- PR #99 CI，评审第 2 轮处置回填后（head `3fb1d1da`，第 3 轮）→ `gh pr checks 99`：`backend-unit-tests pass 4m03s / quick-checks pass 20s / review pass 1m12s`；评审 run `47985722957` 日志里 `high` 只出现在 workflow 自身的枚举行（effort / llm_reasoning_effort 的取值说明），无 high 发现，第 2 轮处置评论之后新增内联评论 0 条
+- `gh pr merge 99 --rebase` → `MERGED 2026-12-08T04:31:26Z 690f28b0c2a0`；`git fetch origin --prune` → `db5c1dce..690f28b0 main -> origin/main`；远程分支 `video-gen-frame-identity-pr1a` 已删，worktree 已移除（移除前把 `frontend/playwright-report` / `test-results` 归档到仓库外）
 
 ## 旧前端套件（兼容判据）
 
@@ -145,6 +147,8 @@
 - **修法**：`_persist` 在 updater 里就 `ensure_frame_ids(data)` 并把 id 回填 `new_frames`，后面的 `write_storyboard_file` 原样复用。这是 D1 点名的那个整表替换 updater，属于「`id: null` 不得落盘」的同一条约束。
 - **与 allow 路径的关系**：Task 1a 的允许路径写的是「`service.py`（仅 `_update_storyboard` 与 6 处整文件写盘）」，`_split_long_narration_frames` 不在字面清单里；改它的理由是这段代码正是 D1 里「之后那次补齐是必需的」所指的两个 updater 之一，修复只有 3 行、不改 id 分配语义。
 - **守卫**：`test_split_frames_keep_ids_across_pipeline_rewrites`——拆帧落盘后断言内存对象与盘上 id 一致，再整文件写一次 id 不变。变异 M12（`_persist` 不回填子帧 id）1 条红，KILLED。
+
+**第 3 轮**（head `3fb1d1da`，CI 三项全部 pass）：零新发现（第 2 轮处置评论之后新增内联评论 0 条）。无 `high` 且 CI 绿 → `gh pr merge 99 --rebase` 合入。发现 1（整文件写盘助手未做 tmp+rename、不持写锁）按处置留痕在 PR 评论，待 Task 6 登记 backlog。
 
 ## 未验证边界
 
