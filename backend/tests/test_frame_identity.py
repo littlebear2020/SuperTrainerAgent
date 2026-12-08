@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import asdict
 from pathlib import Path
@@ -211,3 +212,73 @@ def test_reparse_course_storyboard_persists_non_null_ids(tmp_path):
     assert len(ids) == 2
     assert all(isinstance(i, str) and _ID_RE.fullmatch(i) for i in ids), f"重解析帧 id 不得为 null —— {ids}"
     assert len(set(ids)) == 2
+
+
+# ---------------------------------------------------------------------------
+# Slice 1b：GET 懒迁移
+# ---------------------------------------------------------------------------
+
+
+def _get_app(tmp_path, *, status: str):
+    app = FastAPI()
+    app.include_router(router)
+    storage_root = (tmp_path / "storage").resolve()
+    task_dir = storage_root / _TEST_USER / "tasks" / "vg_get"
+    task_dir.mkdir(parents=True, exist_ok=True)
+    cfg = VideoGenConfig(qihu_api_key="t", script_model="m")
+    svc = VideoGenService(repo=MagicMock(), config=cfg, providers=ProviderRegistry(cfg), storage_dir=str(storage_root), sandbox_provider=AsyncMock())
+    svc.get_task = AsyncMock(return_value=SimpleNamespace(id="vg_get", status=status, task_type="ai_image", payload="{}", result="{}", progress=50))
+    app.state.video_gen_service = svc
+    return TestClient(app), task_dir, svc
+
+
+def test_get_storyboard_migrates_ids_once_in_draft(tmp_path):
+    client, task_dir, _ = _get_app(tmp_path, status="draft")
+    sb_path = task_dir / "storyboard.json"
+    sb_path.write_text(json.dumps(_legacy_sb(3), ensure_ascii=False), encoding="utf-8")
+
+    first = client.get("/api/video/tasks/vg_get/storyboard")
+    second = client.get("/api/video/tasks/vg_get/storyboard")
+    assert first.status_code == 200 and second.status_code == 200
+    ids1 = [f["id"] for f in first.json()["frames"]]
+    ids2 = [f["id"] for f in second.json()["frames"]]
+    assert all(_ID_RE.fullmatch(i) for i in ids1), ids1
+    assert ids1 == ids2, "两次 GET 返回的 id 必须相同（迁移只发生一次）"
+    assert [f["id"] for f in json.loads(sb_path.read_text(encoding="utf-8"))["frames"]] == ids1, "盘上已补齐"
+
+
+def test_get_storyboard_does_not_write_when_ids_complete(tmp_path):
+    client, task_dir, svc = _get_app(tmp_path, status="draft")
+    sb_path = task_dir / "storyboard.json"
+    raw = _legacy_sb(2)
+    assert ensure_frame_ids(raw) is True
+    sb_path.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+    before_bytes = sb_path.read_bytes()
+    before_mtime = os.stat(sb_path).st_mtime_ns
+
+    spy = AsyncMock(wraps=svc._update_storyboard)
+    with patch.object(svc, "_update_storyboard", spy):
+        resp = client.get("/api/video/tasks/vg_get/storyboard")
+
+    assert resp.status_code == 200
+    assert spy.await_count == 0, "帧 id 已齐时 GET 不得触发 _update_storyboard"
+    assert sb_path.read_bytes() == before_bytes
+    assert os.stat(sb_path).st_mtime_ns == before_mtime, "GET 高频轮询路径不得改写文件"
+    assert [f["id"] for f in resp.json()["frames"]] == [f["id"] for f in raw["frames"]]
+
+
+def test_get_storyboard_does_not_write_while_composing(tmp_path):
+    """composing 期 worker 持租约直接改写 storyboard.json——网关此时写盘会丢更新，只读返回（可缺 id）。"""
+    client, task_dir, svc = _get_app(tmp_path, status="composing")
+    sb_path = task_dir / "storyboard.json"
+    sb_path.write_text(json.dumps(_legacy_sb(2), ensure_ascii=False), encoding="utf-8")
+    before_bytes = sb_path.read_bytes()
+
+    spy = AsyncMock(wraps=svc._update_storyboard)
+    with patch.object(svc, "_update_storyboard", spy):
+        resp = client.get("/api/video/tasks/vg_get/storyboard")
+
+    assert resp.status_code == 200, resp.text
+    assert spy.await_count == 0
+    assert sb_path.read_bytes() == before_bytes, "composing 期 GET 不得写盘"
+    assert all("id" not in f for f in resp.json()["frames"]), "composing 期原样返回（可缺 id）"

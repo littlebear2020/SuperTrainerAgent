@@ -294,6 +294,18 @@ def ensure_frame_ids(data: dict) -> bool:
     return changed
 
 
+def frame_ids_missing(data: dict) -> bool:
+    """帧表是否有缺 id / 重复 id 的帧（只读路径据此决定要不要走补齐写盘）。"""
+    seen: set[str] = set()
+    for frame in data.get("frames") or []:
+        if not isinstance(frame, dict):
+            continue
+        if not _frame_id_present(frame) or frame["id"] in seen:
+            return True
+        seen.add(frame["id"])
+    return False
+
+
 def find_frame_by_id(data: dict, frame_id: str) -> dict | None:
     """按帧 id 取 storyboard.json 原始帧 dict（保留 ``*_state`` 等非数据类键）；找不到 → None。"""
     for frame in data.get("frames") or []:
