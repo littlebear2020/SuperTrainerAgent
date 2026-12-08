@@ -53,6 +53,9 @@ export class ModelConfigApiError extends Error {
 
 const BASE = "/api/admin";
 
+/** 路径里的 id 一律编码：id 里带 `/` 或 `?` 时不能改写路由。 */
+const enc = encodeURIComponent;
+
 async function toError(res: Response): Promise<ModelConfigApiError> {
   const body = (await res.json().catch(() => null)) as {
     detail?: unknown;
@@ -97,6 +100,7 @@ async function getJson<T>(
   return (await res.json()) as T;
 }
 
+/** 返回 JSON 的写请求（业务对象视图）。 */
 async function send<T>(
   method: "POST" | "PATCH" | "DELETE",
   path: string,
@@ -109,7 +113,16 @@ async function send<T>(
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) throw await toError(res);
-  return res.status === 204 ? (undefined as T) : ((await res.json()) as T);
+  return (await res.json()) as T;
+}
+
+/** 没有响应体的写请求（204）。 */
+async function sendNoContent(
+  method: "POST" | "PATCH" | "DELETE",
+  path: string,
+): Promise<void> {
+  const res = await fetch(path, { method });
+  if (!res.ok) throw await toError(res);
 }
 
 // ── 元信息 ──────────────────────────────────────────────────────────────────
@@ -158,7 +171,7 @@ export function patchModelChannel(
   channelId: string,
   body: ModelChannelPatchBody,
 ): Promise<ModelConfigChannel> {
-  return send("PATCH", `${BASE}/model-channels/${channelId}`, body);
+  return send("PATCH", `${BASE}/model-channels/${enc(channelId)}`, body);
 }
 
 /** DELETE 即停用（不提供硬删）；同样受乐观锁约束。 */
@@ -173,7 +186,7 @@ export function disableModelChannel(
   });
   return send(
     "DELETE",
-    `${BASE}/model-channels/${channelId}?${query.toString()}`,
+    `${BASE}/model-channels/${enc(channelId)}?${query.toString()}`,
   );
 }
 
@@ -181,7 +194,11 @@ export function addModelChannelCredential(
   channelId: string,
   body: ModelCredentialCreateBody,
 ): Promise<ModelConfigCredential> {
-  return send("POST", `${BASE}/model-channels/${channelId}/credentials`, body);
+  return send(
+    "POST",
+    `${BASE}/model-channels/${enc(channelId)}/credentials`,
+    body,
+  );
 }
 
 export function patchModelChannelCredential(
@@ -191,25 +208,27 @@ export function patchModelChannelCredential(
 ): Promise<ModelConfigCredential> {
   return send(
     "PATCH",
-    `${BASE}/model-channels/${channelId}/credentials/${credentialId}`,
+    `${BASE}/model-channels/${enc(channelId)}/credentials/${enc(credentialId)}`,
     body,
   );
 }
 
+/** 删除是硬删且密钥不回显：同样受乐观锁约束，带读取时的 `version`。 */
 export function deleteModelChannelCredential(
   channelId: string,
   credentialId: string,
+  version: number,
 ): Promise<void> {
-  return send(
+  return sendNoContent(
     "DELETE",
-    `${BASE}/model-channels/${channelId}/credentials/${credentialId}`,
+    `${BASE}/model-channels/${enc(channelId)}/credentials/${enc(credentialId)}?version=${version}`,
   );
 }
 
 export function probeModelChannel(
   channelId: string,
 ): Promise<ModelConfigProbeResult> {
-  return send("POST", `${BASE}/model-channels/${channelId}/probe`);
+  return send("POST", `${BASE}/model-channels/${enc(channelId)}/probe`);
 }
 
 // ── 能力绑定 ────────────────────────────────────────────────────────────────
@@ -230,7 +249,7 @@ export function patchCapabilityBinding(
   bindingId: string,
   body: CapabilityBindingPatchBody,
 ): Promise<ModelConfigBinding> {
-  return send("PATCH", `${BASE}/capability-bindings/${bindingId}`, body);
+  return send("PATCH", `${BASE}/capability-bindings/${enc(bindingId)}`, body);
 }
 
 export function disableCapabilityBinding(
@@ -244,7 +263,7 @@ export function disableCapabilityBinding(
   });
   return send(
     "DELETE",
-    `${BASE}/capability-bindings/${bindingId}?${query.toString()}`,
+    `${BASE}/capability-bindings/${enc(bindingId)}?${query.toString()}`,
   );
 }
 
@@ -265,6 +284,6 @@ export function probeCapabilityBinding(
 ): Promise<ModelConfigProbeResult> {
   return send(
     "POST",
-    `${BASE}/capability-bindings/${bindingId}/probe?tier=${tier}`,
+    `${BASE}/capability-bindings/${enc(bindingId)}/probe?tier=${tier}`,
   );
 }

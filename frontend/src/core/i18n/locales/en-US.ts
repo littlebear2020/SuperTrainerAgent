@@ -277,8 +277,12 @@ export const enUS: Translations = {
     mcChannelsSubtitle:
       "A channel = one account / one key + a default endpoint + a protocol family. Credentials are stored as env references or encrypted ciphertext; only the last four characters are ever shown.",
     mcChannelsTitle: "Model channels",
+    mcComboUnavailable:
+      "This binding's capability × protocol-family combination is no longer available (the backend registry changed), so it cannot be saved. Create a new binding instead.",
     mcCredentialActivate:
       "Activate on save (only one active credential per channel)",
+    mcCredentialDeleteConfirm:
+      "Delete this credential? Secrets are never shown back, so it cannot be recovered afterwards — you would have to enter it again.",
     mcCredentialEnvVar: "Environment variable",
     mcCredentialEnvVarHint:
       "Only the variable name is stored; the value is read from the host environment at runtime. No plaintext is copied.",
@@ -323,6 +327,8 @@ export const enUS: Translations = {
     mcProbeStatusPass: "Probe passed",
     mcProbeStatusUnverified: "Not probed",
     mcProtocolFamily: "Protocol family",
+    mcRegistryError:
+      "Could not read the runtime registry status: it is unknown whether the runtime is reading the database or the config.yaml baseline. Please retry.",
     mcRegistryLive:
       "Runtime reads the database: everything except image / video takes effect within about 3 seconds.",
     mcRestartRequired: "Restart required",

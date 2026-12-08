@@ -141,9 +141,26 @@ describe("写接口：方法、路径、请求体", () => {
     expect(lastCall().init?.method).toBe("PATCH");
 
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
-    expect(await deleteModelChannelCredential("c1", "k1")).toBeUndefined();
+    await expect(
+      deleteModelChannelCredential("c1", "k1", 3),
+    ).resolves.toBeUndefined();
+    // 删除凭据同样带乐观锁的 version
+    expect(lastCall().url).toBe(
+      "/api/admin/model-channels/c1/credentials/k1?version=3",
+    );
     expect(lastCall().init?.method).toBe("DELETE");
     expect(lastCall().init?.body).toBeUndefined();
+  });
+
+  it("路径里的 id 做 URL 编码：含 / 或 ? 的 id 不会改写路由", async () => {
+    fetchMock.mockResolvedValue(ok({ id: "k1" }));
+    await patchModelChannelCredential("c/1", "k?1", {
+      version: 1,
+      active: true,
+    });
+    expect(lastCall().url).toBe(
+      "/api/admin/model-channels/c%2F1/credentials/k%3F1",
+    );
   });
 
   it("绑定：新建 / 修改 / 重排 / 探针", async () => {

@@ -153,6 +153,28 @@ describe("表单值 → params", () => {
     });
   });
 
+  it("数组 / 对象型默认值未改动时不提交（按引用比较对它们永远不等）", () => {
+    const schema: ModelConfigJsonSchema = {
+      ...LLM_SCHEMA,
+      properties: {
+        ...LLM_SCHEMA.properties,
+        modes: {
+          type: "array",
+          items: { type: "string", enum: ["flash", "standard"] },
+          default: ["flash"],
+        },
+        extra_body: { type: "object", default: { thinking: { type: "on" } } },
+      },
+    };
+    expect(buildParams(schema, initialParams(schema))).toEqual({});
+    expect(
+      buildParams(schema, {
+        ...initialParams(schema),
+        modes: ["flash", "standard"],
+      }),
+    ).toEqual({ modes: ["flash", "standard"] });
+  });
+
   it("高级参数里的空值剔除，非空值原样进 params", () => {
     const values = {
       ...initialParams(TTS_SCHEMA, null),

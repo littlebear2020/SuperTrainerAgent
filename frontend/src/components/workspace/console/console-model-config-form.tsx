@@ -12,6 +12,7 @@ import {
   isPlainObject,
   listSchemaFields,
   parseExtraJson,
+  type ExtraJsonResult,
   type SchemaField,
 } from "@/core/console/model-config/schema-form";
 import type { ModelConfigJsonSchema } from "@/core/console/model-config/types";
@@ -135,6 +136,38 @@ export function McToggle({
   );
 }
 
+/**
+ * 草稿留在本地的受控文本框（手写 JSON 用）。
+ *
+ * 来源值被**外部**改写时重置草稿；本控件刚冒泡上去的值绕一圈回到来源时不算外部改写——
+ * 否则用户刚敲到合法 JSON，草稿就被重排成格式化文本，光标跳位、第二个键没法接着写。
+ * 在渲染期比较上一次的来源，而不是在 effect 里 setState。
+ */
+function useDraftText<S>(source: string, cleanStatus: S) {
+  const [state, setState] = useState({
+    source,
+    draft: source,
+    status: cleanStatus,
+  });
+  if (state.source !== source) {
+    setState({ source, draft: source, status: cleanStatus });
+  }
+  return {
+    draft: state.draft,
+    status: state.status,
+    /**
+     * 记一次输入。`nextSource` 是这次输入将让来源变成的文本：传了就把来源对齐到它
+     * （父级随后渲染出来的正是这个值）；没冒泡（非法输入）传 null，沿用上一次的来源。
+     */
+    edit: (draft: string, nextSource: string | null, status: S) =>
+      setState((prev) => ({
+        source: nextSource ?? prev.source,
+        draft,
+        status,
+      })),
+  };
+}
+
 /** 对象 / 任意 JSON 的编辑框：草稿留在本地，解析合法才向上冒泡。 */
 function JsonInput({
   value,
@@ -150,15 +183,7 @@ function JsonInput({
   invalidMessage: string;
 }) {
   const text = isPlainObject(value) ? JSON.stringify(value, null, 2) : "";
-  // 来源值变了才重置草稿：在渲染期比较上一次的来源，而不是在 effect 里 setState
-  const [state, setState] = useState({
-    synced: text,
-    draft: text,
-    invalid: false,
-  });
-  if (state.synced !== text)
-    setState({ synced: text, draft: text, invalid: false });
-  const draft = state.draft;
+  const { draft, status: invalid, edit } = useDraftText(text, false);
 
   return (
     <div className="flex flex-col gap-1">
@@ -167,30 +192,31 @@ function JsonInput({
         className="bg-background w-full rounded-md border p-2 font-mono text-xs"
         rows={rows}
         spellCheck={false}
-        aria-invalid={state.invalid}
+        aria-invalid={invalid}
         placeholder={placeholder}
         value={draft}
         onChange={(event) => {
           const raw = event.target.value;
           if (raw.trim() === "") {
-            setState({ synced: state.synced, draft: raw, invalid: false });
+            edit(raw, "", false);
             onChange(null);
             return;
           }
           try {
             const parsed: unknown = JSON.parse(raw);
             if (!isPlainObject(parsed)) {
-              setState({ synced: state.synced, draft: raw, invalid: true });
+              edit(raw, null, true);
               return;
             }
-            setState({ synced: state.synced, draft: raw, invalid: false });
+            // 来源即将变成格式化后的 parsed：先把来源对齐到它，父级重渲染时才不会把草稿重排
+            edit(raw, JSON.stringify(parsed, null, 2), false);
             onChange(parsed);
           } catch {
-            setState({ synced: state.synced, draft: raw, invalid: true });
+            edit(raw, null, true);
           }
         }}
       />
-      {state.invalid ? (
+      {invalid ? (
         <span className="text-[10px] text-red-600 dark:text-red-400">
           {invalidMessage}
         </span>
@@ -295,6 +321,20 @@ function FieldInput({
   }
 }
 
+/** 高级参数解析失败的原因文案。 */
+function extraJsonError(
+  result: Extract<ExtraJsonResult, { ok: false }>,
+  c: ModelConfigCopy,
+): string {
+  if (result.reason === "secret") {
+    return c.mcAdvancedJsonSecret(result.keys.join(", "));
+  }
+  if (result.reason === "declared") {
+    return c.mcAdvancedJsonDeclared(result.keys.join(", "));
+  }
+  return c.mcAdvancedJsonInvalid;
+}
+
 /**
  * 绑定参数编辑器：schema 声明的字段逐个渲染（控件类型由 schema 决定），
  * 未声明的键走「高级参数 JSON」区。
@@ -314,13 +354,16 @@ export function ParamEditor({
   const declared = Object.keys(schema.properties ?? {});
   const allowExtra = schema.additionalProperties !== false;
   const extraText = extraKeysText(schema, value);
-  const [extra, setExtra] = useState({
-    synced: extraText,
-    draft: extraText,
-    error: null as string | null,
-  });
-  if (extra.synced !== extraText)
-    setExtra({ synced: extraText, draft: extraText, error: null });
+  const {
+    draft,
+    status: extraError,
+    edit,
+  } = useDraftText<string | null>(extraText, null);
+  // 只留声明字段的工具函数：高级参数区的每次输入都从「声明字段」出发重建 params
+  const declaredOnly = () =>
+    Object.fromEntries(
+      Object.entries(value).filter(([key]) => declared.includes(key)),
+    );
 
   return (
     <div className="flex flex-col gap-3" data-testid="mc-param-editor">
@@ -353,56 +396,37 @@ export function ParamEditor({
             className="bg-background w-full rounded-md border p-2 font-mono text-xs"
             rows={3}
             spellCheck={false}
-            aria-invalid={extra.error !== null}
-            value={extra.draft}
+            aria-invalid={extraError !== null}
+            value={draft}
             onChange={(event) => {
               const raw = event.target.value;
-              const sync = (error: string | null) =>
-                setExtra({ synced: extra.synced, draft: raw, error });
-              setExtra({
-                synced: extra.synced,
-                draft: raw,
-                error: extra.error,
-              });
               if (raw.trim() === "") {
-                sync(null);
-                onChange(
-                  Object.fromEntries(
-                    Object.entries(value).filter(([key]) =>
-                      declared.includes(key),
-                    ),
-                  ),
-                );
+                edit(raw, "", null);
+                onChange(declaredOnly());
                 return;
               }
               const result = parseExtraJson(schema, raw);
               if (!result.ok) {
-                sync(
-                  result.reason === "invalid"
-                    ? c.mcAdvancedJsonInvalid
-                    : result.reason === "secret"
-                      ? c.mcAdvancedJsonSecret(result.keys.join(", "))
-                      : c.mcAdvancedJsonDeclared(result.keys.join(", ")),
-                );
+                edit(raw, null, extraJsonError(result, c));
                 return;
               }
-              sync(null);
-              onChange({
-                ...Object.fromEntries(
-                  Object.entries(value).filter(([key]) =>
-                    declared.includes(key),
-                  ),
-                ),
-                ...result.extra,
-              });
+              // 来源即将变成这些额外键的格式化文本：先把来源对齐到它，父级重渲染时才不会把草稿重排
+              edit(
+                raw,
+                Object.keys(result.extra).length === 0
+                  ? ""
+                  : JSON.stringify(result.extra, null, 2),
+                null,
+              );
+              onChange({ ...declaredOnly(), ...result.extra });
             }}
           />
-          {extra.error ? (
+          {extraError ? (
             <span
               data-testid="mc-param-extra-error"
               className="text-[10px] text-red-600 dark:text-red-400"
             >
-              {extra.error}
+              {extraError}
             </span>
           ) : null}
         </McField>
@@ -429,9 +453,35 @@ export function reportModelConfigError(
   toast.error(c.mcSaveError);
 }
 
+/** 读取失败的统一行：一句话 + 重试。两个面板的表单 schema / 审计 / 渠道列表共用。 */
+export function McLoadError({
+  message,
+  onRetry,
+  testId,
+}: {
+  message: string;
+  onRetry: () => void;
+  testId: string;
+}) {
+  const { t } = useI18n();
+  const c = t.console;
+  return (
+    <div
+      data-testid={testId}
+      className="flex items-center justify-center gap-2 rounded-xl border p-4 text-xs"
+    >
+      <span className="text-muted-foreground">{message}</span>
+      <Button variant="outline" size="sm" onClick={onRetry}>
+        {c.retry}
+      </Button>
+    </div>
+  );
+}
+
 /**
  * 两个面板共用的顶部提醒：运行时名册此刻读的是哪里、首次导入留下的提醒、未定价的绑定。
  * 这些都是「不提示就会被当成已生效」的事实，所以放在面板最上面而不是折进详情。
+ * 名册状态读不到时同样要说话：否则「降级中」的红条会跟着请求一起消失，管理员以为一切正常。
  */
 export function ModelConfigNotices({
   enabled,
@@ -444,34 +494,48 @@ export function ModelConfigNotices({
   const c = t.console;
   const registryQuery = useModelConfigRegistry(enabled);
   const registry = registryQuery.data;
-  if (!registry) return null;
-  const unpriced = registry.unpriced_bindings?.length ?? 0;
-  const seedWarnings = registry.seed?.warnings ?? [];
+  const unpriced = registry?.unpriced_bindings?.length ?? 0;
+  const seedWarnings = registry?.seed?.warnings ?? [];
 
   return (
     <div className="flex flex-col gap-2" data-testid="mc-notices">
-      {registry.registry_source === "yaml-degraded" ? (
+      {registryQuery.isError ? (
+        <div
+          data-testid="mc-notice-error"
+          className="flex items-center justify-between gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs"
+        >
+          <span>{c.mcRegistryError}</span>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-6 text-[11px]"
+            onClick={() => void registryQuery.refetch()}
+          >
+            {c.retry}
+          </Button>
+        </div>
+      ) : registry?.registry_source === "yaml-degraded" ? (
         <div
           data-testid="mc-notice-degraded"
           className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs"
         >
           {c.mcSourceDegraded}
         </div>
-      ) : registry.registry_source === "yaml" ? (
+      ) : registry?.registry_source === "yaml" ? (
         <div
           data-testid="mc-notice-yaml"
           className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
         >
           {c.mcSourceYamlNotice}
         </div>
-      ) : (
+      ) : registry ? (
         <div
           data-testid="mc-notice-live"
           className="text-muted-foreground text-xs"
         >
           {c.mcRegistryLive}
         </div>
-      )}
+      ) : null}
       {seedWarnings.length > 0 && (
         <div
           data-testid="mc-notice-seed-warnings"
@@ -479,8 +543,8 @@ export function ModelConfigNotices({
         >
           <p className="font-medium">{c.mcSeedWarnings(seedWarnings.length)}</p>
           <ul className="text-muted-foreground list-disc pl-4">
-            {seedWarnings.map((warning) => (
-              <li key={warning}>{warning}</li>
+            {seedWarnings.map((warning, index) => (
+              <li key={`${index}-${warning}`}>{warning}</li>
             ))}
           </ul>
         </div>

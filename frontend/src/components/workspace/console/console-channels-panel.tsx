@@ -26,7 +26,6 @@ import type {
   ModelConfigChannel,
   ModelConfigCredential,
   ModelConfigForms,
-  ModelConfigProbeResult,
   ModelCredentialCreateBody,
 } from "@/core/console/model-config/types";
 import { useI18n } from "@/core/i18n/hooks";
@@ -34,6 +33,7 @@ import { useI18n } from "@/core/i18n/hooks";
 import {
   McBadge,
   McField,
+  McLoadError,
   McSelect,
   McToggle,
   ModelConfigNotices,
@@ -196,6 +196,15 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
     ? { ...EMPTY_FORMS, ...formsQuery.data }
     : EMPTY_FORMS;
   const channels = channelsQuery.data?.channels ?? [];
+  // 编辑中的渠道已从列表消失（被另一位管理员改动后重取）：表单跟着关，不去拿 version=0 撞乐观锁。
+  // 「新建」态不对应列表里的任何一行，恒有效
+  const editingId =
+    editing === "new" ||
+    (editing !== null &&
+      (channelsQuery.data === undefined ||
+        channels.some((channel) => channel.id === editing)))
+      ? editing
+      : null;
   const { presets } = forms;
   const families = (forms.protocol_families ?? []).filter(
     (family) => family.available && (family.capabilities ?? []).length > 0,
@@ -207,6 +216,10 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
 
   const updateDraft = (patch: Partial<ChannelDraft>) =>
     setDraft((prev) => ({ ...prev, ...patch }));
+
+  // 版本冲突（409）后刷新列表：否则列表里还是旧 version，用户再点一次还是 409
+  const reportError = (error: unknown) =>
+    reportModelConfigError(error, c, () => void channelsQuery.refetch());
 
   const familyLabel = (name: string) =>
     families.find((family) => family.name === name)?.label ?? name;
@@ -267,8 +280,8 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
       extra_json: extra,
       sort_order: Number(draft.sort_order) || 0,
     };
-    const onError = (error: unknown) => reportModelConfigError(error, c);
-    if (editing === "new") {
+    const onError = reportError;
+    if (editingId === "new") {
       createMutation.mutate(body, {
         onSuccess: () => {
           toast.success(c.mcSaved);
@@ -278,11 +291,12 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
       });
       return;
     }
-    if (editing === null) return;
+    const current = channels.find((channel) => channel.id === editingId);
+    if (!current) return;
     patchMutation.mutate(
       {
-        channelId: editing,
-        body: { version: currentVersion(editing, channels), ...body },
+        channelId: current.id,
+        body: { version: current.version, ...body },
       },
       {
         onSuccess: () => {
@@ -323,12 +337,12 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
                   version: channel.version,
                   confirmFallback: true,
                 },
-                { onError: (next: unknown) => reportModelConfigError(next, c) },
+                { onError: reportError },
               );
             })();
             return;
           }
-          reportModelConfigError(error, c);
+          reportError(error);
         },
       },
     );
@@ -336,15 +350,14 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
 
   const handleProbe = (channel: ModelConfigChannel) =>
     probeMutation.mutate(channel.id, {
-      onSuccess: (result) => {
-        const probe = result as ModelConfigProbeResult;
+      onSuccess: (probe) => {
         if (probe.ok) toast.success(c.mcProbePassed);
         else
           toast.error(
             c.mcProbeFailed(probe.error ?? `HTTP ${probe.http_status}`),
           );
       },
-      onError: (error: unknown) => reportModelConfigError(error, c),
+      onError: reportError,
     });
 
   const openCredentialForm = (channel: ModelConfigChannel) => {
@@ -385,7 +398,7 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
           setCredentialDraft(EMPTY_CREDENTIAL);
           setCredentialFor(null);
         },
-        onError: (error: unknown) => reportModelConfigError(error, c),
+        onError: reportError,
       },
     );
   };
@@ -402,21 +415,58 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
       },
       {
         onSuccess: () => toast.success(c.mcSaved),
-        onError: (error: unknown) => reportModelConfigError(error, c),
+        onError: reportError,
       },
     );
 
+  /** 删除是硬删且密钥不回显、找不回：先确认，再带读取时的 version 发（同样受乐观锁约束）。 */
   const handleDeleteCredential = (
     channel: ModelConfigChannel,
     credential: ModelConfigCredential,
-  ) =>
-    deleteCredentialMutation.mutate(
-      { channelId: channel.id, credentialId: credential.id },
-      {
-        onSuccess: () => toast.success(c.mcSaved),
-        onError: (error: unknown) => reportModelConfigError(error, c),
-      },
+  ) => {
+    void (async () => {
+      if (
+        !(await confirmDialog(
+          buildConfirmOptions(c.mcCredentialDeleteConfirm, {
+            variant: "destructive",
+          }),
+        ))
+      ) {
+        return;
+      }
+      deleteCredentialMutation.mutate(
+        {
+          channelId: channel.id,
+          credentialId: credential.id,
+          version: credential.version,
+        },
+        {
+          onSuccess: () => toast.success(c.mcSaved),
+          onError: reportError,
+        },
+      );
+    })();
+  };
+
+  if (formsQuery.isError) {
+    // 没有 schema 就没有可建的协议族 / 预设：给错误与重试，不渲染成「还没有渠道」的空态
+    return (
+      <section
+        data-testid="model-channels-panel"
+        className="flex flex-col gap-3"
+      >
+        <ModelConfigNotices
+          enabled={enabled}
+          onOpenCapabilities={onOpenCapabilities}
+        />
+        <McLoadError
+          testId="mc-forms-error"
+          message={consoleErrorMessage(formsQuery.error, c)}
+          onRetry={() => void formsQuery.refetch()}
+        />
+      </section>
     );
+  }
 
   const familyOptions = families.map((family) => ({
     value: family.name,
@@ -454,7 +504,7 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
             {c.mcChannelsSubtitle}
           </p>
         </div>
-        {editing === null && credentialFor === null && (
+        {editingId === null && credentialFor === null && (
           <Button
             size="sm"
             variant="outline"
@@ -466,7 +516,7 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
         )}
       </div>
 
-      {editing !== null && (
+      {editingId !== null && (
         <div
           data-testid="mc-channel-form"
           className="flex flex-col gap-3 rounded-xl border p-3"
@@ -485,7 +535,7 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
                 value={draft.protocol_family}
                 onChange={applyFamily}
                 options={familyOptions}
-                disabled={editing !== "new"}
+                disabled={editingId !== "new"}
               />
             </McField>
             <McField label={c.mcPreset} testId="mc-field-preset">
@@ -906,12 +956,4 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
       )}
     </section>
   );
-}
-
-/** 编辑时取渠道当前的 version（乐观锁）。 */
-function currentVersion(
-  channelId: string,
-  channels: ModelConfigChannel[],
-): number {
-  return channels.find((channel) => channel.id === channelId)?.version ?? 0;
 }
