@@ -3,17 +3,19 @@
 > **状态**：已执行（2026-12-08；执行计划 `docs/plans/pending/2026-12-08-video-gen-frame-op-identity-plan.md` Task 1b；分支 `video-gen-frame-identity-pr1b` → main，PR 号与合入信息随合入回填；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：PR1a 给了每帧一个持久 id，这一批把单帧操作全部改成按 id 走——8 个单帧接口带 `X-Frame-Id` 时按 id 定位（找不到 409、文案固定），受理之后在途登记、后台、提交、错误写回、过期重置一律按帧 id。修前的三条缺陷（过期页面改到别的帧、在途预览遇到删帧把错误写到邻帧、批量预览排队中重复生成邻帧）各有一条行为用例钉住。
 > **关键决策**：重生后台的内部逻辑（音频拼接、`pending_regen_frames`、`dirty_frames`、文件名）仍按 index，代价是给增删 / 重排加一道「同任务有重生在途 → 409」；本轮 `op_id` 由服务端生成并写在帧上，终态写入三重守卫里「op_id 缺失按继续」；提交点指纹复核保留。
-> **影响面**：`backend/app/gateway/video_gen/service.py`、`backend/app/gateway/routers/video_gen.py`；新增 `test_frame_id_addressing.py`（9 条）、`test_preview_frame_identity.py`（8 条）、`test_regen_frame_identity.py`（5 条）；23 个既有测试文件随签名迁移（只改键与签名，不删用例）。前端、worker、config 一行未动；用户可感知的变更是计划的 ④（过期页面上的操作返回「该镜已被删除或位置已变化，请刷新后重试」，不再改到别的帧）。
+> **影响面**：`backend/app/gateway/video_gen/service.py`、`backend/app/gateway/routers/video_gen.py`；新增 `test_frame_id_addressing.py`（14 条）、`test_preview_frame_identity.py`（11 条）、`test_regen_frame_identity.py`（5 条）；28 个既有测试文件随签名迁移（只改键与签名、夹具落盘即带 id，不删用例）。前端、worker、config 一行未动；用户可感知的变更是计划的 ④（过期页面上的操作返回「该镜已被删除或位置已变化，请刷新后重试」，不再改到别的帧）。
 
 ## 做法
 
 **`service.py`**
 
 - `class FrameGoneError(LookupError)`：按帧 id 定位时该帧已不在盘上（在途期间被删 / 过期页面上的操作）。
-- `_terminal_write_allowed(frame, channel, op_id)`：终态写入守卫②——帧上 `<ch>_op_id` 存在且不等于本轮 → 不写；**缺失 → 继续**（整文件写盘会抹掉这些键，见 D17）。
+- `_terminal_write_allowed(frame, channel, op_id)`：终态写入守卫②——帧上记着**别的**轮的 `<ch>_op_id`，且那一轮仍在途（状态 running、未过 10 分钟折算线）→ 不写；**缺失 → 继续**（整文件写盘会抹掉这些键，见 D17）；帧上残留**已结束**的旧轮 op_id → 继续（评审第 1 轮修正，见「评审处置」high 3）。
+- `_disk_index(frame, fallback)` / `_required_index(frame, frame_id)`：帧在盘上的当前 index。**0 是合法 index**——`int(frame.get("index") or frame_index)` 会把第 0 位当成假值回落到过期页面的路径 index（评审第 1 轮 high 1 / 2）；按 id 定位到的帧没有整数 index 时抛 `FrameGoneError`，不替它猜 0。
 - `_generate_frame_preview(task_id, frame_id, user_id, *, op_id)`：并发闸前按 id 读当前 index；闸内重读按 id 找帧，找不到 → `FrameGoneError`、不调 Provider；提交 updater 按顺序走三重守卫（帧按 id 找不到 → 不写；op_id 复核；提交点指纹复核）；帧已删 / 被更新的一轮取代 → 删刚本地化的文件再抛。
 - `_write_preview_error` / `_set_preview_state` / `_expire_stale_running_state` / `_set_regen_state` / `_regen_op_tag`：第二参数从 index 改为帧 id，写回前按 id 找帧并复核 op_id（`running` 那一次不复核——它就是开轮）。
-- `_delete_frame(..., frame_id=None)`、`validate_frame_previewable` / `assert_frame_previewable_not_upload` 的 `frame_id=`、`regenerate_all_audio(task_id, user_id, op_ids)`（键为 frame id）。
+- `_delete_frame(..., frame_id=None)`、`validate_frame_previewable` / `assert_frame_previewable_not_upload` 的 `frame_id=`、`regenerate_all_audio(task_id, user_id, op_ids)`（键为 frame id；帧 id 不在快照里时兜底生成 op id 并记日志）。
+- 预览提交后的 `add_dirty_frame` 用 updater 内取到的**提交时** index（进并发闸时的快照在生成 / 本地化期间可能已指向别的帧）。
 
 **`routers/video_gen.py`**
 
@@ -22,6 +24,7 @@
 - `_preview_frame_bg(svc, task_id, frame_id, user_id, op_id=None)`、`_preview_all_bg(svc, task_id, frame_ids, user_id)`、`_regenerate_frame_bg(svc, task_id, frame_id, frame_index, user_id, mode, op_id=None)`、`_regenerate_all_audio_bg(..., frame_ids, op_ids)`；`_preview_started_at` / `_regen_started_at` / `_task_preview_inflight` 按帧 id 读盘（409 文案里的镜号取盘面当前 index，读不到用受理时的 `entry.frame_index`）。
 - `_structural_edit_blocked(task_id)`：add / delete / reorder 入口，同任务有重生在途（含批量配音）→ 409 `有帧正在重新生成，请等待完成后再增删或重排分镜`。
 - `_ids_blocked_409(sb, busy_detail)`：五个写入口（preview / preview-all / regenerate / dismiss / regenerate-all-audio）在 `_frame_ids_ready` 之后仍缺帧 id，只可能是补齐被任务级管线拦下（锁内复核放弃写盘，PR #99 评审第 2 轮引入的 guard）——按该入口「任务正在合成中」的原文案 409。见「与计划的偏差」④。
+- `_write_entry_snapshot(svc, sb_path, busy_detail)`：PUT 帧 / 重生画面描述 / 上传三个同步写入口的受理快照。帧 id 已齐 → 原样返回（不进 service、不取写锁）；旧分镜 → 经 `_frame_ids_ready` 补齐，写回才按 id 定位。读不出 → `None`（调用方 404）。
 
 ## 与计划的偏差
 
@@ -46,6 +49,8 @@
 ⑩ **既有用例迁移落在 23 个文件**，计划的 grep 清单基准时是 27 个：清单里有 4 个文件只在文档字符串里提到这些名字、或桩签名本就是 `*a, **kw`，不需要改；另有 2 个不在清单里的文件（`test_frame_pending_regen.py`、`test_regenerate_frame_tts_error.py`）直接调 `_regenerate_frame_bg`，是全量测试抓出来的。一条用例随签名改名：`test_preview_started_at_locates_frame_by_index_not_position` → `…_by_id_not_position`（同一道保证，定位键从 index 换成 id）。
 
 ⑪ PR1a changelog 的第 3 轮 CI 结果与合入信息在本 PR 回填（PR #99 已于合入后关闭，分支侧无法再推）。
+
+⑫ **终态写入守卫②比计划 D5 的字面多一个条件**。计划写「帧上 op_id 存在且不等于本轮 → 不写」；按字面实现时，批量预览重试「上一轮失败」的帧会被永远卡死——单帧预览失败 / 本地化失败会把那一轮的 op_id 留在帧上，而批量不写 running、本轮 op_id 与帧上不同是常态，提交与错误写回双双被挡（PR #100 评审第 1 轮 high 3）。改为「不等于本轮**且那一轮仍在途**才不写」。PR2 的轮次协议沿用这个口径。
 
 ## RED 清单
 
@@ -73,8 +78,8 @@
 
 | 范围 | 命令 | 结果 |
 |---|---|---|
-| 三个新文件 | `… pytest tests/test_frame_id_addressing.py tests/test_preview_frame_identity.py tests/test_regen_frame_identity.py` | `22 passed` |
-| 后端全量 | `cd backend && make test` | `11218 passed, 108 skipped, 564 warnings in 74.90s (0:01:14)`（main `690f28b0` 为 11196 + 本批 22） |
+| 三个新文件 | `… pytest tests/test_frame_id_addressing.py tests/test_preview_frame_identity.py tests/test_regen_frame_identity.py` | `22 passed`（评审第 1 轮补 8 条守卫后 `30 passed`） |
+| 后端全量 | `cd backend && make test` | `11218 passed, 108 skipped, 564 warnings in 74.90s (0:01:14)`（main `690f28b0` 为 11196 + 本批 22）；评审第 1 轮修复后 `11227 passed, 108 skipped, 564 warnings in 85.69s (0:01:25)`，exit 0（+ 本批 31：三个新文件 30 条、既有文件 1 条） |
 
 ## 既有用例迁移（只改键与签名，不删用例）
 
@@ -83,6 +88,8 @@
 | 在途登记键 → `(task_id, frame_id)`、登记值 → `InflightOp`；共用助手 `_k` / `_drain`（`test_frame_visual_operation_conflicts.py`）与 `_regen_helpers.frame_id` / `inflight_op` / `drain` | `test_frame_visual_operation_conflicts.py`、`test_preview_all_retry_settle.py`、`test_preview_round_settle.py`、`test_task_level_preview_guard.py`、`test_frame_regenerate.py`、`test_frame_regenerate_target_outcome.py`、`test_frame_regenerate_visual_isolation.py`、`test_video_gen_edit_effectiveness.py` |
 | 直接调 service / bg 的新签名（帧 id + `op_id`） | `test_frame_preview_writeback_isolation.py`、`test_graphic_preview.py`、`test_preview_follows_image_provider.py`、`test_preview_accounting_context.py`、`test_preview_commit_cleanup.py`、`test_video_gen_preview_concurrency.py`、`test_video_gen_preview_state.py`、`test_frame_pending_regen.py`、`test_regenerate_frame_tts_error.py` |
 | 桩 service 补 `_frame_ids_ready`（用真实现：夹具已带 id → 只读盘），夹具落盘即带 id | `test_preview_async_endpoint.py`、`test_preview_failed_recovery.py`、`test_preview_all_endpoint.py`、`test_video_gen_status_gates.py`、`test_remotion_course_api.py` |
+
+| 评审第 1 轮：夹具落盘即带 id（三个同步写入口的受理快照改走 `_frame_ids_ready`） | `test_frame_upload.py`、`test_upload_visual_versioning.py`、`test_phase1_ir_wiring.py`、`test_video_gen_storyboard_writes.py`、`test_video_gen_subtitle_edit.py`；`test_remotion_course_api.py` 的 `_put_app` 夹具与两处手搓帧 dict（捕获的 updater 改按 id 定位，手搓的那帧要带上盘上的 id） |
 
 另有 `test_preview_preserves_upload.py` 的源码锁随签名更新（`validate_frame_previewable(task_dir, frame_index, frame_id=`），同步点的位置不变。
 
@@ -116,6 +123,18 @@
 | M13 | 批量配音在途登记键改回 `(task_id, index)` | KILLED，`test_regenerate_all_audio_registers_frame_ids` |
 | M15 | 重生在途登记键改回 `(task_id, index)` | KILLED，`test_regenerate_resolves_frame_id_and_writes_state_by_id` |
 
+评审第 1 轮新增 5 点：
+
+| # | 变异 | 结果 |
+|---|---|---|
+| M16 | 盘上 index 取值改回 `idx or fallback`（0 被当假值） | KILLED，4 条红（上传 dirty / 重生后台 / dismiss / 重生画面描述上下文，均为「帧已在盘上第 0 位」） |
+| M17 | 终态守卫②改回「帧上 op_id 不符即不写」 | KILLED，2 条红：`test_bulk_retry_recovers_frame_with_stale_op_from_failed_single_preview`、`test_bulk_retry_recovers_frame_with_stale_running` |
+| M18 | 脏帧标记改回用进并发闸时的 index 快照 | KILLED，`test_preview_dirty_marks_commit_time_index` |
+| M19 | 同步写入口的受理快照不再补齐帧 id | KILLED，`test_put_frame_on_legacy_storyboard_writes_by_id_after_migration` |
+| M20 | 批量配音 `op_ids` 改回裸取下标 | KILLED，既有文件新增 `test_t6f_batch_audio_tolerates_frame_id_missing_from_op_snapshot` |
+
+评审修复后全部 20 点重跑一遍：19 个 KILLED、`M2` 等价（`M5` / `M10` 的锚点随修复后的代码更新，变异含义不变）。
+
 ## 验收记录
 
 - Step 12 静态核对 `grep -nE '_inflight[^#]*\(task_id, (frame_index|idx)\)|key = \(task_id, (frame_index|idx)\)' backend/app/gateway/routers/video_gen.py` → 无输出（exit 1；基准时 8 处）
@@ -126,7 +145,11 @@
 - 变异 `python3 /tmp/mutate.py /tmp/mut-pr1b.json` → `M1 … M15`：13 个 KILLED、`M2` SURVIVED（等价），加跑 `M2b` → KILLED；还原后 `service.py` 与备份逐字节一致、`routers/video_gen.py` sha256 `13c36939…`（4985 行）
 - 后端全量第一遍 `cd backend && make test` → `3 failed, 11213 passed, 108 skipped`（两个不在计划 grep 清单里的文件直接调 `_regenerate_frame_bg`）；迁移后第二遍 → `11218 passed, 108 skipped, 564 warnings in 74.90s (0:01:14)`，exit 0
 - `uv run ruff check app/gateway/routers/video_gen.py app/gateway/video_gen/service.py <改动的测试文件>` → `All checks passed!`；pre-commit（`ruff lint` / `ruff format` / `gitleaks`）→ Passed
-- 根目录 `make check` → exit 0（backend ruff 通过；frontend eslint `✖ 120 problems (0 errors, 120 warnings)`，warning 为存量；prettier `All matched files use Prettier code style!`；knip 通过；i18n `829 个叶子全活`；docs convention OK）
+- 评审第 1 轮 RED（修复前，7 条守卫用例）`pytest tests/test_frame_id_addressing.py tests/test_preview_frame_identity.py` → `7 failed, 17 passed`：上传 dirty `[('vg_addr', 1)]`、重生在途登记 `frame_index == 1`、dismiss 响应 `{'frame_index': 1}`、重生画面描述上下文读到 `prev: '旁白1'`、批量重试 `KeyError: 'preview_state'`（什么都不写）、dirty `add_dirty_frame('pv_id', 1)`
+- 评审第 1 轮修复后同两个文件 + 另两个身份文件 → `45 passed`；加上旧分镜 PUT 与 `op_ids` 兜底两条守卫后的定向运行 → `41 passed`（`test_frame_id_addressing.py` + `test_video_gen_edit_effectiveness.py`）
+- 评审第 1 轮修复后的第一遍全量 `cd backend && make test` → `23 failed, 11202 passed, 108 skipped`：23 条全在 6 个文件，都是夹具不带帧 id、桩 service 没有 `_frame_ids_ready`（三个同步写入口改走补 id 快照的连带）→ 入口改成「缺 id 才补齐」、夹具落盘补 id 后逐文件重跑 `OK FILES: 8 / FAILED FILES: 0`
+- 评审第 1 轮修复后的后端全量 `cd backend && make test` → `11227 passed, 108 skipped, 564 warnings in 85.69s (0:01:25)`，exit 0
+- 根目录 `make check` → exit 0（backend ruff 通过；frontend eslint `✖ 120 problems (0 errors, 120 warnings)`，warning 为存量；prettier `All matched files use Prettier code style!`；knip 通过；i18n `829 个叶子全活`；docs convention OK）；评审第 1 轮修复后重跑 → 同样 exit 0（ruff `1384 files already formatted`）
 - `python3 scripts/check_docs_convention.py` → `OK 仓库治理约定全过（docs 命名/位置/月度归档/根目录白名单/CLAUDE 指针/测试落位/plan 状态头/backend/docs 形态/二进制禁区门禁/禁区规则镜像一致性）`
 
 ## 旧前端套件（兼容判据）
@@ -138,6 +161,29 @@ PR1b 不改前端，CI 不触发前端任务（同 PR1a 的口径）；前端目
 
 与 PR1a 合入前的结果逐项相同；前端套件 mock 了全部后端 API，证明的是「前端一行不改照常自洽」，协议层面的兼容由后端用例钉住：不带头照常受理（`test_requests_without_frame_id_keep_index_semantics`、`test_preview_without_frame_id_still_works_and_gets_frame_id`、`test_dismiss_without_frame_id_keeps_index_semantics`），响应仍带 `started_at`、仍写 `*_state_at`。
 
+## 评审处置
+
+规则：第 1 轮的发现处置；第 2 轮起仅 `high` 必修，`medium` 顺手修或登记 backlog，`low` 登记；处置全部留痕（PR 评论或 backlog）。
+
+**第 1 轮**（head `375a701d`，CI 三项 pass：`backend-unit-tests` 5m03s / `quick-checks` 23s / `review` 3m03s）：`OpenCodeReview found 12 issue(s)`——3 条 `high`、3 条 `medium`、6 条 `low`，**全部修复**。三条 high 都是真缺陷，各立守卫用例。
+
+| # | 严重度 | 位置 | 发现 | 处置 |
+|---|---|---|---|---|
+| 1 | high | `routers/video_gen.py` 重生入口 | `int(frame.get("index") or frame_index)`：帧在盘上第 0 位时 0 被当假值，回落到过期页面的路径 index；随后传给重生后台（pending / dirty / 文件名） | **修**：统一 `_disk_index`（显式 `isinstance` 判断），全文件 9 处同款写法一并替换（含预览入口、批量 `_one`、上传 updater、dismiss）。守卫 `test_regen_background_uses_disk_index_when_frame_is_now_first`，变异 M16 |
+| 2 | high | `routers/video_gen.py` dismiss | 同款写法：`_cleanup_regen_orphans(task_dir, _cur)` 会去清**另一帧**的孤儿文件，响应镜号也错 | **修**（同上）。守卫 `test_dismiss_cleans_orphans_of_disk_index_when_frame_is_now_first` |
+| 3 | high | `service.py` 提交 updater | 终态守卫②对批量预览的误杀：帧上带旧轮残留的 `preview_op_id` 且无图时，批量重试在提交处被当成「被更新的一轮取代」——付费图被删、错误也不写，这一帧永远出不了图 | **修**：守卫②改成「不等于本轮且那一轮仍在途（running、未过 10 分钟折算线）才不写」。守卫 2 条：单帧预览失败后批量重试出图；崩溃滞留的 running 批量重试出图。变异 M17。与计划 D5 字面的偏差见「与计划的偏差」⑫ |
+| 4 | medium | `routers/video_gen.py` 上传入口（及重生画面描述、重排） | 受理快照直接读盘、未经 `_frame_ids_ready`：旧分镜（无 id）时 `_fid` 为 None，在途检查永不命中、updater 退回按位置定位 | **修**：上传 / PUT 帧 / 重生画面描述三个入口改走 `_write_entry_snapshot`（缺 id 才补齐，已齐不进 service）。重排入口不改——它按 id 找被移动帧的那一步本来就在 updater 内、补齐之后。守卫 `test_put_frame_on_legacy_storyboard_writes_by_id_after_migration`，变异 M19 |
+| 5 | medium | `routers/video_gen.py` 上传 updater | `applied_index[0] = int(_f.get("index") or frame_index)`：index 0 回落，dirty 打到错误的镜号 | **修**（`_disk_index`）。守卫 `test_upload_dirty_uses_disk_index_when_frame_is_now_first` |
+| 6 | medium | `service.py` `_generate_frame_preview` 末尾 | `add_dirty_frame` 用进并发闸时的 index 快照；生成期间帧表变过就标到邻帧 | **修**：updater 成功分支记下提交时的 index，用它标 dirty。守卫 `test_preview_dirty_marks_commit_time_index`，变异 M18 |
+| 7 | low | 预览入口 L2809 | `index or frame_index` 同款（只影响校验文案与日志） | **修**（`_disk_index`） |
+| 8 | low | PUT 帧 L2032 | 旧分镜时 `_frame_id` 为 None，D3 的保护静默失效 | **修**（同 #4） |
+| 9 | low | `service.py` 批量配音 | `op_ids[_fid]` 裸取：帧表被入口快照之外的写入整表替换时 KeyError，整批连同已成功帧的收尾一起失败 | **修**：`op_ids.get(_fid)` 缺键兜底生成并记日志。守卫 `test_t6f_batch_audio_tolerates_frame_id_missing_from_op_snapshot`，变异 M20 |
+| 10 | low | `service.py` `_frame_index_of` / 闸内重读 | `int(frame.get("index") or 0)`：index 缺失时静默回退 0，dirty 标到第 0 帧 | **修**：`_required_index` 缺整数 index 即抛 `FrameGoneError` |
+| 11 | low | 重生 / dismiss / 批量配音入口 | 改用 `_frame_ids_ready` 后读盘失败的异常口径与修前「不可读 → 404」不一致 | **修**：`except (OSError, ValueError)`（`JSONDecodeError` 是 `ValueError` 子类） |
+| 12 | low | PUT 帧 `_target_in` 的无 id 回落 | 按列表下标定位与受理时的 `resolve_frame` 口径不一 | **修**：无 id 时先按 `index` 键定位，对不上再退回列表下标 |
+
+第 1 轮没有需要登记 backlog 的婉拒项。
+
 ## 未验证边界
 
 - **未部署、未调用付费 API、未跑 live**。Provider 一律是桩并断言 `generate_image` 调用次数。
@@ -145,4 +191,5 @@ PR1b 不改前端，CI 不触发前端任务（同 PR1a 的口径）；前端目
 - **单 Gateway 进程前提**不变：在途登记仍在进程内。
 - **regenerate 入口的窄窗口行为变化**：任务级管线「启动中」时由放行变 409（偏差 ④）。
 - **旧前端兼容的证据形态同 PR1a**：CI 对不改前端的 PR 不触发前端任务；前端目录与基准逐哈希相同（`git rev-parse HEAD:frontend 5522128e:frontend` → 都是 `b06784d21de462c3fcb688249d20f0a1810a247f`），本地套件结果见下方「旧前端套件」。
+- **「仍在途」的判据用了既有的 10 分钟折算线**：守卫②区分「被更新的一轮取代」与「帧上残留的旧 op_id」靠的是帧状态 running 且未过折算线（`_frame_state_is_stale`），没有新增时间戳比较。一轮合法地跑超过 10 分钟时，并发的批量结果可以先提交、随后被这一轮覆盖——两份都是同一帧的图，不产生跨帧写入。
 - **PR1a 遗留**：PR #99 评审 low 发现 1（`write_storyboard_file` 未做 tmp+rename、不持写锁）仍待 Task 6 登记 backlog。
