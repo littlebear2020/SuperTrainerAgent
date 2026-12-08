@@ -238,6 +238,13 @@ export function ConsoleCapabilitiesPanel({
     formSession.current += 1;
     setEditing(next);
   };
+  // 正在编辑的就是当前系统默认（列表里读到的，不看草稿）
+  const isCurrentDefault =
+    isLlm &&
+    editingId !== "new" &&
+    bindings.some(
+      (binding) => binding.id === editingId && binding.is_system_default,
+    );
   const closeForm = () => openForm(null);
 
   // 版本冲突（409）后刷新列表：否则列表里还是旧 version，用户再点一次还是 409
@@ -268,8 +275,11 @@ export function ConsoleCapabilitiesPanel({
       upstream_model: draft.upstreamModel.trim(),
       params,
       visible_to_users: isLlm ? false : draft.visibleToUsers,
-      // 系统默认必须是一条启用的绑定（后端会拒「停用的默认」）：表单里关掉「启用」时默认位不随保存提交
-      is_system_default: isLlm && draft.systemDefault && draft.enabled,
+      // 系统默认必须是一条启用的绑定（后端会拒「停用的默认」）：表单里关掉「启用」时默认位不随保存提交。
+      // 已经是默认的那条恒为 true：后端不允许直接摘掉默认（要先把默认改到另一条启用的绑定），
+      // 表单里能取消勾选的话，取消再保存只会让整次保存连同其他修改一起被拒
+      is_system_default:
+        isLlm && (isCurrentDefault || (draft.systemDefault && draft.enabled)),
       fallback_binding_id:
         isLlm && draft.fallbackBindingId ? draft.fallbackBindingId : null,
     };
@@ -624,10 +634,10 @@ export function ConsoleCapabilitiesPanel({
             )}
             {isLlm && (
               <McToggle
-                checked={draft.systemDefault}
+                checked={isCurrentDefault || draft.systemDefault}
                 onChange={(systemDefault) => updateDraft({ systemDefault })}
                 label={c.mcSystemDefault}
-                disabled={!draft.enabled}
+                disabled={isCurrentDefault || !draft.enabled}
                 testId="mc-binding-default-input"
               />
             )}
