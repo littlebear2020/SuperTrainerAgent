@@ -112,6 +112,23 @@ def test_write_storyboard_file_assigns_missing_ids(tmp_path: Path):
     assert len(set(ids)) == 2 and all(_ID_RE.fullmatch(i) for i in ids), ids
 
 
+def test_write_storyboard_file_keeps_ids_across_rewrites(tmp_path: Path):
+    """同一个内存 Storyboard 写盘两次（直渲路径：草稿期早写 + 渲染后终写）id 不变——
+    变了的话早写之后拿到的 id 在终写后全部失效。"""
+    sb = Storyboard(
+        title="t",
+        config=StoryboardConfig(video_type="ai_image", width=720, height=1280),
+        frames=[StoryboardFrame(index=0, narration="旁白0")],
+    )
+    path = tmp_path / "storyboard.json"
+    write_storyboard_file(path, sb)
+    first = json.loads(path.read_text(encoding="utf-8"))["frames"][0]["id"]
+    write_storyboard_file(path, sb)
+    second = json.loads(path.read_text(encoding="utf-8"))["frames"][0]["id"]
+    assert first and _ID_RE.fullmatch(first)
+    assert second == first, f"同一对象二次落盘 id 漂移：{first} → {second}"
+
+
 @pytest.mark.asyncio
 async def test_update_storyboard_migrates_ids_before_updater(tmp_path):
     """updater 内部读到的每帧都已有 id（存量旧分镜的第一次写入即补齐）。"""
@@ -282,3 +299,24 @@ def test_get_storyboard_does_not_write_while_composing(tmp_path):
     assert spy.await_count == 0
     assert sb_path.read_bytes() == before_bytes, "composing 期 GET 不得写盘"
     assert all("id" not in f for f in resp.json()["frames"]), "composing 期原样返回（可缺 id）"
+
+
+def test_get_storyboard_does_not_write_while_task_pipeline_active(tmp_path):
+    """状态仍是可编辑态、但任务级管线已启动未登记完成的窗口（重新合成刚过预检）——同样只读，
+    此刻写盘会与管线自己的写入打架。"""
+    client, task_dir, svc = _get_app(tmp_path, status="draft")
+    sb_path = task_dir / "storyboard.json"
+    sb_path.write_text(json.dumps(_legacy_sb(2), ensure_ascii=False), encoding="utf-8")
+    before_bytes = sb_path.read_bytes()
+    # 未完成的后台任务（_task_level_pipeline_active 只看 done()）
+    svc._active_tasks["vg_get"] = SimpleNamespace(done=lambda: False)
+
+    spy = AsyncMock(wraps=svc._update_storyboard)
+    with patch.object(svc, "_update_storyboard", spy):
+        resp = client.get("/api/video/tasks/vg_get/storyboard")
+    svc._active_tasks.pop("vg_get", None)
+
+    assert resp.status_code == 200, resp.text
+    assert spy.await_count == 0, "任务级管线在途时 GET 不得写盘"
+    assert sb_path.read_bytes() == before_bytes
+    assert all("id" not in f for f in resp.json()["frames"])
