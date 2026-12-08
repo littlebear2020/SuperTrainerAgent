@@ -78,6 +78,10 @@ export interface MockStoryboardFrame {
   preview_state_at?: string | null;
   preview_op_id?: string | null;
   preview_round?: number | null;
+  /** 帧身份计划 PR5（协议 §3.1）：最近一轮重生的身份与模式（批量配音逐帧开轮，mode 记 audio_only）。 */
+  regen_op_id?: string | null;
+  regen_round?: number | null;
+  regen_mode?: "all" | "audio_only" | "visual_only" | null;
 }
 
 /** 单镜重生脚本化终态（PR3）：由用例排队，mock 在轮询 N 次后落到帧上。 */
@@ -87,7 +91,8 @@ export interface MockRegenOutcome {
   regen_failed_stage?: "visual" | "tts" | "srt" | null;
   /** done 缺省 true（画面已提交、写新路径）；传 false = 只重生了配音（画面路径/URL 不变）。 */
   visual_committed?: boolean | null;
-  /** 落终态前先让 GET storyboard 返回一次「迟到的上一轮 done」（regen_state_at 早于 started_at）。 */
+  /** 落终态前先让 GET storyboard 返回一次「迟到的、本轮开轮之前的画面」：上一轮的 done（带上一轮的 op / round）
+   *  或空闲态。前端按帧上的 op 判结案，必须忽略它。 */
   staleDoneFirst?: boolean;
   /** 受理后第几次 storyboard GET 落终态（缺省 2）。 */
   afterPolls?: number;
@@ -148,11 +153,27 @@ export interface MockVideoAPI {
   readonly projectRequests: RecordedRequest[];
   /** POST /tasks/{id}/frames/{i}/regenerate（付费重生——零请求断言用）。 */
   readonly regenerateRequests: RecordedRequest[];
+  /** 同一批 regenerate 请求的身份（帧身份计划 PR5）：所带的 X-Frame-Id、Idempotency-Key（= 本次点击的 op id）与模式。 */
+  readonly frameRegenRequests: {
+    method: string;
+    url: string;
+    frameId: string | null;
+    opId: string | null;
+    mode: string;
+  }[];
+  /** 每次 regenerate 202 响应体里服务端给的那一轮（status / op_id / round / mode）。 */
+  readonly frameRegenResponses: {
+    status: string;
+    op_id: string;
+    round: number | null;
+    mode?: string;
+  }[];
   /** GET /tasks/{id}/frames/{i}/visual（缩略图请求记录——非目标零新增请求断言用，2026-12-03 分镜画面隔离）。 */
   readonly visualRequests: RecordedRequest[];
   /** PR3：POST /frames/{i}/regenerate/dismiss（放弃重生）记录。 */
   readonly dismissRequests: RecordedRequest[];
-  /** PR3：排队一次重生终态（mock 在轮询中落到帧上，驱动 running→done/error）。 */
+  /** PR3：排队一次重生终态（mock 在轮询中落到帧上，驱动 running→done/error）。按路径 index 找到那一帧后以帧 id 记账，
+   *  只落在正在 running 的那一帧上——受理前的轮询不消费；夹具直接播种的 running 帧同样会被消费。 */
   queueRegenOutcome(
     taskId: string,
     frameIndex: number,
@@ -173,7 +194,7 @@ export interface MockVideoAPI {
   }[];
   /**
    * 排队一次单帧预览终态（按帧 id：在途期间前面的帧被删也不串）。
-   * `frameId` 须是帧上的 `id`（与受理登记、删帧清理用的 `previewOpKey` 同一口径），否则这一期不会被消费。
+   * `frameId` 须是帧上的 `id`（与受理登记、删帧清理用的 `frameOpKey` 同一口径），否则这一期不会被消费。
    */
   queuePreviewOutcome(
     taskId: string,
@@ -182,6 +203,8 @@ export interface MockVideoAPI {
   ): void;
   /** 下一次 POST preview：mock 照常受理（写 running + 开轮），但响应在代理上丢了（连接重置）。 */
   dropNextPreviewResponse(): void;
+  /** 下一次 POST regenerate：同上——客户端看到网络错误，用同一个 Idempotency-Key 重发。 */
+  dropNextRegenResponse(): void;
   /** PR3：字幕夹具（GET /subtitle 返回；PUT 保存后置锁）。 */
   seedSubtitle(
     taskId: string,
@@ -345,13 +368,17 @@ function parseBody(route: Route): unknown {
 }
 
 /**
- * 单帧预览的在途登记 / 排队终态的键：taskId + 帧 id。受理登记、删帧清理、排队终态三处共用这一份口径——
+ * 单帧操作（预览 / 重生）的在途登记与排队终态的键：taskId + 帧 id。受理登记、删帧清理、排队终态都经这两个函数——
  * 各写各的键会让条目对不上、留下脏在途登记。
  */
-function previewOpKey(taskId: string, frame: MockStoryboardFrame): string {
+function opKey(taskId: string, frameId: string): string {
+  return `${taskId}:${frameId}`;
+}
+
+function frameOpKey(taskId: string, frame: MockStoryboardFrame): string {
   // upsertStoryboard 已给每帧补 id；真缺 id 说明绕过了它，直接报错而不是静默落空
   if (!frame.id) throw new Error("mock 帧缺 id：upsertStoryboard 应已补齐");
-  return `${taskId}:${frame.id}`;
+  return opKey(taskId, frame.id);
 }
 
 /** 与后端入口规则同口径（R-11）：各 mode 覆盖哪些失败阶段（RegenerateFrameRequest.mode 的 Literal 集）。 */
@@ -496,11 +523,40 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
   >();
   let subtitleAssWarning: string | null = null;
   const subtitleSaveRequests: RecordedRequest[] = [];
-  // PR3：排队中的重生终态（按 taskId:frameIndex），每次 storyboard GET 递减 afterPolls
+  // PR3 / 帧身份计划 PR5：排队中的重生终态（键 = taskId + 帧 id，只落在正在 running 的那一帧上），
+  // 每次 storyboard GET 递减 afterPolls
   const regenQueue = new Map<
     string,
     { outcome: MockRegenOutcome; pollsLeft: number; servedStale: boolean }
   >();
+  // 帧身份计划 PR5：单帧重生的在途登记（按 taskId + 帧 id，值 = 那一轮）、请求记录与 202 响应记录
+  const regenInflight = new Map<
+    string,
+    {
+      opId: string;
+      round: number;
+      startedAt: string;
+      aliases: string[];
+      mode: string;
+      /** 本轮开轮之前该帧的重生字段（「迟到的开轮前画面」用它回放；缺的键显式为 undefined）。 */
+      beforeRound: Partial<MockStoryboardFrame>;
+    }
+  >();
+  const frameRegenRequests: {
+    method: string;
+    url: string;
+    frameId: string | null;
+    opId: string | null;
+    mode: string;
+  }[] = [];
+  const frameRegenResponses: {
+    status: string;
+    op_id: string;
+    round: number | null;
+    mode?: string;
+  }[] = [];
+  let dropRegenResponse = false;
+  let regenOpSeq = 0;
   // PR3：重新合成脚本化——composing 后第 N 次 task GET 翻 ready 并更新交付时间、清 dirty
   // 按任务记的重合成脚本（composing 后第 N 次 task GET 翻 ready），多任务互不覆盖
   const pendingRecompose = new Map<string, number>();
@@ -782,43 +838,56 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         if (!storyboard) {
           return json(route, 404, { detail: "Storyboard not found" });
         }
-        // PR3：排队中的重生终态在轮询中落到帧上（含「迟到的上一轮 done」乱序序列）。
-        // 终态同时写回 storyboards 里存的那份（dismiss 端点与后续 GET 看的都是它），
-        // 否则下一次 GET 又把该帧报回 running。
+        // PR3 / 帧身份计划 PR5：排队中的重生终态在轮询中落到帧上（按帧 id：在途期间前面的帧被删也不串），
+        // 含「迟到的开轮前画面」乱序序列。只落在正在 running 的那一帧上——POST 到达前的轮询不得把 pollsLeft
+        // 耗光；夹具直接播种的 running 帧（他标签页 / 批量配音发起）同样会被消费。终态同时写回 storyboards 里
+        // 存的那一份（dismiss 端点与后续 GET 看的都是它），否则下一次 GET 又把该帧报回 running。
         const payload: MockStoryboard = structuredClone(storyboard);
         for (const [key, entry] of regenQueue) {
-          const [qTask, qIdx] = key.split(":");
-          if (qTask !== taskId) continue;
-          const idx = Number(qIdx);
-          const f = payload.frames?.find((fr) => fr.index === idx);
+          if (!key.startsWith(`${taskId}:`)) continue;
+          const frameId = key.slice(taskId.length + 1);
+          const f = payload.frames?.find((fr) => fr.id === frameId);
           if (!f) {
             // 帧已不存在（用例重写了 storyboard）：过期终态直接丢弃，避免之后被意外消费
             regenQueue.delete(key);
+            regenInflight.delete(key);
             continue;
           }
+          if (f.regen_state !== "running") continue;
           if (entry.outcome.staleDoneFirst && !entry.servedStale) {
+            // 只出现在这一次响应里（payload 是克隆，不回写）：回放本轮开轮之前该帧的重生字段——上一轮的
+            // done 带着上一轮的 op / round。夹具播种的 running 帧没有这份快照，退回「不带 op 的旧 done」。
             entry.servedStale = true;
             const base = Date.parse(f.regen_state_at ?? now());
-            Object.assign(f, {
-              regen_state: "done",
-              regen_state_at: new Date(
-                (Number.isNaN(base) ? Date.now() : base) - 60_000,
-              ).toISOString(),
-              regen_error: null,
-              regen_failed_stage: null,
-            });
+            Object.assign(
+              f,
+              regenInflight.get(key)?.beforeRound ?? {
+                regen_state: "done",
+                regen_state_at: new Date(
+                  (Number.isNaN(base) ? Date.now() : base) - 60_000,
+                ).toISOString(),
+                regen_error: null,
+                regen_failed_stage: null,
+                regen_op_id: null,
+                regen_round: null,
+                regen_mode: null,
+              },
+            );
             continue;
           }
           entry.pollsLeft -= 1;
           if (entry.pollsLeft > 0) continue;
           regenQueue.delete(key);
-          Object.assign(f, regenTerminalPatch(idx, entry.outcome, now()));
-          const stored = storyboard.frames?.find((fr) => fr.index === idx);
-          if (stored) Object.assign(stored, f);
+          regenInflight.delete(key);
+          // 帧上的 op / round / mode 不动——终态守卫只认本轮
+          const patch = regenTerminalPatch(f.index, entry.outcome, now());
+          Object.assign(f, patch);
+          const stored = storyboard.frames?.find((fr) => fr.id === frameId);
+          if (stored) Object.assign(stored, patch);
           if (entry.outcome.state === "done") {
             const task = tasks.get(taskId);
-            if (task && !task.dirty_frames?.includes(idx)) {
-              task.dirty_frames = [...(task.dirty_frames ?? []), idx];
+            if (task && !task.dirty_frames?.includes(f.index)) {
+              task.dirty_frames = [...(task.dirty_frames ?? []), f.index];
             }
           }
         }
@@ -944,8 +1013,10 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
             .filter((frame) => frame !== target)
             .map((frame, index) => ({ ...frame, index }));
           // 帧在途中被删：它的在途登记与排队终态一并作废（后端同口径：不写任何状态，删除本轮产物）
-          previewInflight.delete(previewOpKey(taskId, target));
-          previewQueue.delete(previewOpKey(taskId, target));
+          previewInflight.delete(frameOpKey(taskId, target));
+          previewQueue.delete(frameOpKey(taskId, target));
+          regenInflight.delete(frameOpKey(taskId, target));
+          regenQueue.delete(frameOpKey(taskId, target));
         }
         return json(route, 200, { status: "deleted" });
       }
@@ -981,11 +1052,27 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
       ) {
         const body = parseBody(route) as { mode?: string } | undefined;
         regenerateRequests.push({ method, url: path, body });
-        // 与后端 frame regenerate 路由同序：状态门 → storyboard → 帧下标 → 受理
+        const headers = route.request().headers();
+        const key = headers["idempotency-key"];
+        const mode = body?.mode ?? "all";
+        frameRegenRequests.push({
+          method,
+          url: path,
+          frameId: headers["x-frame-id"] ?? null,
+          opId: key ?? null,
+          mode,
+        });
+        // 与后端 frame regenerate 路由同序（帧身份计划 §3.4）：状态门 → Idempotency-Key → storyboard →
+        // 帧（带 X-Frame-Id 按 id 定位）→ 在途登记（replayed / already_running）→ 入口规则 → 开轮写 running + op。
+        // 终态（done / error）由用例 queueRegenOutcome 排队，mock 在轮询中落到帧上。
         if (task.status !== "ready" && task.status !== "failed") {
           return json(route, 409, {
             detail: "Task must be ready or failed to regenerate a frame",
           });
+        }
+        // 与后端同序：key 不合法 → 400（不读盘、不登记）
+        if (key !== undefined && !/^[A-Za-z0-9-]{1,64}$/.test(key)) {
+          return json(route, 400, { detail: "Invalid Idempotency-Key" });
         }
         const storyboard = storyboards.get(taskId);
         if (!storyboard?.frames) {
@@ -997,67 +1084,130 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         if (!Number.isInteger(frameIndex) || frameIndex < 0) {
           return json(route, 422, { detail: "Invalid frame index" });
         }
-        if (!storyboard.frames.some((frame) => frame.index === frameIndex)) {
+        const located = locateFrame(route, storyboard, frameIndex);
+        if (located === "gone") {
+          return json(route, 409, { detail: FRAME_GONE_DETAIL });
+        }
+        if (!located) {
           return json(route, 400, {
             detail: `frame_index ${frameIndex} out of range (0-${
               storyboard.frames.length - 1
             })`,
           });
         }
-        // 与后端路由同口径：在途帧 → already_running（带该帧当前 started_at）；
-        // 否则同步写 running + regen_state_at 并把该时间作为 started_at 返回。
-        // 终态（done / error）由用例 queueRegenOutcome 排队，mock 在轮询中落到帧上。
-        const current = storyboard.frames.find(
-          (frame) => frame.index === frameIndex,
-        );
-        // 与后端入口规则同口径（R-11）：帧有未解决错误阶段时，不覆盖该阶段的操作不得启动——
-        // 同步 409、不改状态、不登记在途（文案同 _regen_entry_block_message）
-        const mode = body?.mode ?? "all";
-        const covers = REGEN_STAGE_COVERS[mode];
+        const frame = located;
         // 与后端 RegenerateFrameRequest.mode（Literal）同口径：非法 mode 422
+        const covers = REGEN_STAGE_COVERS[mode];
         if (!covers) {
           return json(route, 422, { detail: `Invalid mode: ${mode}` });
         }
-        // 与后端同序：在途检查先于入口规则（覆盖操作运行中再点 → already_running，不 409）
-        if (current?.regen_state === "running" && current.regen_state_at) {
-          return json(route, 202, {
-            status: "already_running",
-            started_at: current.regen_state_at,
-          });
-        }
+        const respond = (response: {
+          status: string;
+          op_id: string;
+          round: number | null;
+          started_at: string | null;
+          mode?: string;
+        }) => {
+          frameRegenResponses.push(response);
+          return json(route, 202, response);
+        };
+        // 与后端入口规则同口径（R-11）：帧有未解决错误阶段时，不覆盖该阶段的操作不得启动——
+        // 同步 409、不改状态、不登记在途（文案同 _regen_entry_block_message）。
+        // 在途帧按它的快照判，排在重放判定之前（与后端同序）。
         const unresolved =
-          current?.regen_state === "error" && current.regen_failed_stage
-            ? current.regen_failed_stage
+          frame.regen_state === "error" && frame.regen_failed_stage
+            ? frame.regen_failed_stage
             : null;
-        if (unresolved && !covers.includes(unresolved)) {
+        const blocked = unresolved && !covers.includes(unresolved);
+        if (blocked) {
           return json(route, 409, {
             detail:
               unresolved === "visual"
-                ? `第 ${frameIndex + 1} 镜画面重生失败未解决，请先重试画面或放弃重生、沿用旧画面`
-                : `第 ${frameIndex + 1} 镜配音/字幕重生失败未解决，请先重配配音`,
+                ? `第 ${frame.index + 1} 镜画面重生失败未解决，请先重试画面或放弃重生、沿用旧画面`
+                : `第 ${frame.index + 1} 镜配音/字幕重生失败未解决，请先重配配音`,
           });
         }
-        // 新请求开启新一轮：该帧上一轮尚未被消费的排队终态作废（否则首次 GET 会把旧终态落到新 running 上）
-        regenQueue.delete(`${taskId}:${frameIndex}`);
+        const inflightKey = frameOpKey(taskId, frame);
+        const entry = regenInflight.get(inflightKey);
+        if (entry) {
+          // 同一个 key（或记进 aliases 的 key）→ replayed，不开新轮；别的 key → 加入在途的那一轮
+          //（op_id / round / mode 取自在途条目；批量配音那一轮 round 为 null 的形态见后端 _join_or_replay）
+          if (key && (entry.opId === key || entry.aliases.includes(key))) {
+            return respond({
+              status: "replayed",
+              op_id: entry.opId,
+              round: entry.round,
+              started_at: entry.startedAt,
+              mode: entry.mode,
+            });
+          }
+          if (key && !entry.aliases.includes(key)) entry.aliases.push(key);
+          return respond({
+            status: "already_running",
+            op_id: entry.opId,
+            round: entry.round,
+            started_at: entry.startedAt,
+            mode: entry.mode,
+          });
+        }
+        // 没有在途条目，但帧上记着这个 key 的那一轮（已结束）→ replayed
+        if (key && frame.regen_op_id === key) {
+          return respond({
+            status: "replayed",
+            op_id: key,
+            round: frame.regen_round ?? null,
+            started_at: frame.regen_state_at ?? null,
+            ...(frame.regen_mode ? { mode: frame.regen_mode } : {}),
+          });
+        }
+        // 开轮：与后端 begin_round 同一落盘——running + op_id + round（旧值 + 1）+ mode；画面模式同次写
+        // visual_committed=false（audio_only 不动它）。不清 regen_error / regen_failed_stage（覆盖操作
+        // 运行中旧错误原样保留，done 时才清）。
+        const round = (frame.regen_round ?? 0) + 1;
+        const opId = key ?? `mock-op-${(regenOpSeq += 1)}`;
         const startedAt = now();
-        // 与后端 _set_regen_state(running) 同口径：刷新 regen_state_at、写 visual_committed，
-        // **不清** regen_error / regen_failed_stage（覆盖操作运行中旧错误原样保留，done 时才清）
-        storyboard.frames = storyboard.frames.map((frame) =>
-          frame.index === frameIndex
-            ? {
-                ...frame,
-                regen_state: "running" as const,
-                regen_state_at: startedAt,
-                visual_committed:
-                  mode === "audio_only" ? frame.visual_committed : false,
-              }
-            : frame,
-        );
-        return json(route, 202, {
-          status: "started",
+        regenInflight.set(inflightKey, {
+          opId,
+          round,
+          startedAt,
+          aliases: [],
           mode,
-          started_at: startedAt,
+          beforeRound: {
+            regen_state: frame.regen_state,
+            regen_state_at: frame.regen_state_at,
+            regen_error: frame.regen_error,
+            regen_failed_stage: frame.regen_failed_stage,
+            visual_committed: frame.visual_committed,
+            regen_op_id: frame.regen_op_id,
+            regen_round: frame.regen_round,
+            regen_mode: frame.regen_mode,
+          },
         });
+        Object.assign(frame, {
+          regen_state: "running" as const,
+          regen_state_at: startedAt,
+          visual_committed:
+            mode === "audio_only" ? frame.visual_committed : false,
+          regen_op_id: opId,
+          regen_round: round,
+          regen_mode: mode as "all" | "audio_only" | "visual_only",
+        });
+        // 受理处不清排队终态：用例可以在 POST 之前就 queueRegenOutcome（消费只认正在 running 的帧，见 GET storyboard）；
+        // 帧被删时统一作废（见 DELETE 分支）
+        const response = {
+          status: "started" as const,
+          op_id: opId,
+          round,
+          started_at: startedAt,
+          mode,
+        };
+        if (dropRegenResponse) {
+          // 用例脚本：服务端已受理，但响应在代理上丢了——客户端看到网络错误，用同一个 key 重发
+          dropRegenResponse = false;
+          frameRegenResponses.push(response);
+          return route.abort("connectionreset");
+        }
+        return respond(response);
       }
 
       // 帧身份计划 PR4：单帧预览——与后端 preview_frame_visual 同序的最小实现（协议 §3.3 / §3.4）：
@@ -1101,7 +1251,7 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         if (!frame || !(frame.image_prompt ?? "").trim()) {
           return json(route, 400, { detail: "Frame is not previewable" });
         }
-        const inflightKey = previewOpKey(taskId, frame);
+        const inflightKey = frameOpKey(taskId, frame);
         const entry = previewInflight.get(inflightKey);
         if (entry) {
           const accepted = (status: "replayed" | "already_running") => {
@@ -1274,8 +1424,9 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
               }
             : f,
         );
-        // 放弃后帧回到干净状态：尚未消费的排队终态作废
-        regenQueue.delete(`${taskId}:${frame.index}`);
+        // 放弃后帧回到干净状态：在途登记与尚未消费的排队终态作废（帧上的 op / round 不动，同后端 dismiss）
+        regenInflight.delete(frameOpKey(taskId, frame));
+        regenQueue.delete(frameOpKey(taskId, frame));
         return json(route, 200, {
           status: "dismissed",
           frame_index: frame.index,
@@ -1404,17 +1555,30 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
     dismissRequests,
     bulkDisableRequests,
     taskDetailRequests,
+    frameRegenRequests,
+    frameRegenResponses,
     queueRegenOutcome(taskId, frameIndex, outcome) {
-      regenQueue.set(`${taskId}:${frameIndex}`, {
+      const frame = storyboards
+        .get(taskId)
+        ?.frames?.find((fr) => fr.index === frameIndex);
+      if (!frame?.id) {
+        throw new Error(
+          `queueRegenOutcome：任务 ${taskId} 的盘面上没有第 ${frameIndex + 1} 镜`,
+        );
+      }
+      regenQueue.set(frameOpKey(taskId, frame), {
         outcome,
         pollsLeft: outcome.afterPolls ?? 2,
         servedStale: false,
       });
     },
+    dropNextRegenResponse() {
+      dropRegenResponse = true;
+    },
     framePreviewRequests,
     framePreviewResponses,
     queuePreviewOutcome(taskId, frameId, outcome) {
-      previewQueue.set(`${taskId}:${frameId}`, {
+      previewQueue.set(opKey(taskId, frameId), {
         outcome,
         pollsLeft: outcome.afterPolls ?? 2,
       });
