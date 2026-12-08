@@ -1,9 +1,9 @@
 """360 语音合成（``POST /v1/audio/stream_speech``，Bearer，SSE）：每条事件带一段 base64 音频与字级时间戳。
 
 绑定：``upstream_model`` = 音色 id（如 ``zh_female_vv_uranus_bigtts``）；合成模型是参数 ``model``
-（留空用 ``volcengine/seed-tts-2.0``）。语速：调用方给什么就传什么 ``speed_ratio``，默认 1.0 时不下发——
-文档的请求示例里没有这个字段，默认路径上只发文档写明的参数。绑定自己的 ``speed_ratio`` 是音色的
-展示属性，不参与合成（任务语速才是生效的那个）。
+（留空用 ``volcengine/seed-tts-2.0``）。语速：调用方给什么就传什么 ``speed_ratio``，只有 1.0（或没给）时不下发——
+文档的请求示例里没有这个字段，默认路径上只发文档写明的参数；0.0 这样的坏值不在这里悄悄吞掉，原样交给上游
+报参数错误。绑定自己的 ``speed_ratio`` 是音色的展示属性，不参与合成（任务语速才是生效的那个）。
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ class TTS360Adapter(Adapter):
     async def synthesize(self, text: str, *, speed: float = 1.0, output_format: str = "mp3", section_id: str | None = None, emotion: str | None = None) -> Speech:
         audio_params: dict[str, Any] = {"format": output_format, "sample_rate": SAMPLE_RATE, "enable_timestamp": True}
         req_params: dict[str, Any] = {"text": text, "speaker": self.upstream_model, "audio_params": audio_params, "additions": json.dumps({"disable_markdown_filter": True})}
-        if speed and speed != 1.0:
+        if speed is not None and speed != 1.0:
             req_params["speed_ratio"] = speed
         body = {"model": self.params.get("model") or DEFAULT_MODEL, "response_format": output_format, "extra_body": {"user": {"uid": "deerflow"}, "req_params": req_params}}
 

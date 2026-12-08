@@ -20,14 +20,22 @@ export function mediaTypeLabel(
   c: Translations["console"],
 ): string {
   if (!mediaType) return "—";
-  const labels: Record<string, string> = {
-    image: c.externalCallsTabImage,
-    video: c.externalCallsTabVideo,
-    tts: c.externalCallsTabTts,
-    search: c.externalCallsTabSearch,
-    fetch: c.externalCallsTabFetch,
-    ocr: c.externalCallsTabOcr,
-    asr: c.externalCallsTabAsr,
-  };
-  return labels[mediaType] ?? mediaType;
+  switch (mediaType) {
+    case "image":
+      return c.externalCallsTabImage;
+    case "video":
+      return c.externalCallsTabVideo;
+    case "tts":
+      return c.externalCallsTabTts;
+    case "search":
+      return c.externalCallsTabSearch;
+    case "fetch":
+      return c.externalCallsTabFetch;
+    case "ocr":
+      return c.externalCallsTabOcr;
+    case "asr":
+      return c.externalCallsTabAsr;
+    default:
+      return mediaType;
+  }
 }
