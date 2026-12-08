@@ -20,7 +20,6 @@ from app.gateway.seed import SEED_DIR
 from deerflow.config.acp_config import get_acp_agents
 from deerflow.config.agents_config import list_custom_agents
 from deerflow.config.app_config import AppConfig
-from deerflow.subagents.builtins import BUILTIN_SUBAGENTS
 
 #: 子代理的「跟随父级」哨兵值，不是对某个模型的引用。
 INHERIT = "inherit"
@@ -55,6 +54,22 @@ def _section(config: AppConfig, name: str) -> dict[str, Any]:
     if hasattr(raw, "model_dump"):
         return raw.model_dump()
     return raw if isinstance(raw, dict) else {}
+
+
+def _builtin_subagents() -> dict[str, Any]:
+    """内置子代理定义（代码里的，不在配置文件里）。
+
+    **延迟导入，且先从 ``deerflow.agents`` 这头进。** ``deerflow.subagents`` 与 ``deerflow.agents`` /
+    ``deerflow.tools`` 之间有环状导入：从 ``deerflow.subagents`` 这头先进去，会在 ``task_tool`` 处撞上
+    「partially initialized」。写在本模块的导入期的话，谁先 import 本模块谁踩雷——裸解释器里
+    ``import app.gateway.app`` 会直接失败（测试 conftest 用桩替掉了 ``deerflow.subagents.executor``，
+    把这个问题盖住了）。从 ``deerflow.agents`` 进是已验证可解的入口。
+    """
+    # 第一行只为把环上的模块按能解开的顺序加载完；两行顺序敏感，不要调换
+    import deerflow.agents  # noqa: F401
+    from deerflow.subagents.builtins import BUILTIN_SUBAGENTS
+
+    return BUILTIN_SUBAGENTS
 
 
 def _seed_agent_models(seed_dir: Path | None = None) -> list[tuple[str, str | None]]:
@@ -99,7 +114,7 @@ def find_model_references(model_name: str, config: AppConfig | None = None) -> l
         if model and model != INHERIT and model == model_name:
             refs.append(ModelReference(f"subagents.{agent_name}.model", model_name, "config.yaml subagents 段"))
 
-    for agent_name, spec in sorted(BUILTIN_SUBAGENTS.items()):
+    for agent_name, spec in sorted(_builtin_subagents().items()):
         model = getattr(spec, "model", None)
         if model and model != INHERIT and model == model_name:
             refs.append(ModelReference(f"subagents.builtin.{agent_name}.model", model_name, "内置子代理定义（代码）"))
