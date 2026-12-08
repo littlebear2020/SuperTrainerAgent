@@ -485,7 +485,8 @@ export function McLoadError({
 }
 
 /**
- * 两个面板共用的顶部提醒：运行时名册此刻读的是哪里、首次导入留下的提醒、未定价的绑定。
+ * 两个面板共用的顶部提醒：运行时名册此刻读的是哪里、最近一次构建有没有失败、
+ * 首次导入留下的提醒、物化时跳过了什么、生图 / 生视频是否待重启、未定价的绑定。
  * 这些都是「不提示就会被当成已生效」的事实，所以放在面板最上面而不是折进详情。
  * 名册状态读不到时同样要说话：否则「降级中」的红条会跟着请求一起消失，管理员以为一切正常。
  */
@@ -502,6 +503,17 @@ export function ModelConfigNotices({
   const registry = registryQuery.data;
   const unpriced = registry?.unpriced_bindings?.length ?? 0;
   const seedWarnings = registry?.seed?.warnings ?? [];
+  const materializeWarnings = registry?.materialize_warnings ?? [];
+  const registryError = registry?.registry_error ?? null;
+  const degraded = registry?.registry_source === "yaml-degraded";
+  // 降级横幅自己带原因；其余情况下带着失败 = 上一份名册还在服务，但库里的新改动没进去。
+  const stale = registryError !== null && registry != null && !degraded;
+  const reason =
+    registryError === null ? null : (
+      <p className="text-muted-foreground mt-1">
+        {c.mcRegistryErrorDetail(registryError)}
+      </p>
+    );
 
   return (
     <div className="flex flex-col gap-2" data-testid="mc-notices">
@@ -520,12 +532,13 @@ export function ModelConfigNotices({
             {c.retry}
           </Button>
         </div>
-      ) : registry?.registry_source === "yaml-degraded" ? (
+      ) : degraded ? (
         <div
           data-testid="mc-notice-degraded"
           className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs"
         >
-          {c.mcSourceDegraded}
+          <p>{c.mcSourceDegraded}</p>
+          {reason}
         </div>
       ) : registry?.registry_source === "yaml" ? (
         <div
@@ -542,6 +555,38 @@ export function ModelConfigNotices({
           {c.mcRegistryLive}
         </div>
       ) : null}
+      {stale && (
+        <div
+          data-testid="mc-notice-stale"
+          className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
+        >
+          <p>{c.mcRegistryStale}</p>
+          {reason}
+        </div>
+      )}
+      {registry?.media_restart_pending && (
+        <div
+          data-testid="mc-notice-restart"
+          className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
+        >
+          {c.mcMediaRestartPending}
+        </div>
+      )}
+      {materializeWarnings.length > 0 && (
+        <div
+          data-testid="mc-notice-materialize"
+          className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
+        >
+          <p className="font-medium">
+            {c.mcMaterializeWarnings(materializeWarnings.length)}
+          </p>
+          <ul className="text-muted-foreground list-disc pl-4">
+            {materializeWarnings.map((warning, index) => (
+              <li key={`${index}-${warning}`}>{warning}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       {seedWarnings.length > 0 && (
         <div
           data-testid="mc-notice-seed-warnings"

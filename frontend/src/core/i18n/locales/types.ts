@@ -258,6 +258,8 @@ export interface Translations {
     mcFieldDefault: string;
     mcHiddenFromUsers: string;
     mcMasterKeyMissing: string;
+    mcMaterializeWarnings: (count: number) => string;
+    mcMediaRestartPending: string;
     mcMoveDown: string;
     mcMoveUp: string;
     mcName: string;
@@ -284,7 +286,9 @@ export interface Translations {
     mcProbeStatusUnverified: string;
     mcProtocolFamily: string;
     mcRegistryError: string;
+    mcRegistryErrorDetail: (error: string) => string;
     mcRegistryLive: string;
+    mcRegistryStale: string;
     mcRestartRequired: string;
     mcSave: string;
     mcSaveError: string;

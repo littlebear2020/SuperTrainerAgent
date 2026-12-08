@@ -303,6 +303,10 @@ export const enUS: Translations = {
     mcHiddenFromUsers: "Internal only",
     mcMasterKeyMissing:
       "CREDENTIAL_ENCRYPTION_KEY is not configured, so encrypted credentials cannot be saved. Use an env reference instead.",
+    mcMaterializeWarnings: (count: number) =>
+      `${count} binding(s) did not make it into the runtime roster:`,
+    mcMediaRestartPending:
+      "Changes to image / video generation are saved and take effect after the gateway restarts.",
     mcMoveDown: "Move down",
     mcMoveUp: "Move up",
     mcName: "Name",
@@ -333,6 +337,9 @@ export const enUS: Translations = {
     mcProtocolFamily: "Protocol family",
     mcRegistryError:
       "Could not read the runtime registry status: it is unknown whether the runtime is reading the database or the config.yaml baseline. Please retry.",
+    mcRegistryErrorDetail: (error: string) => `Reason: ${error}`,
+    mcRegistryStale:
+      "Roster changes in the database have not taken effect: the last build failed and the runtime is still on the previous roster. Fix the cause and save once to recover.",
     mcRegistryLive:
       "Runtime reads the database: everything except image / video takes effect within about 3 seconds.",
     mcRestartRequired: "Restart required",
@@ -350,11 +357,11 @@ export const enUS: Translations = {
       "Export this channel's credential under an env name skills recognise (the vendor used inside a skill is decided by the skill)",
     mcSortOrder: "Sort order",
     mcSourceDegraded:
-      "The model registry could not be built from the database; the runtime is using the config.yaml baseline. It retries automatically and this notice clears once it succeeds.",
+      "The model registry could not be built from the database; the runtime is using the config.yaml baseline. Fix the problem below and save once to recover; transient faults such as an unreachable database are retried automatically.",
     mcSourceEncrypted: "Encrypted",
     mcSourceEnv: "env reference",
     mcSourceYamlNotice:
-      "The runtime roster currently comes from config.yaml: changes made here do not affect the runtime yet.",
+      "The runtime roster currently comes from config.yaml (MODEL_REGISTRY_SOURCE=yaml on the deployment side, or no database attached): changes made here do not affect the runtime.",
     mcSystemDefault: "System default",
     mcUnavailable: "No longer available",
     mcUnpriced: "Unpriced",

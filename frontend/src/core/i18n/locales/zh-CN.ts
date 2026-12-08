@@ -293,6 +293,8 @@ export const zhCN: Translations = {
     mcHiddenFromUsers: "仅内部",
     mcMasterKeyMissing:
       "未配置 CREDENTIAL_ENCRYPTION_KEY，无法保存加密凭据；可改用 env 引用。",
+    mcMaterializeWarnings: (count: number) => `${count} 条绑定没进运行时名册：`,
+    mcMediaRestartPending: "生图 / 生视频的改动已保存，重启网关后才生效。",
     mcMoveDown: "下移",
     mcMoveUp: "上移",
     mcName: "名称",
@@ -323,6 +325,9 @@ export const zhCN: Translations = {
     mcProtocolFamily: "协议族",
     mcRegistryError:
       "运行时名册状态读取失败：无法确认运行时此刻读的是库还是 config.yaml 基线。请重试。",
+    mcRegistryErrorDetail: (error: string) => `原因：${error}`,
+    mcRegistryStale:
+      "库里的名册有改动没生效：最近一次构建失败，运行时仍在用上一份名册；修好后再保存一次即恢复。",
     mcRegistryLive: "运行时读库：除生图 / 生视频外的能力，改完约 3 秒内生效。",
     mcRestartRequired: "待重启",
     mcSave: "保存",
@@ -336,11 +341,11 @@ export const zhCN: Translations = {
     mcSkillExports: "把凭据导出为技能认得的 env 名（技能内的供应商由技能决定）",
     mcSortOrder: "排序",
     mcSourceDegraded:
-      "库里的模型名册构建失败，运行时正在用 config.yaml 基线；后续会自动重试，成功后此提示消失。",
+      "库里的模型名册构建失败，运行时正在用 config.yaml 基线。修好下面的问题后保存一次即恢复；数据库连不上这类临时故障会自动重试。",
     mcSourceEncrypted: "加密",
     mcSourceEnv: "env 引用",
     mcSourceYamlNotice:
-      "运行时名册当前来自 config.yaml：这里的改动暂不作用于运行时。",
+      "运行时名册当前读 config.yaml（部署侧设置了 MODEL_REGISTRY_SOURCE=yaml，或没有接数据库）：这里的改动不作用于运行时。",
     mcSystemDefault: "系统默认",
     mcUnavailable: "已不可用",
     mcUnpriced: "未定价",
