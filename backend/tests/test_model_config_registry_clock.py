@@ -186,6 +186,32 @@ async def test_first_build_failure_degrades_explicitly_and_self_heals(db, clock_
 
 
 @pytest.mark.asyncio
+async def test_the_admin_facing_failure_reason_is_one_capped_line(db, clock_app, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """管理页只拿到异常的首行（截到 200 字）：驱动异常的正文常带 SQL 片段与库地址，原文只留在日志里。"""
+    store = ModelConfigStore(db)
+    config = await _seeded(store, {"models": [_model("m-a", "up-a")]})
+    set_app_config(config)
+    sql = "[SQL: SELECT model_registry_meta.key FROM model_registry_meta]"
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("unable to open database file\n" + sql + "\n(Background on this error at: https://sqlalche.me/e/20/e3q8)")
+
+    monkeypatch.setattr(clock, "build_registry_snapshot", broken)
+    with caplog.at_level(logging.ERROR, logger="app.gateway.model_config.registry_clock"):
+        await clock.start_registry_clock(clock_app, config)
+
+    reason = clock.registry_status()["registry_error"]
+    assert reason == "RuntimeError: unable to open database file"
+    assert "[SQL:" not in reason
+    assert any(sql in record.getMessage() for record in caplog.records), "排查用的原文留在日志里"
+
+    # 单行但超长（例如把整条报文回显进消息的驱动）：同样截断
+    clock._record_failure("build_failed", "RuntimeError: " + "y" * 500)
+    capped = clock.registry_status()["registry_error"]
+    assert len(capped) <= 200 and capped.endswith("…"), "单行超长也要截断"
+
+
+@pytest.mark.asyncio
 async def test_later_build_failure_keeps_the_previous_snapshot_and_surfaces_the_error(db, clock_app, fast_poll: None, monkeypatch: pytest.MonkeyPatch) -> None:
     """已经有一份成功的快照时重建失败：继续服务它（不回退 yaml），把原因摆到管理页；同一个版本戳不反复重试。"""
     store = ModelConfigStore(db)
