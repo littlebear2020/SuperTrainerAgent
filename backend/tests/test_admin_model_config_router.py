@@ -362,6 +362,28 @@ async def test_audit_rows_never_contain_secret_or_ciphertext(db, master_key: str
     assert any(change.get("secret_last4") == [None, "****" + secret[-4:]] for change in masked), "审计只记掩码 + 末四位"
 
 
+async def test_logs_never_contain_secret_or_ciphertext(db, master_key: str, upstream: _Upstream, caplog: pytest.LogCaptureFixture) -> None:
+    """凭据新增 / 轮换 / 改名 / 删除与探针全流程里，应用日志（INFO 及以上）不出现明文或密文。
+
+    边界：DEBUG 级的 SQL echo 会打印绑定参数（密文）——那是 SQLAlchemy / aiosqlite 的框架行为，
+    对所有表一视同仁，不属于应用日志；本断言钉的是 INFO 及以上。
+    """
+    secret = "fake-" + pysecrets.token_hex(12)
+    with caplog.at_level("INFO"):
+        with _client() as client:
+            channel = _channel(client)
+            first = client.post(f"/api/admin/model-channels/{channel['id']}/credentials", json={"source": "encrypted", "secret": secret}).json()
+            client.post(f"/api/admin/model-channels/{channel['id']}/credentials", json={"source": "encrypted", "secret": "fake-" + pysecrets.token_hex(12)})
+            assert client.post(f"/api/admin/model-channels/{channel['id']}/probe").status_code == 200
+            client.patch(f"/api/admin/model-channels/{channel['id']}/credentials/{first['id']}", json={"version": first["version"], "label": "改名"})
+            client.delete(f"/api/admin/model-channels/{channel['id']}/credentials/{first['id']}")
+    assert any(record.name == "app.gateway.routers.admin_model_config" for record in caplog.records), "探针留一行应用日志"
+    dumped = "\n".join(f"{record.name}: {record.getMessage()}" for record in caplog.records)
+    assert secret not in dumped
+    for row in await _rows(ModelChannelCredentialRow):
+        assert row.secret_enc not in dumped
+
+
 # ---------------------------------------------------------------------------
 # 绑定
 # ---------------------------------------------------------------------------
