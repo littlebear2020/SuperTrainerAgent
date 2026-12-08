@@ -96,12 +96,16 @@ async def test_probe_cooldown_is_ten_seconds_per_channel(store: ModelConfigStore
     await store.check_probe_allowed(other["id"], now=110.0)  # 另一渠道互不影响
 
 
-async def test_probe_cooldown_lives_in_process(store: ModelConfigStore, db) -> None:
-    """冷却放进程内 dict：换一个 store 实例（等价于重启）即清零。"""
-    channel = await _channel(store)
-    await store.check_probe_allowed(channel["id"], now=100.0)
-    await ModelConfigStore(db).check_probe_allowed(channel["id"], now=100.5)
-    assert store_mod.PROBE_COOLDOWN_SECONDS == 10.0
+async def test_probe_cooldown_is_per_process_not_per_store(db) -> None:
+    """冷却放**进程内** dict：router 每个请求新建一个 store，冷却必须跨实例共享，否则永远拦不住。"""
+    channel = await _channel(ModelConfigStore(db))
+    await ModelConfigStore(db).check_probe_allowed(channel["id"], now=100.0)
+    with pytest.raises(ModelConfigError) as exc:
+        await ModelConfigStore(db).check_probe_allowed(channel["id"], now=100.5)  # 另一个实例仍被拦
+    assert (exc.value.status, exc.value.code) == (429, "probe_cooldown")
+
+    store_mod.reset_probe_cooldowns()  # 进程重启的等价物
+    await ModelConfigStore(db).check_probe_allowed(channel["id"], now=100.6)
 
 
 async def test_probe_daily_limit_counts_todays_audit_rows(store: ModelConfigStore) -> None:

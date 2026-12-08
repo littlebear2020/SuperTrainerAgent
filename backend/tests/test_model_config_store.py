@@ -70,6 +70,12 @@ async def _llm(store: ModelConfigStore, channel: dict, name: str, model: str, **
     return await store.create_binding(channel_id=channel["id"], capability="llm", name=name, upstream_model=model, **kw)
 
 
+async def _park_default(store: ModelConfigStore) -> dict:
+    """在另一个渠道上先放一条默认绑定：首条启用的对话模型绑定会自动成为系统默认，
+    测试「停用非默认绑定」的用例要先把默认位占掉。"""
+    return await _llm(store, await _channel(store, "park"), "sys", "up-sys")
+
+
 # ---------------------------------------------------------------------------
 # 渠道
 # ---------------------------------------------------------------------------
@@ -279,6 +285,7 @@ async def test_system_default_only_for_llm_and_unique(store: ModelConfigStore) -
 async def test_llm_name_and_model_unique_across_channels(store: ModelConfigStore) -> None:
     one = await _channel(store, "one")
     two = await _channel(store, "two")
+    await _park_default(store)
     await _llm(store, one, "shared", "up-1")
     with pytest.raises(Conflict) as name:
         await _llm(store, two, "shared", "up-2")
@@ -287,7 +294,8 @@ async def test_llm_name_and_model_unique_across_channels(store: ModelConfigStore
         await _llm(store, two, "other", "up-1")
     assert model.value.code == "model_taken"
     # 停用的绑定同样占着名字：名册以库为准，改用重新启用而不是重建
-    await store.update_binding((await store.list_bindings("llm"))[0]["id"], version=1, patch={"enabled": False})
+    shared = next(binding for binding in await store.list_bindings("llm") if binding["name"] == "shared")
+    await store.update_binding(shared["id"], version=shared["version"], patch={"enabled": False})
     with pytest.raises(Conflict):
         await _llm(store, two, "shared", "up-9")
 
@@ -383,6 +391,20 @@ async def test_binding_update_validates_like_create(store: ModelConfigStore) -> 
     assert b["name"] == "b"
 
 
+@pytest.mark.asyncio
+async def test_first_enabled_llm_binding_becomes_system_default(store: ModelConfigStore) -> None:
+    """只要还有启用的对话模型，就恰好有一条系统默认：没有默认时第一条启用的绑定自动顶上。"""
+    channel = await _channel(store)
+    off = await _llm(store, channel, "off", "up-off", enabled=False)
+    assert off["is_system_default"] is False, "停用的绑定不当默认"
+    first = await _llm(store, channel, "a", "up-a")
+    second = await _llm(store, channel, "b", "up-b")
+    assert first["is_system_default"] is True and second["is_system_default"] is False
+    assert [binding["name"] for binding in await store.list_bindings("llm") if binding["is_system_default"]] == ["a"]
+    created = [row["changes"] for row in await store.list_audit() if row["action"] == "binding.create"]
+    assert [change["is_system_default"][1] for change in created[::-1]] == [False, True, False], "审计记下「这条是作为系统默认建出来的」"
+
+
 # ---------------------------------------------------------------------------
 # 停用守卫
 # ---------------------------------------------------------------------------
@@ -390,6 +412,7 @@ async def test_binding_update_validates_like_create(store: ModelConfigStore) -> 
 
 @pytest.mark.asyncio
 async def test_disable_referenced_model_is_rejected_with_reference_points(store: ModelConfigStore) -> None:
+    await _park_default(store)
     channel = await _channel(store)
     binding = await _llm(store, channel, "m-a", "up-a")
     config = _config(mode_defaults={"flash": "m-a"}, summarization={"model_name": "m-a"})
@@ -440,6 +463,7 @@ async def test_disabling_fallback_target_needs_confirmation(store: ModelConfigSt
 
 @pytest.mark.asyncio
 async def test_channel_disable_guards_referenced_llm_bindings(store: ModelConfigStore) -> None:
+    await _park_default(store)  # 默认绑定位在别的渠道，否则先撞「系统默认不能停用」
     channel = await _channel(store)
     await _llm(store, channel, "m-a", "up-a")
     with pytest.raises(InvalidInput) as exc:
@@ -447,8 +471,8 @@ async def test_channel_disable_guards_referenced_llm_bindings(store: ModelConfig
     assert exc.value.code == "model_referenced"
     off = await store.update_channel(channel["id"], version=channel["version"], patch={"enabled": False}, config=_config(memory={"model_name": "m-b"}))
     assert off["enabled"] is False
-    listed = (await store.list_bindings("llm"))[0]
-    assert listed["channel_enabled"] is False and listed["enabled"] is True
+    listed = next(binding for binding in await store.list_bindings("llm") if binding["name"] == "m-a")
+    assert listed["channel_enabled"] is False and listed["enabled"] is True, "停用渠道不动绑定的 enabled 位"
 
 
 # ---------------------------------------------------------------------------
@@ -521,13 +545,14 @@ async def test_audit_rows_record_field_level_changes(store: ModelConfigStore, mo
     from deerflow.persistence.model_channel.model import ModelConfigAuditRow
 
     monkeypatch.setenv("MC_KEY", "fake-audit-key-7777")
+    await _park_default(store)  # 默认绑定位在别的渠道，否则停用渠道先撞「系统默认不能停用」
     channel = await _channel(store, "360", preset="qihu")
     await store.add_credential(channel["id"], source="env", env_var="MC_KEY")
     binding = await _llm(store, channel, "a", "up-a")
     await store.update_channel(channel["id"], version=channel["version"], patch={"enabled": False})
-    rows = await _rows(ModelConfigAuditRow)
+    rows = [row for row in await _rows(ModelConfigAuditRow) if row.channel_id == channel["id"]]
     actions = [row.action for row in rows]
-    assert actions[:3] == ["channel.create", "credential.create", "binding.create"]
+    assert actions == ["channel.create", "credential.create", "binding.create", "channel.disable"]
     channel_create = rows[0]
     assert channel_create.actor == ADMIN and channel_create.object_type == "channel" and channel_create.channel_id == channel["id"]
     assert channel_create.changes_json["name"] == [None, "360"]

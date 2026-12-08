@@ -1,0 +1,218 @@
+"""探针：用渠道自己的凭据打一次上游，确认「连通 / 鉴权」，或最小地真调一次。
+
+两档：
+
+- ``connect``：只打一个不出钱的只读端点（对话 = ``GET /models``）；
+- ``generate``：发一次最小的计费请求（对话 = 1 个 output token），按 ``model_pricing`` 估一笔花费。
+
+结论落绑定的 ``probe_status`` 与审计表（``store.record_probe``），**不写** ``external_api_calls``。
+
+每个协议族注册一个 prober（``PROBERS``）；adapter 分批落地，哪一批落地就注册哪一批。没注册的协议族
+显式回 ``probe_unsupported``——**不做**「随便 GET 一下 base_url」的通用兜底：不同网关对裸路径的响应
+形态各异，一个 404 既可能是密钥错也可能是路径不存在，探出红灯会比不探更误导管理员。
+
+错误信息里可能回显鉴权头（有些网关把收到的 token 原样写进 4xx 的 body），所以落库与回响应前都过
+``scrub`` + 把 ``Bearer …`` / ``Authorization`` 形态的片段掩掉。
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
+from typing import Any
+
+import httpx
+
+from app.gateway.model_config.errors import InvalidInput
+from app.gateway.model_config.schemas import OPENAI_CHAT
+from app.gateway.model_config.secrets import scrub
+from app.gateway.model_config.store import ResolvedSecret
+
+logger = logging.getLogger(__name__)
+
+TIER_CONNECT = "connect"
+TIER_GENERATE = "generate"
+TIERS: tuple[str, ...] = (TIER_CONNECT, TIER_GENERATE)
+
+CONNECT_TIMEOUT_SECONDS = 10.0
+GENERATE_TIMEOUT_SECONDS = 30.0
+
+#: 上游响应体进错误信息前的截断长度
+_EXCERPT = 200
+_TOKEN_SHAPE = re.compile(r"(?i)\b(bearer)\s+[\w.\-+=/]+")
+
+_transport: httpx.AsyncBaseTransport | None = None  # 测试注入 MockTransport；生产为 None（真实网络）
+
+
+@dataclass(frozen=True)
+class ProbeOutcome:
+    ok: bool
+    http_status: int | None
+    duration_ms: int
+    endpoint: str | None = None
+    error: str | None = None
+    estimated_cost: float | None = None
+
+
+@dataclass(frozen=True)
+class ProbeTarget:
+    channel: dict[str, Any]
+    binding: dict[str, Any] | None
+    secret: ResolvedSecret | None
+    tier: str
+
+
+Prober = Callable[[ProbeTarget], Awaitable[ProbeOutcome]]
+
+
+def auth_headers(channel: dict[str, Any], secret: ResolvedSecret | None) -> dict[str, str]:
+    """按渠道的 ``auth_style`` 摆放凭据：bearer / raw 都走 ``Authorization``，header 用自定义头名，none 不带。"""
+    style = channel.get("auth_style") or "bearer"
+    if style == "none" or secret is None:
+        return {}
+    if style == "header":
+        name = (channel.get("extra_json") or {}).get("auth_header_name")
+        return {str(name): secret.value} if name else {}
+    if style == "raw":
+        return {"Authorization": secret.value}
+    return {"Authorization": f"Bearer {secret.value}"}
+
+
+def _excerpt(text: str | None, secret: str | None) -> str:
+    if not text:
+        return ""
+    flat = " ".join(text.split())[:_EXCERPT]
+    return _TOKEN_SHAPE.sub(r"\1 ***", scrub(flat, [secret]) or "")
+
+
+def _describe(status: int, body: str | None, secret: str | None) -> str | None:
+    excerpt = _excerpt(body, secret)
+    suffix = f"：{excerpt}" if excerpt else ""
+    if status in (401, 403):
+        return f"鉴权失败（HTTP {status}）{suffix}"
+    return f"上游返回 HTTP {status}{suffix}"
+
+
+async def _call(method: str, url: str, *, headers: dict[str, str], timeout: float, payload: dict | None = None, secret: str | None = None) -> tuple[ProbeOutcome, httpx.Response | None]:
+    started = time.monotonic()
+
+    def elapsed() -> int:
+        return int((time.monotonic() - started) * 1000)
+
+    try:
+        async with httpx.AsyncClient(transport=_transport, timeout=timeout) as client:
+            response = await client.request(method, url, headers=headers, json=payload)
+    except httpx.TimeoutException:
+        return ProbeOutcome(False, None, elapsed(), endpoint=url, error=f"连接超时（{timeout:g} 秒内无响应）"), None
+    except httpx.HTTPError as exc:
+        return ProbeOutcome(False, None, elapsed(), endpoint=url, error=f"连接失败：{_excerpt(f'{type(exc).__name__}: {exc}', secret)}"), None
+    ok = 200 <= response.status_code < 300
+    return ProbeOutcome(ok, response.status_code, elapsed(), endpoint=url, error=None if ok else _describe(response.status_code, response.text, secret)), response
+
+
+def _llm_base_url(target: ProbeTarget) -> str:
+    params = (target.binding or {}).get("params") or {}
+    # 绑定参数里的 base_url 覆盖渠道默认端点；留空用渠道的
+    base = str(params.get("base_url") or target.channel.get("base_url") or "").strip().rstrip("/")
+    if not base:
+        raise InvalidInput("missing_base_url", "渠道没有默认端点：请给渠道或绑定填 base_url。")
+    return base
+
+
+async def _price_for(session_factory, binding: dict[str, Any]):
+    """绑定的单价：``model_pricing`` 表（含控制台同一套别名归一）→ 绑定参数里的启动兜底价 → None。"""
+    from app.gateway.routers import console
+
+    price = console._lookup_pricing(await console._build_pricing_map(session_factory), binding["name"])
+    if price is not None:
+        return price
+    raw = (binding.get("params") or {}).get("pricing")
+    if not isinstance(raw, dict) or "input_per_million" not in raw or "output_per_million" not in raw:
+        return None
+    hit = raw.get("input_cache_hit_per_million")
+    try:
+        return console._ModelPricing(float(raw["input_per_million"]), float(raw["output_per_million"]), str(raw.get("currency") or "CNY"), None if hit is None else float(hit))
+    except (TypeError, ValueError):
+        return None
+
+
+async def _generate_cost(session_factory, binding: dict[str, Any], usage: Any) -> float | None:
+    """按响应里的 usage 估一次最小调用的花费；查不到价或上游没回 usage 就是 None（不猜）。"""
+    from app.gateway.routers import console
+
+    price = await _price_for(session_factory, binding)
+    if price is None or not isinstance(usage, dict):
+        return None
+    prompt, completion = usage.get("prompt_tokens"), usage.get("completion_tokens")
+    if not isinstance(prompt, (int, float)) or not isinstance(completion, (int, float)) or isinstance(prompt, bool) or isinstance(completion, bool):
+        return None
+    return console._token_cost(int(prompt), int(completion), price)
+
+
+async def _probe_openai_chat(session_factory, target: ProbeTarget) -> ProbeOutcome:
+    headers = auth_headers(target.channel, target.secret)
+    secret = target.secret.value if target.secret else None
+    base = _llm_base_url(target)
+    if target.tier == TIER_CONNECT:
+        return (await _call("GET", f"{base}/models", headers=headers, timeout=CONNECT_TIMEOUT_SECONDS, secret=secret))[0]
+
+    binding = target.binding or {}
+    # 最小计费请求：一条最短消息 + 1 个 output token。不带绑定的高级参数（思考 / responses 等开关）——
+    # 探针要验的是「这把 key + 这个端点 + 这个 model 能不能调通」
+    payload = {"model": binding["upstream_model"], "messages": [{"role": "user", "content": "ping"}], "max_tokens": 1}
+    outcome, response = await _call("POST", f"{base}/chat/completions", headers=headers, payload=payload, timeout=GENERATE_TIMEOUT_SECONDS, secret=secret)
+    if outcome.ok and response is not None:
+        try:
+            usage = response.json().get("usage")
+        except ValueError:
+            usage = None
+        outcome = replace(outcome, estimated_cost=await _generate_cost(session_factory, binding, usage))
+    return outcome
+
+
+def register_prober(protocol_family: str, prober: Callable[[Any, ProbeTarget], Awaitable[ProbeOutcome]]) -> None:
+    """给协议族登记探针实现（adapter 批次落地时调用）。签名带 session factory：估花费要查价目。"""
+    if protocol_family in PROBERS:
+        raise ValueError(f"protocol family {protocol_family!r} already has a prober")
+    PROBERS[protocol_family] = prober
+
+
+#: 协议族 → 探针实现。批次 1a 只有 OpenAI 兼容对话；360 / DeepSeek / 豆包的 adapter 随各自批次登记。
+PROBERS: dict[str, Callable[[Any, ProbeTarget], Awaitable[ProbeOutcome]]] = {OPENAI_CHAT: _probe_openai_chat}
+
+
+def validate(channel: dict[str, Any], binding: dict[str, Any] | None, secret: ResolvedSecret | None, tier: str) -> None:
+    """探针前的不变量。先于冷却校验执行：被拒的请求不占冷却额度。"""
+    if tier not in TIERS:
+        raise InvalidInput("invalid_tier", "探针档位只能是 connect 或 generate。", details={"tiers": list(TIERS)})
+    family = channel.get("protocol_family")
+    if family not in PROBERS:
+        raise InvalidInput("probe_unsupported", f"协议族 {family!r} 的探针尚未接入。", details={"protocol_family": family, "supported": sorted(PROBERS)})
+    if secret is None and (channel.get("auth_style") or "bearer") != "none":
+        raise InvalidInput("credential_missing", "该渠道没有可用凭据：请先添加一条凭据，或把鉴权方式设为 none。")
+    if binding is None and tier == TIER_GENERATE:
+        raise InvalidInput("tier_needs_binding", "真实生成档要指定一条绑定（渠道级探针只做连通 / 鉴权）。")
+
+
+async def run(session_factory, *, channel: dict[str, Any], binding: dict[str, Any] | None, secret: ResolvedSecret | None, tier: str = TIER_CONNECT) -> ProbeOutcome:
+    validate(channel, binding, secret, tier)
+    return await PROBERS[channel["protocol_family"]](session_factory, ProbeTarget(channel, binding, secret, tier))
+
+
+__all__ = [
+    "CONNECT_TIMEOUT_SECONDS",
+    "GENERATE_TIMEOUT_SECONDS",
+    "PROBERS",
+    "TIER_CONNECT",
+    "TIER_GENERATE",
+    "TIERS",
+    "ProbeOutcome",
+    "ProbeTarget",
+    "auth_headers",
+    "register_prober",
+    "run",
+    "validate",
+]
