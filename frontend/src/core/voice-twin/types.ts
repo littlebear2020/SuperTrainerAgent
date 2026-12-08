@@ -124,6 +124,7 @@ export interface PresetVoice {
 const PROVIDER_LABELS: Record<string, string> = {
   doubao: "豆包 seed-tts-2.0",
   qihu: "360",
+  volcengine: "火山引擎",
 };
 
 /** 渠道的显示名。没登记的渠道显示它的前缀本身：选择器按 `LABELS[provider]` 取值，不能落空。 */

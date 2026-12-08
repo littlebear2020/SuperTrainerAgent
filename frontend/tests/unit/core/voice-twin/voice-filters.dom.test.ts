@@ -187,6 +187,7 @@ describe("渠道音色（名册里上架的 TTS 绑定）", () => {
   it("渠道显示名：登记过的用登记名，没登记的显示前缀本身", () => {
     expect(VOICE_PROVIDER_LABELS.doubao).toBe("豆包 seed-tts-2.0");
     expect(VOICE_PROVIDER_LABELS.qihu).toBe("360");
+    expect(VOICE_PROVIDER_LABELS.volcengine).toBe("火山引擎");
     expect(VOICE_PROVIDER_LABELS["channel-1a2b3c4d"]).toBe("channel-1a2b3c4d");
   });
 });
