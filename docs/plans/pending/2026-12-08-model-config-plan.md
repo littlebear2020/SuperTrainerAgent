@@ -10,7 +10,7 @@
 
 | 批次 | 分支 | 进度 |
 |---|---|---|
-| 1a 底座 | `model-config-1a-foundation` | 已实现（2026-12-09），PR #105 评审中——本地评审与正式评审第 1–2 轮已处置（各 6 条成立已修、各 1 条不成立），待后续轮次与合入；记录见 changelog「批次 1a」 |
+| 1a 底座 | `model-config-1a-foundation` | 已实现（2026-12-09），PR #105 评审中——本地评审与正式评审第 1–3 轮已处置（三轮合计 15 条成立已修、3 条不改并说明、1 条登记 backlog），待合入；记录见 changelog「批次 1a」 |
 | 1b 物化层 | `model-config-1b-materialize`（从 1a 分支开出，1a 合入后 rebase 到 main） | 进行中：① harness 回退包裹（`registry_overlay.py` + factory 一行钩子，18 条用例）已提交；②–⑦ 未完成 |
 | 2 360 adapter + 音色目录 + 媒体类型 | 待开 | 未开始 |
 | 3 DeepSeek adapter | 待开 | 未开始 |

@@ -1,11 +1,11 @@
 # 管理员端「八能力多渠道模型配置」（model-config）changelog
 
-> **状态**：执行中（批次 1a 已实现，PR #105 评审中——正式评审第 1–2 轮已处置；1b / 2 / 3 / 4 未完成。执行计划 `docs/plans/pending/2026-12-08-model-config-plan.md`；未部署、未调用付费 API、未跑 live）。
+> **状态**：执行中（批次 1a 已实现，PR #105 评审中——正式评审第 1–3 轮已处置；1b / 2 / 3 / 4 未完成。执行计划 `docs/plans/pending/2026-12-08-model-config-plan.md`；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：
 > - 做了什么：模型渠道 / 渠道凭据 / 能力绑定三张表（外加审计、baseline、版本戳表）与幂等迁移；store / secrets / 引用点枚举 / 探针 / 首启 seed；管理员 API 19 个端点；控制台「模型渠道」「能力配置」两个管理员页签。
 > - 关键决策：不提供硬删（DELETE = 停用）；首条启用的对话模型绑定自动成为系统默认；探针不写成本账本、10 秒冷却挂进程；参数表单由后端导出的 JSON Schema 驱动。
 > - 影响面：**零运行时影响**——名册仍读 `config.yaml`，库里的绑定要到批次 1b（物化层）才作用于运行时；面板顶部据 `registry_source` 明示这一点。
-> - 验证：后端 220 条 + 前端 84 条定向用例；全量门禁与各轮评审处置（本地评审、PR 正式评审第 1–2 轮）见「验收记录」与对应小节；本批付费调用 0 笔。
+> - 验证：后端 221 条 + 前端 85 条定向用例；全量门禁与各轮评审处置（本地评审、PR 正式评审第 1–3 轮）见「验收记录」与对应小节；本批付费调用 0 笔。
 
 ## 批次 1a：底座
 
@@ -93,6 +93,7 @@
 23. **探针每日上限按 UTC 日界计**：审计行的 `created_at` 按 UTC 墙钟落库；日界取本地零点的话，SQLite 下比较用的墙钟会错出一个时区（Postgres 下又是另一个答案）。「今天」在管理台里没有承诺本地日，统一 UTC 最简单，两种后端等价。
 24. **能力面板的表单带会话号**：「保存后探活」是建 → 探 → 启用的异步链，回调回来时管理员可能已切到别的能力、开了另一张表单。每次打开 / 关闭表单会话号 +1，回调只关自己那张表单，请求本身照常走完（绑定不会因为切了页签停在停用）。渠道面板没有异步链（一步一个请求），未做同样处理，登记 backlog。
 25. **端点缺失是输入错误，不是探活失败**：渠道与绑定都没填 `base_url` 时探针回 422 `missing_base_url`，在冷却校验之前拒绝——不占冷却额度、不落探活结论。`ModelConfigError` 一律不在探针入口被兜底吞掉。
+26. **探活落结论不抬绑定的乐观锁版本戳**：探活写的是它自己的三列（`probe_status` / `probe_at` / `last_probe_error`），是系统写入而不是管理员的编辑。「保存后探活 → 通过才启用」拿的是创建时返回的 `version`，探活若 +1，这条三步都成功的流程合起来必然 409（评审第 3 轮抓到的真缺陷）。管理员的 PATCH 不碰探活列，两边互不覆盖。
 
 ### 与计划的偏差
 
@@ -176,6 +177,22 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 
 对应提交：`292e9441`（后端两条）、`516cd15b`（前端五处）。
 
+### 正式评审第 3 轮处置（PR #105，2026-12-09）
+
+第 3 轮是评审轮次上限：按约定只有 `high` 必修，其余便宜的顺手修、否则登记 backlog 并留处置评论。这一轮 5 条意见里有 1 条真缺陷、2 条便宜的小改、2 条不改。
+
+| 意见 | 位置 | 核实 | 处置 |
+|---|---|---|---|
+| **「保存后探活 → 启用」必然 409**：探活落库时 `_touch` 把绑定版本 +1，前端拿创建时返回的 version 去启用一定撞乐观锁——探活通过的绑定反而永远停在停用 | `store.py` `record_probe` | **成立，真缺陷**。复现：HTTP 级走完「建（停用）→ 探活通过 → 用创建时的 version 启用」，回 `409 version_conflict, current_version: 2`。既有的 `record_probe` 用例还把「探活 +1 版本」钉成了预期行为；DOM 测试打桩了 API、路由测试逐端点测，都没有覆盖这条跨请求的流程 | 探活结论不再抬版本戳（决定 26）；补一条 HTTP 级的三步流程用例 |
+| 新建渠道时 `protocol_family` 初值是空串，受控下拉显示的是第一项：不动下拉直接保存会被 422 拒绝 | `console-channels-panel.tsx` | 成立（复现：提交体 `protocol_family: ""`） | 新建时把协议族初始化为第一个可用项（走同一套「单预设自动选中」逻辑） |
+| 前端密钥段集合与后端 `_SECRET_SEGMENTS` 不一致：少 `private_key`，多按 `-` 分段 | `schema-form.ts` | 成立：`private_key` 前端放行、后端 422；`access-key` 前端拦、后端放 | 段集合与分段规则（只按 `_`）与后端对齐，注释标明两端同步 |
+| `refs._builtin_subagents` 的延迟导入没有像 `list_custom_agents` 那样兜底：导入失败会让停用操作 500 | `refs.py` | 现象成立，**不建议按意见改** | 不改。这是引用守卫：导入失败时静默跳过「内置子代理」这一个引用面，等于放行一次有害的停用，比 500 更糟。导入顺序本身有子进程裸导入的守卫用例（`test_gateway_imports_in_a_bare_interpreter`）钉着；`list_custom_agents` 的兜底针对的是 agents 目录缺失 / 配置损坏这类环境问题，与代码里的环状导入不是一回事 |
+| `sort_order` 非法输入被 `Number(...) || 0` 静默归零 | `console-channels-panel.tsx` | 成立，低优先级 | 未修，登记 backlog |
+
+**这一轮暴露的测试盲区**：面板的 DOM 测试把 API 整个打桩，路由测试逐端点断言，二者之间「前端拿着上一步的返回值走下一步」的契约没人守。这条流程改用 HTTP 级的三步用例守住；其余跨请求流程（探活不通过 → 手动启用、改名 → 重排）没有同类风险：它们每一步都从列表重取 version。
+
+对应提交：`1b5b7ed9`（后端探活版本戳）、`3520c836`（前端两条）。
+
 ### RED 清单
 
 - 迁移 / schemas / secrets / refs / store / seed / 路由：先写用例、确认红了再实现。路由测试首跑是收集错误（模块尚不存在），实现后转绿（现 67 条）。
@@ -186,6 +203,7 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 - 未能严格先红的：前端 schema-form 逻辑与 API 层的用例和实现是同批写成、同批跑绿；没有留下红的证据。
 - 正式评审第 1 轮：后端新增 4 条、前端新增 8 条用例。seed 两条红的时候分别抛 `UNIQUE constraint failed: model_registry_baseline.name` 与 `UNIQUE constraint failed: capability_bindings.channel_id, capability_bindings.upstream_model`；把分渠道扩到三个注册名后又红了一次（同一个唯一索引，`if` 只够两个）；前端 7 条 DOM 用例首跑全红，断言失败原因逐条对得上意见（`expected false to be true` ×4、`expected 'openai_chat' to be 'sse_tts'`、PATCH 体缺 `enabled: false`）。「PATCH 清空参数」那条前端单测是钉现状的守卫，本来就把绿（对应的整体替换行为早有后端用例）。
 - 正式评审第 2 轮：后端新增 4 条、前端新增 6 条用例，首跑全红。后端 `DID NOT RAISE` ×3 + `assert (200 == 422)`（响应体里是 `探针执行失败：InvalidInput: 渠道没有默认端点…`）；其中日上限那条是在 `TZ=Asia/Shanghai` 下红的，印证了时区分析。前端 6 条的断言失败逐条对得上意见（`toast.success` 未调用、表单没关、别的能力的表单被关、按钮未禁用、`description` 丢失）。
+- 正式评审第 3 轮：后端新增 1 条、前端新增 2 条用例，首跑全红。三步流程那条红的时候回的是 `409 version_conflict`（`current_version: 2`）；新建渠道那条提交体里是 `protocol_family: ""`；密钥段那条红在 `access-key: expected true to be false`。
 
 ## 验收记录
 
@@ -239,6 +257,14 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 - 既有控制台套件 `tests/unit/core/console` + `tests/unit/components/workspace/console` → `Test Files 17 passed (17)` / `Tests 204 passed (204)`
 - 前端全量 `cd frontend && pnpm exec vitest run` → `Test Files 336 passed (336)` / `Tests 2825 passed (2825)`
 - 根 `make check` → 退出码 0：eslint `✖ 120 problems (0 errors, 120 warnings)`（warning 数与处置前相同）、`All matched files use Prettier code style!`、knip 无未用导出、`i18n key 存活检测通过：928 个叶子全活。`（+1：`mcEnableFailedKeptDisabled`）、`OK 仓库治理约定全过`。第一次跑是退出码 2：新写的测试里三处 `expect(…), "说明"` 是逗号表达式（`no-unused-expressions`），解构丢弃 `anyOf` 多了一条 warning——都已改掉
+**正式评审第 3 轮处置之后重跑**（2026-12-09）
+
+- 后端定向 router + store + probe_and_seed + refs 四套合跑 → `149 passed`（router 72）
+- 后端全量 `cd backend && make test` → `11465 passed, 105 skipped, 636 warnings in 76.11s (0:01:16)`，退出码 0
+- 前端定向 `console-model-config.dom.test.tsx` + `model-config-schema-form.test.ts` → `Tests 72 passed (72)`（DOM 49、schema-form 23）
+- 既有控制台套件 `tests/unit/core/console` + `tests/unit/components/workspace/console` → `Test Files 17 passed (17)` / `Tests 205 passed (205)`
+- 前端全量 `cd frontend && pnpm exec vitest run` → `Test Files 336 passed (336)` / `Tests 2826 passed (2826)`
+- 根 `make check` → 退出码 0：eslint `✖ 120 problems (0 errors, 120 warnings)`（warning 数不变）、prettier clean、knip 无未用导出、`i18n key 存活检测通过：928 个叶子全活。`、`OK 仓库治理约定全过`
 
 付费调用 → 0 笔
 
