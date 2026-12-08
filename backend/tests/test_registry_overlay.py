@@ -39,6 +39,7 @@ from deerflow.config.app_config import (
 )
 from deerflow.config.model_config import ModelConfig
 from deerflow.config.sandbox_config import SandboxConfig
+from deerflow.models import factory
 from deerflow.models.factory import create_chat_model
 
 # ---------------------------------------------------------------------------
@@ -406,6 +407,47 @@ def test_a_fallback_from_another_tool_wire_family_is_not_wrapped(scripted_model_
     assert not isinstance(model, ro.FallbackChatModel), "工具线上形态不同：不包装"
     assert type(model).__name__ == "ChatOpenAI"
     assert "不启用回退" in caplog.text
+
+
+def test_an_incompatible_fallback_is_judged_before_it_is_built(scripted_model_module, clean_overlay, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    """工具线上形态按类路径就判得出「不同」：这种回退不必建出来——它建不起来的时候，会先记一条误导性的
+    「回退模型构建失败」，然后才是「形态不同」。"""
+    built: list[str | None] = []
+    real = factory.create_chat_model
+
+    def spy(name=None, *args, **kwargs):
+        built.append(name)
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr(factory, "create_chat_model", spy)
+    ro.set_fallback_resolver(lambda name: {"primary": "backup"}.get(name))
+    config = _config(ModelConfig(name="primary", use="langchain_openai:ChatOpenAI", model="gpt-x", api_key="sk-fake-1"), _model("backup", replies=["备用"]))
+
+    with caplog.at_level("WARNING"):
+        model = create_chat_model("primary", app_config=config)
+
+    assert not isinstance(model, ro.FallbackChatModel)
+    assert built == [], "形态不同的回退没有被建出来"
+    assert "不启用回退" in caplog.text and "构建失败" not in caplog.text
+
+
+def test_the_fallback_model_is_not_built_with_tracing_callbacks(scripted_model_module, clean_overlay, monkeypatch: pytest.MonkeyPatch) -> None:
+    """包裹层只调回退模型的私有钩子：挂在它实例上的 tracing 回调永远不触发，建它的时候不必再挂一遍。"""
+    tracing: list[bool] = []
+    real = factory.create_chat_model
+
+    def spy(name=None, *args, attach_tracing=True, **kwargs):
+        tracing.append(attach_tracing)
+        return real(name, *args, attach_tracing=attach_tracing, **kwargs)
+
+    monkeypatch.setattr(factory, "create_chat_model", spy)
+    ro.set_fallback_resolver(lambda name: {"primary": "backup"}.get(name))
+    config = _config(_model("primary"), _model("backup", replies=["备用"]))
+
+    model = create_chat_model("primary", app_config=config, attach_tracing=True)
+
+    assert isinstance(model, ro.FallbackChatModel)
+    assert tracing == [False], "回退模型不挂 tracing（主模型不经过这个 spy，它照常挂）"
 
 
 def test_openai_family_fallbacks_across_different_classes_are_still_wrapped(scripted_model_module, clean_overlay) -> None:
