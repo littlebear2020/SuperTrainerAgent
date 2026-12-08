@@ -193,7 +193,7 @@ async def test_record_probe_updates_binding_and_writes_audit_only(store: ModelCo
     assert ok_row["changes"] == {"probe_status": [None, "pass"]}
     after = await store.get_binding(binding["id"])
     assert after["probe_status"] == "pass" and after["probe_at"] and after["last_probe_error"] is None
-    assert after["version"] == binding["version"] + 1
+    assert after["version"] == binding["version"], "探活结论是系统写入，不抬绑定的乐观锁版本戳——否则「保存后探活 → 启用」必然 409"
 
     secret = "sk-live-" + pysecrets.token_hex(6)
     await store.record_probe(channel_id=channel["id"], binding_id=binding["id"], ok=False, error=f"401 invalid api key: {secret}", http_status=401, duration_ms=80, secrets=[secret])
