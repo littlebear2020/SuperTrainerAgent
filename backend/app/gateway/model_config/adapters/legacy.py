@@ -5,23 +5,31 @@
   （``JINA_API_KEY`` / ``INFOQUEST_API_KEY``）——绑定上的凭据只用来判断「这条绑定算不算配好了」，
   不传给它们（既有的工具不收这个参数，本期不改 ``deerflow/community``）。
 - 火山 openspeech TTS：与静态目录音色同一个客户端，只是用绑定自己的凭据、报绑定自己的音色——
-  目录外的 speaker 也能以渠道音色的身份上架。
+  目录外的 speaker 也能以渠道音色的身份上架。客户端抛的是它自己的异常（``DoubaoTTSHTTPError`` /
+  ``RuntimeError`` / 传输层错误），这里翻成 ``AdapterError``，重试口径与原豆包路径的
+  ``_is_retryable_doubao_error`` 一致——不翻的话 ``tts_bridge`` 的重试环兜不住它（音色属于渠道，
+  这条路径只有这一处重试）。
 
 既有工具把异常吞掉、回一个「错误形态」的输出（DuckDuckGo 回 ``{"error": …}``，Reader 回 ``Error: …``）。
 这里把它们翻成 ``AdapterError(retryable=True)``：既然分不清是网络、限流还是别的，就交给下一条绑定。
+adapter 只抛 ``AdapterError``：包裹的客户端冒出来的别的异常也在这里归一，不让它以原始形态穿出分发层。
 """
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import json
 from typing import Any
+
+import httpx
 
 from app.gateway.model_config.adapters.base import Adapter, AdapterError, FetchResult, SearchItem, SearchResult, Speech
 from app.gateway.model_config.adapters.registry import register
 from app.gateway.model_config.schemas import DDG_SEARCH, OPENSPEECH_TTS, READER_FETCH
 
 _EXCERPT = 200
+_TIMEOUTS = (httpx.TimeoutException, asyncio.TimeoutError)
 
 
 def _existing_tool(module: str, name: str) -> Any:
@@ -73,9 +81,23 @@ class VolcengineTTSAdapter(Adapter):
     self_records_ledger = True
 
     async def synthesize(self, text: str, *, speed: float = 1.0, output_format: str = "mp3", section_id: str | None = None, emotion: str | None = None) -> Speech:
-        from app.gateway.voice_twin.doubao_tts_client import DoubaoTTSClient
+        from app.gateway.voice_twin._retry import TRANSPORT_TTS_ERRORS
+        from app.gateway.voice_twin.doubao_tts_client import DoubaoTTSClient, DoubaoTTSHTTPError
 
-        audio, words = await DoubaoTTSClient(access_key=self.api_key).synthesize_sse_with_timestamps(speaker=self.upstream_model, text=text, output_format=output_format, speed_ratio=speed, section_id=section_id, emotion=emotion)
+        try:
+            audio, words = await DoubaoTTSClient(access_key=self.api_key).synthesize_sse_with_timestamps(speaker=self.upstream_model, text=text, output_format=output_format, speed_ratio=speed, section_id=section_id, emotion=emotion)
+        except DoubaoTTSHTTPError as exc:
+            # 与原豆包路径同一个口径：429 / 5xx 值得再试，其余 4xx（鉴权 / 配置）不试
+            raise AdapterError(self._excerpt(str(exc)), status_code=exc.status_code, retryable=exc.status_code == 429 or exc.status_code >= 500) from exc
+        except TRANSPORT_TTS_ERRORS as exc:
+            timed_out = isinstance(exc, _TIMEOUTS)
+            raise AdapterError(f"连接{'超时' if timed_out else '中断'}：{type(exc).__name__}", status_code=504 if timed_out else 502, retryable=True) from exc
+        except RuntimeError as exc:
+            # 上游在 SSE 里报的错（会话失败 / 错误码 / 没有音频）：原路径同样不重试
+            raise AdapterError(self._excerpt(str(exc))) from exc
+        except Exception as exc:
+            # 客户端的别的失败（解码不了的音频片段之类）：分不清是不是偶发，按「值得再试」处理，但不以原始形态穿出
+            raise AdapterError(f"语音合成失败：{type(exc).__name__}: {self._excerpt(str(exc))}", status_code=502, retryable=True) from exc
         return Speech(audio=audio, audio_format=output_format, words=tuple(words))
 
 
