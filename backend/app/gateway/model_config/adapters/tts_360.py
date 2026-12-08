@@ -1,0 +1,65 @@
+"""360 语音合成（``POST /v1/audio/stream_speech``，Bearer，SSE）：每条事件带一段 base64 音频与字级时间戳。
+
+绑定：``upstream_model`` = 音色 id（如 ``zh_female_vv_uranus_bigtts``）；合成模型是参数 ``model``
+（留空用 ``volcengine/seed-tts-2.0``）。语速：调用方给什么就传什么 ``speed_ratio``，默认 1.0 时不下发——
+文档的请求示例里没有这个字段，默认路径上只发文档写明的参数。绑定自己的 ``speed_ratio`` 是音色的
+展示属性，不参与合成（任务语速才是生效的那个）。
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+from typing import Any
+
+from app.gateway.model_config.adapters.base import Adapter, AdapterError, Speech
+from app.gateway.model_config.adapters.registry import register
+from app.gateway.model_config.schemas import SSE_TTS
+
+_PATH = "/audio/stream_speech"
+DEFAULT_MODEL = "volcengine/seed-tts-2.0"
+SAMPLE_RATE = 24000
+
+
+class TTS360Adapter(Adapter):
+    timeout_seconds = 120.0
+
+    def _headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
+
+    async def synthesize(self, text: str, *, speed: float = 1.0, output_format: str = "mp3", section_id: str | None = None, emotion: str | None = None) -> Speech:
+        audio_params: dict[str, Any] = {"format": output_format, "sample_rate": SAMPLE_RATE, "enable_timestamp": True}
+        req_params: dict[str, Any] = {"text": text, "speaker": self.upstream_model, "audio_params": audio_params, "additions": json.dumps({"disable_markdown_filter": True})}
+        if speed and speed != 1.0:
+            req_params["speed_ratio"] = speed
+        body = {"model": self.params.get("model") or DEFAULT_MODEL, "response_format": output_format, "extra_body": {"user": {"uid": "deerflow"}, "req_params": req_params}}
+
+        chunks: list[bytes] = []
+        words: list[dict[str, Any]] = []
+
+        async def on_event(event: dict[str, Any]) -> None:
+            code = event.get("code")
+            if code not in (None, 0):
+                raise AdapterError(f"语音合成返回错误 {code}：{self._excerpt(str(event.get('message', '')))}")
+            data = event.get("data")
+            if isinstance(data, str) and data:
+                chunks.append(base64.b64decode(data))
+            sentence = event.get("sentence")
+            for word in (sentence.get("words") or []) if isinstance(sentence, dict) else []:
+                if isinstance(word, dict) and word.get("word"):
+                    words.append({"word": str(word["word"]), "startTime": _seconds(word.get("startTime")), "endTime": _seconds(word.get("endTime")), "confidence": word.get("confidence")})
+
+        await self._stream_sse(self.base_url + _PATH, headers=self._headers(), json_body=body, on_event=on_event, timeout=self.timeout_seconds)
+        if not chunks:
+            raise AdapterError("语音合成没有返回音频。", status_code=502, retryable=True)
+        return Speech(audio=b"".join(chunks), audio_format=output_format, words=tuple(words))
+
+
+def _seconds(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+register(SSE_TTS, "qihu", TTS360Adapter)
