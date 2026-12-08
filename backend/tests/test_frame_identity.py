@@ -208,6 +208,27 @@ async def test_split_frames_persist_non_null_ids(tmp_path):
     assert parent_id not in ids, "子帧不继承父帧 id"
 
 
+@pytest.mark.asyncio
+async def test_split_frames_keep_ids_across_pipeline_rewrites(tmp_path):
+    """拆帧落盘后，同一条管线后续的整文件写盘不得给子帧重新分配 id（PR #99 评审第 2 轮）：拆帧的 _persist
+    把子帧 id 回填内存对象，后面 write_storyboard_file 原样复用。"""
+    svc = _make_service(tmp_path)
+    sb_path = tmp_path / "storyboard.json"
+    raw = _legacy_sb(1)
+    raw["frames"][0]["narration"] = _LONG
+    raw["frames"][0]["id"] = "a" * 32
+    sb_path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    sb = Storyboard.from_dict(raw)
+
+    await svc._split_long_narration_frames(sb, tmp_path)
+    first = [f["id"] for f in json.loads(sb_path.read_text(encoding="utf-8"))["frames"]]
+    assert [f.id for f in sb.frames] == first, "子帧 id 须回填内存对象"
+
+    write_storyboard_file(sb_path, sb)
+    second = [f["id"] for f in json.loads(sb_path.read_text(encoding="utf-8"))["frames"]]
+    assert len(first) == 3 and second == first, f"管线终写重新分配了子帧 id：{first} → {second}"
+
+
 def test_reparse_course_storyboard_persists_non_null_ids(tmp_path):
     """课程重解析整量覆盖帧表后，每帧 id 非空且互不相同。"""
     from app.gateway.video_gen.orchestration.course_script import CourseUnit

@@ -3830,6 +3830,12 @@ class VideoGenService(BaseTaskService):
             # 与 _generate_draft_audio 的并发纪律一致）。
             def _persist(data: dict) -> None:
                 data["frames"] = [asdict(f) for f in new_frames]
+                # 子帧的 id 在这里定下来并回填内存对象（PR #99 评审第 2 轮）：同一条管线后面还会整文件
+                # 落盘（write_storyboard_file），只靠 _update_storyboard 的后置补齐的话，内存侧子帧的 id
+                # 仍是 None，下次写盘会被重新分配——两次落盘的 id 不同，期间拿到 id 的页面全部失效。
+                ensure_frame_ids(data)
+                for f, raw in zip(new_frames, data["frames"], strict=False):
+                    f.id = raw["id"]
                 data["total_duration"] = storyboard.total_duration
                 data["scene_groups"] = [asdict(g) for g in storyboard.scene_groups]  # A-1: remap 后一并落盘
 

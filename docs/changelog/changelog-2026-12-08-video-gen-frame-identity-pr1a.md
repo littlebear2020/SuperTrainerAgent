@@ -82,6 +82,9 @@
 | M7 | GET 去掉任务级管线在途检查 | KILLED，1 条红 |
 | M8 | GET 已齐也进入补齐分支（`frame_ids_missing` 换成 `True`） | **存活——等价变异** |
 | M9 | GET 永不迁移 | KILLED，1 条红 |
+| M10 | GET 不把在途检查传进写锁（评审第 2 轮后追加） | KILLED，1 条红 |
+| M11 | `_update_storyboard` 持锁后不复核 guard（评审第 2 轮后追加） | KILLED，1 条红 |
+| M12 | 拆帧 `_persist` 不回填子帧 id（评审第 2 轮后追加） | KILLED，1 条红 |
 
 **M8 为什么存活**：路由层的 `frame_ids_missing` 预判只是省一次读盘的优化；「已齐不写盘」由 `_frame_ids_ready` 内部保证（它读盘后 `ensure_frame_ids` 返回 `False` 就不调 `_update_storyboard`），所以去掉预判后 `spy.await_count == 0` 与 mtime 不变两条断言照样成立。计划要求的「已齐不写盘」这条性质本身由 M3 之外的两条用例 + `_frame_ids_ready` 的实现守着，预判不值得单独立用例。
 
@@ -103,6 +106,10 @@
 - 评审第 1 轮守卫 `PYTHONPATH=. uv run pytest tests/test_frame_identity.py -q -k resyncs_duplicate`（对修前的助手）→ `AssertionError: 重复 id 的内存对象二次落盘 id 漂移：['a', 'f00b…'] → ['a', '0977…']`；修复后 `14 passed`
 - 旧前端 `cd frontend && pnpm test` → `Test Files 332 passed (332)` / `Tests 2736 passed (2736)`；`pnpm test:e2e` 独跑 → `250 passed, 3 skipped (4.3m)`，exit 0（第一遍有 3 条已登记的偶发，见「旧前端套件」）
 - 评审第 1 轮修复后的后端全量（独跑）`cd backend && make test` → `11194 passed, 108 skipped, 564 warnings in 164.42s (0:02:44)`，exit 0
+- 评审第 2 轮守卫 `PYTHONPATH=. uv run pytest tests/test_frame_identity.py -q` → `15 passed`；变异 M10 / M11 → 各 1 条红，KILLED；还原后 `git status --short` 为空
+- 评审第 2 轮第二条守卫 `PYTHONPATH=. uv run pytest tests/test_frame_identity.py -q` → `16 passed`；变异 M12 → 1 条红，KILLED
+- 评审第 2 轮两条修复后的后端全量 `cd backend && make test` → `11196 passed, 108 skipped, 564 warnings in 82.70s (0:01:22)`，exit 0（head `519b94fc`；基线 11180 + 本批 16）
+- PR #99 CI，评审第 1 轮修复后（head `e8b9486b`）→ 3 项全部 pass（`backend-unit-tests` 5m21s / `quick-checks` 26s / `review` 2m48s）
 - PR #99 CI，首次推送（head `3176da55`）→ 3 项全部 pass（`backend-unit-tests` 4m39s / `quick-checks` 25s / `review` 1m52s）；**前端任务未触发**（本 PR 不改前端，workflow 按 paths 过滤）
 
 ## 旧前端套件（兼容判据）
@@ -121,7 +128,23 @@
 
 - **发现 1**（`storyboard.py` L328，整文件写盘助手未走 tmp+rename、不持 `_sb_write_lock`）——**不修，PR 评论留痕 + Task 6 登记 backlog**。这 6 处写盘在基准上就是直写，本 PR 的口径是「与现状相同的 `json.dumps` 写入」、零行为变更；改成原子替换 / 持锁属于计划外的加固。GET 那句「原子写、读安全」在基准上也只对 `_update_storyboard` 成立，不是本 PR 引入的落差。与发现 3 是同一议题，合并成一条 backlog。
 - **发现 2**（L325–L327，回填内存 id 只处理空 id）——**已修**。内存对象带重复 id（从脏数据读入）时，`ensure_frame_ids` 给靠后的重复帧换了新 id 写进 `data`，内存却仍留着旧（重复）id，下次写盘再换一次——正是回填要避免的漂移。改为 `frame.id = raw["id"]` 无条件同步（盘上那份是真源）。守卫 `test_write_storyboard_file_resyncs_duplicate_memory_ids` 先红（修前：二次落盘 `['a', 'f00b…'] → ['a', '0977…']`）后绿。
-- **发现 3**（`routers/video_gen.py` L1469，GET 懒迁移的 check-then-act 窗口）——**不修，同发现 1 登记**。窗口 = 「`_task_level_pipeline_active` 判空闲」到「`_frame_ids_ready` 拿到写锁」之间，任务级管线启动并用 `write_storyboard_file` 直写。前提是发现 1 说的直写形态，合并处理。
+- **发现 3**（`routers/video_gen.py` L1469，GET 懒迁移的 check-then-act 窗口）——**第 1 轮不修**（与发现 1 合并登记），第 2 轮升级为 `medium` 后**已修**，见下。
+- 第 1 轮没有需要登记 backlog 以外的婉拒项；发现 1 仍待 Task 6 登记。
+
+**第 2 轮**（head `e8b9486b`，CI 三项再次全部 SUCCESS）：`OpenCodeReview found 2 issue(s)`，无 `high`，2 条 `medium`——**都已修**（head `7a320112` / `519b94fc`）。
+
+**medium A**（内联，`routers/video_gen.py:1470`）：GET 的状态 / 在途检查在锁外，`_frame_ids_ready → _update_storyboard` 的读-改-写在锁内，等锁期间任务级管线启动（`resume_draft` 先落库再登记管线 → composing，worker 直接改写 storyboard.json）时锁内写盘可能覆盖 worker 的写入。
+
+- **修法**：`_update_storyboard` 新增可选 `guard`——持锁后、写盘前做一次**同步**复核，不满足即放弃写盘并返回 `False`；`_frame_ids_ready` 透传；GET 以「任务级管线未在途」作 guard。路由层的外层检查保留（已在职的请求不进写锁），锁内的内层检查兜住等锁窗口。
+- **与评审建议的差别**：建议是把「重查任务状态 + 在途」下沉到锁内。重查状态要查库，等于在 `_sb_write_lock` 里 await 一次数据库往返，期间所有 storyboard 写入都排队；而评审描述的那个窗口（「`resume_draft` 先落库再登记管线」）恰恰被进程内的启动标记盖住——三个任务级入口在调 service 之前就在同一段同步代码里登记 `_task_level_starting`。所以锁内只同步复核进程内标记，不查库。状态本身仍由路由层锁外的检查把关。
+- **为什么第 1 轮没修、第 2 轮修**：第 1 轮按 `low` 口径判为「存量形态 + 计划外加固」；第 2 轮升到 `medium` 后按约定二选一，修复成本低，且 PR1b 在预览 / 重生 / 配音入口也新增了 `_frame_ids_ready` 的写盘调用点，同一道锁内复核能一并罩住，所以修。
+- **守卫**：`test_get_storyboard_migration_gives_way_when_pipeline_starts_while_waiting_for_lock`——测试协程占住写锁，GET 停在等锁处时登记一个在途管线，放锁后断言不写盘、原样返回（可缺 id）。变异 M10（GET 不传 guard）/ M11（`_update_storyboard` 持锁后不复核）各 1 条红，KILLED。
+
+**medium B**（落在 diff 之外、没能内联，`service.py` 的拆帧 `_persist`）：拆帧 `_persist` 整表替换 `data["frames"]` 后，盘上子帧的 id 来自 `_update_storyboard` 的后置补齐，内存侧 `storyboard.frames`（= `new_frames`）里子帧的 `id` 仍是 `None`；同一条管线后面的整文件写盘（直渲路径的终写）会再分配一次——两次落盘的 id 不同，期间拿到 id 的页面全部失效。
+
+- **修法**：`_persist` 在 updater 里就 `ensure_frame_ids(data)` 并把 id 回填 `new_frames`，后面的 `write_storyboard_file` 原样复用。这是 D1 点名的那个整表替换 updater，属于「`id: null` 不得落盘」的同一条约束。
+- **与 allow 路径的关系**：Task 1a 的允许路径写的是「`service.py`（仅 `_update_storyboard` 与 6 处整文件写盘）」，`_split_long_narration_frames` 不在字面清单里；改它的理由是这段代码正是 D1 里「之后那次补齐是必需的」所指的两个 updater 之一，修复只有 3 行、不改 id 分配语义。
+- **守卫**：`test_split_frames_keep_ids_across_pipeline_rewrites`——拆帧落盘后断言内存对象与盘上 id 一致，再整文件写一次 id 不变。变异 M12（`_persist` 不回填子帧 id）1 条红，KILLED。
 
 ## 未验证边界
 
