@@ -1466,8 +1466,10 @@ async def get_storyboard(request: Request, task_id: str):
         # 帧稳定 id 懒迁移（2026-12-08 帧身份计划 D2）：仅可编辑态（draft / ready / failed 且无任务级
         # 管线在途）补齐并写盘。composing 期 worker 持租约直接改写本文件，网关此时写盘会丢更新——
         # 原样返回（可缺 id），该状态下单帧操作本就被状态闸 409。已齐不写盘：这是高频轮询路径。
+        # 上面的在途检查在锁外；等写锁期间管线可能启动，所以把同一检查作为 guard 传进写锁内再复核一次
+        # （PR #99 评审第 2 轮）——两处都有：外层让已在职的请求不进写锁，内层兜住等锁窗口。
         if isinstance(storyboard, dict) and task.status in (DRAFT, "ready", "failed") and frame_ids_missing(storyboard) and not _task_level_pipeline_active(svc, task_id):
-            migrated = await svc._frame_ids_ready(storage.parent)
+            migrated = await svc._frame_ids_ready(storage.parent, guard=lambda: not _task_level_pipeline_active(svc, task_id))
             if migrated is not None:
                 storyboard = migrated
     else:

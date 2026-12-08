@@ -1983,6 +1983,8 @@ class VideoGenService(BaseTaskService):
         self,
         task_dir: Path,
         updater: Callable[[dict], None],
+        *,
+        guard: Callable[[], bool] | None = None,
     ) -> bool:
         """Thread-safe + atomic storyboard.json update.
 
@@ -1993,11 +1995,17 @@ class VideoGenService(BaseTaskService):
 
         返回是否真正执行了 updater（2026-12-04 Task 4）：文件不存在 → ``False``（静默返回语义不变）；
         其余调用方忽略返回值即零变化。单帧预览据此区分「已提交 / 未执行」——未执行不得按成功返回。
+        ``guard``（可选，2026-12-08 帧身份计划 D2 / PR #99 评审第 2 轮）：持锁后、写盘前的同步复核——
+        返回 False 即放弃写盘并返回 ``False``。调用方的状态 / 在途检查在锁外，等锁期间情况可能变了
+        （如任务级管线启动：composing 期 worker 直接改写本文件，此刻写盘会丢更新）。必须是同步函数，
+        持锁期间不得 await。
         """
         sb_path = task_dir / "storyboard.json"
         if not sb_path.exists():
             return False
         async with self._sb_write_lock:
+            if guard is not None and not guard():
+                return False
             data = json.loads(sb_path.read_text(encoding="utf-8"))
             # 帧稳定 id（2026-12-08 帧身份计划 D1）：updater 前后各补一次。前一次 = 存量旧分镜的
             # 懒迁移；后一次 = 两个整表替换帧表的 updater（拆帧 _persist / 课程重解析）写出
@@ -2010,17 +2018,20 @@ class VideoGenService(BaseTaskService):
             tmp_path.replace(sb_path)
         return True
 
-    async def _frame_ids_ready(self, task_dir: Path) -> dict | None:
+    async def _frame_ids_ready(self, task_dir: Path, *, guard: Callable[[], bool] | None = None) -> dict | None:
         """读出帧 id 已齐的 storyboard.json 原始 dict；缺 id 时经 ``_update_storyboard`` 补齐后重读。
 
         文件不存在 / 补齐前被删 → ``None``；已齐时**不写盘**（GET 等只读路径零写入）。
+        ``guard`` 透传给 ``_update_storyboard``：补齐前在写锁内复核，不满足（如任务级管线在途）则放弃写盘、
+        原样返回未补齐的数据（可缺 id，与 composing 期只读返回同一口径）。
         """
         sb_path = task_dir / "storyboard.json"
         if not sb_path.exists():
             return None
         data = json.loads(sb_path.read_text(encoding="utf-8"))
         if frame_ids_missing(data):
-            if not await self._update_storyboard(task_dir, lambda _data: None):
+            await self._update_storyboard(task_dir, lambda _data: None, guard=guard)
+            if not sb_path.exists():
                 return None
             data = json.loads(sb_path.read_text(encoding="utf-8"))
         return data

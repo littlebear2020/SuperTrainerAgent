@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -337,3 +338,31 @@ def test_get_storyboard_does_not_write_while_task_pipeline_active(tmp_path):
     assert spy.await_count == 0, "任务级管线在途时 GET 不得写盘"
     assert sb_path.read_bytes() == before_bytes
     assert all("id" not in f for f in resp.json()["frames"])
+
+
+@pytest.mark.asyncio
+async def test_get_storyboard_migration_gives_way_when_pipeline_starts_while_waiting_for_lock(tmp_path):
+    """检查在锁外、写盘在锁内：GET 为补齐帧 id 等写锁期间任务级管线启动（composing 期 worker 直接改写
+    storyboard.json）→ 拿到锁后复核发现管线在途，放弃写盘、原样返回（可缺 id）。PR #99 评审第 2 轮。"""
+    from types import SimpleNamespace as _NS
+
+    from app.gateway.routers import video_gen as router_mod
+
+    client, task_dir, svc = _get_app(tmp_path, status="draft")
+    sb_path = task_dir / "storyboard.json"
+    sb_path.write_text(json.dumps(_legacy_sb(2), ensure_ascii=False), encoding="utf-8")
+    before_bytes = sb_path.read_bytes()
+    request = _NS(app=_NS(state=_NS(video_gen_service=svc)))
+
+    await svc._sb_write_lock.acquire()  # 测试协程占住写锁：GET 会停在等锁处
+    try:
+        getter = asyncio.create_task(router_mod.get_storyboard(request, "vg_get"))
+        await asyncio.sleep(0)  # 让 GET 跑到等锁
+        svc._active_tasks["vg_get"] = _NS(done=lambda: False)  # 等锁期间任务级管线启动
+    finally:
+        svc._sb_write_lock.release()
+    storyboard = await asyncio.wait_for(getter, 5)
+    svc._active_tasks.pop("vg_get", None)
+
+    assert all("id" not in f for f in storyboard["frames"]), "管线在途 → 不补齐、原样返回"
+    assert sb_path.read_bytes() == before_bytes, "拿到锁后复核不通过，不得写盘"
