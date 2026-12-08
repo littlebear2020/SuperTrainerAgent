@@ -837,9 +837,12 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
           if (entry.pollsLeft > 0) continue;
           previewQueue.delete(key);
           previewInflight.delete(key);
-          Object.assign(f, previewTerminalPatch(frameKey, entry.outcome));
+          // 只回写终态补丁本身：payload 是克隆，上面的 regenQueue 循环可能刚给同一帧打过一次性的 stale 补丁
+          //（只该出现在这一次响应里），整帧回写会把它持久化进 storyboards
+          const patch = previewTerminalPatch(frameKey, entry.outcome);
+          Object.assign(f, patch);
           const stored = storyboard.frames?.find((fr) => fr.id === frameKey);
-          if (stored) Object.assign(stored, f);
+          if (stored) Object.assign(stored, patch);
         }
         return json(route, 200, payload);
       }

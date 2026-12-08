@@ -704,8 +704,10 @@ export function usePreviewFrame(
   return useMutation({
     mutationFn: (vars: FrameOpVars) => previewFrame(taskId, vars),
     // D9：非 4xx 失败用同一个 Idempotency-Key 重发（服务端命中 replayed：不开新轮、不重复派发）。
-    // TanStack 的 retry 收到的 failureCount 从 0 起、在递增之前判定 → `n < 3` = 首次 + 3 次重试；
+    // TanStack 的 retry 收到的 failureCount 从 0 起、在递增之前判定——query-core 5.90.20 `retryer.js:87-93`
+    // 先调 retryDelay / retry，之后才 `failureCount++` → `n < 3` = 首次 + 3 次重试；
     // retryDelay 的 n 与 FRAME_OP_RETRY_DELAYS_MS 的下标一一对应（1s / 2s / 4s）。
+    // 顺序与间隔由 preview-op-protocol.dom.test.tsx 的 hook 级用例按假时钟逐毫秒钉住（4 次请求、1s / 2s / 4s）。
     retry: (failureCount, err) =>
       !isSyncReject(err) && failureCount < FRAME_OP_RETRY_DELAYS_MS.length,
     retryDelay: (failureCount) =>

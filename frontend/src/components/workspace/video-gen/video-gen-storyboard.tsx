@@ -817,6 +817,8 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
   // 可接回的 running 帧（D11）：帧在 running、带 op_id、本地未跟踪，且不是本地已超时放弃的那一轮——刷新后丢的跟踪、
   // 「重试全部失败但服务端其实已受理」的那一轮靠它接回来。结案 effect 先接回再判定，轮询条件据此保持 3s 轮询。
   // 没有 op_id 的 running（部署前旧后端遗留）不接回，由服务端 10 分钟折算收口。
+  // 批量预览进行中不逐帧接回：后端批量不写 running、在终态写入时才开轮（frame_rounds.py），批量期间的帧不带 running，
+  // 进不了这个筛选——批量由下面它自己的分支（进度 / 停滞兜底）收口，不与单帧跟踪形成双轨。
   const adoptablePreviews = useCallback(
     (frames: StoryboardFrameData[] | undefined): StoryboardFrameData[] =>
       adoptableRunning(
@@ -887,6 +889,9 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
         since: Date.now(),
         awaiting: true,
       });
+      // 乐观清空只为显示（旧图 / 旧错不等回读就先撤掉），按点击时的帧序号寻址：它作用在页面自己那份缓存上，
+      // 与渲染是同一份序号模型，清的就是用户点的那一帧。别的标签页删帧后的新序号要等回读才进缓存；
+      // 即便恰好撞上，清错的也只是邻帧的显示状态，下一次回读即恢复——判定只比 op_id，不读这里。
       qc.setQueryData<StoryboardData>([STORYBOARD_KEY, taskId], (old) =>
         clearFramePreviewState(
           clearFramePreviewError(old, vars.frameIndex),
@@ -1099,8 +1104,12 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
           continue;
         case "resolved":
           settlePreview(op.frameId);
-          if (f?.preview_error) {
-            toast.error(`分镜 ${f.index + 1} 预览失败：${f.preview_error}`);
+          // 成败按帧上的终态分（本轮的 op 落在 error 上就是失败），文案缺省给通用提示——
+          // 只看 preview_error 的话，error 终态而没有文案的一轮会被报成「画面已更新」
+          if (f?.preview_state === "error") {
+            toast.error(
+              `分镜 ${f.index + 1} 预览失败：${f.preview_error ?? "未知错误"}`,
+            );
           } else if (f) {
             // 2026-07-28 产品评审：微调 prompt 后新旧图相近时，
             // 无反馈用户无法判断是否真更新（反复点浪费配额）
