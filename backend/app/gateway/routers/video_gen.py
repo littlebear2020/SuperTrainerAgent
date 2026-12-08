@@ -35,6 +35,7 @@ from app.gateway.video_gen.service import (
     STALE_PREVIEW_RESET_MESSAGE,
     STALE_REGEN_RESET_MESSAGE,
     FrameGoneError,
+    _disk_index,
     _frame_state_is_stale,
     _locate_frame,
     assert_frame_previewable_not_upload,
@@ -135,7 +136,10 @@ def _target_in(data: dict, frame_id: str | None, frame_index: int) -> dict | Non
     """updater 内定位要写的帧：带 id 按 id（找不到 → None，调用方不写）；不带头按列表下标（与基准一致）。"""
     if frame_id:
         return find_frame_by_id(data, frame_id)
-    fs = data.get("frames", [])
+    located = _locate_frame(data, frame_index, None)
+    if located is not None:
+        return located
+    fs = data.get("frames", [])  # 对不上 index 键的旧数据：退回列表下标（受理时 resolve_frame 的同款回落）
     return fs[frame_index] if 0 <= frame_index < len(fs) else None
 
 
@@ -153,6 +157,23 @@ def _ids_blocked_409(sb: dict | None, busy_detail: str) -> dict | None:
     if sb is not None and frame_ids_missing(sb):
         raise HTTPException(status_code=409, detail=busy_detail)
     return sb
+
+
+async def _write_entry_snapshot(svc, sb_path: Path, busy_detail: str) -> dict | None:
+    """同步类单帧写入口（PUT 帧 / 重生画面描述 / 上传）的受理快照。帧 id 已齐 → 原样返回（不进 service、不取写锁，
+    与 GET 懒迁移的预判同款）；旧分镜（无帧 id）→ 经 ``svc._frame_ids_ready`` 补齐，随后的写回才按 id 定位（D3）。
+    文件缺失 / 读不出 → ``None``（调用方按既有 404）；补齐被任务级管线拦下 → 409（与预览 / 重生 / dismiss 入口
+    同一道前置）。"""
+    try:
+        data = json.loads(sb_path.read_text(encoding="utf-8"))
+        if not frame_ids_missing(data):
+            return data
+        return _ids_blocked_409(
+            await svc._frame_ids_ready(sb_path.parent, guard=lambda: not _task_level_pipeline_active(svc, sb_path.parent.name)),
+            busy_detail,
+        )
+    except (OSError, ValueError):
+        return None
 
 
 async def _join_inflight(entry: InflightOp) -> tuple[InflightOp | None, str | None]:
@@ -2024,7 +2045,10 @@ async def update_storyboard_frame(
     if not storyboard_path.exists():
         raise HTTPException(status_code=404, detail="Storyboard file not found")
 
-    data = json.loads(storyboard_path.read_text(encoding="utf-8"))
+    # 旧分镜（无帧 id）在这里补齐——写回按 id 定位（D3）；补齐被任务级管线拦下 → 409
+    data = await _write_entry_snapshot(svc, storyboard_path, "任务正在合成中，请等待完成后再操作")
+    if data is None:
+        raise HTTPException(status_code=404, detail="Storyboard file not found")
     frames = data.get("frames", [])
     if x_frame_id is None and (frame_index < 0 or frame_index >= len(frames)):
         raise HTTPException(status_code=400, detail=f"frame_index {frame_index} out of range (0-{len(frames) - 1})")
@@ -2303,7 +2327,10 @@ async def regenerate_frame_prompt(
 
     from app.gateway.video_gen.storyboard import Storyboard
 
-    raw_storyboard = json.loads(storyboard_path.read_text(encoding="utf-8"))
+    # 旧分镜（无帧 id）在这里补齐——写回按 id 定位（D3）；补齐被任务级管线拦下 → 409
+    raw_storyboard = await _write_entry_snapshot(svc, storyboard_path, "任务正在合成中，请等待完成后再操作")
+    if raw_storyboard is None:
+        raise HTTPException(status_code=404, detail="Storyboard file not found")
     storyboard = Storyboard.from_dict(raw_storyboard)
 
     if x_frame_id is None and (frame_index < 0 or frame_index >= len(storyboard.frames)):
@@ -2315,7 +2342,7 @@ async def regenerate_frame_prompt(
     _raw_frame = resolve_frame(raw_storyboard, frame_index, x_frame_id)
     _frame_id = _raw_frame.get("id")
     # 目标帧的当前 index：带 id 时是盘面现值（过期页面的 index 可能已指向别的帧）
-    frame_index = int(_raw_frame.get("index") or frame_index) if x_frame_id else frame_index
+    frame_index = _disk_index(_raw_frame, frame_index) if x_frame_id else frame_index
     frame = next((f for f in storyboard.frames if f.id == _frame_id), None) if x_frame_id else storyboard.frames[frame_index]
     video_type = storyboard.config.video_type
 
@@ -2806,7 +2833,7 @@ async def preview_frame_visual(
             validate_frame_previewable(task_dir, frame_index)
             raise ValueError("Storyboard not found")
         frame = resolve_frame(raw, frame_index, x_frame_id)  # 带头找不到帧 → 409（固定文案），直接穿出
-        frame_index = int(frame.get("index") or frame_index)
+        frame_index = _disk_index(frame, frame_index)
         # 上传帧守卫同样要在这里同步跑：_generate_frame_preview 里的那道是
         # 纵深防御，但它在后台任务里，拒绝会被写成 preview_error（红色失败态），
         # 而这不是失败——是「按设计保护了你上传的图」。同步 400 才说得清。
@@ -3087,7 +3114,7 @@ async def _preview_all_bg(svc, task_id: str, frame_ids: list[str], user_id: str)
                     pass
                 return
             op_id = uuid.uuid4().hex
-            mine = InflightOp(frame_id=fid, frame_index=int(frame.get("index") or 0), op_id=op_id, task=asyncio.current_task())
+            mine = InflightOp(frame_id=fid, frame_index=_disk_index(frame, 0), op_id=op_id, task=asyncio.current_task())
             _preview_inflight[key] = mine
             try:
                 await svc._generate_frame_preview(task_id, fid, user_id, op_id=op_id)
@@ -3295,7 +3322,7 @@ async def regenerate_frame(
             await svc._frame_ids_ready(task_dir, guard=lambda: not _task_level_pipeline_active(svc, task_id)),
             "任务正在合成中，请等待完成后再重新生成帧",
         )
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         _sb = None
     if _sb is None:
         raise HTTPException(status_code=404, detail="Storyboard not found for this task")
@@ -3304,7 +3331,7 @@ async def regenerate_frame(
         raise HTTPException(status_code=400, detail=f"frame_index {frame_index} out of range (0-{n_frames - 1})")
     _frame = resolve_frame(_sb, frame_index, x_frame_id)  # 带头找不到帧 → 409（固定文案），直接穿出
     frame_id = _frame["id"]
-    frame_index = int(_frame.get("index") or frame_index)
+    frame_index = _disk_index(_frame, frame_index)
     _ensure_regen_voice_supported(_sb)
 
     # 条目 3（2026-09-12 缺陷批）：残留旧图帧「重新生成视频」同步预检 → 400（判定
@@ -3440,7 +3467,7 @@ async def dismiss_frame_regen(request: Request, task_id: str, frame_index: int, 
             await svc._frame_ids_ready(task_dir, guard=lambda: not _task_level_pipeline_active(svc, task_id)),
             "任务正在合成中，请等待完成后再操作",
         )
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         _sb = None
     if _sb is None:
         raise HTTPException(status_code=404, detail="Storyboard not found for this task") from None
@@ -3449,7 +3476,7 @@ async def dismiss_frame_regen(request: Request, task_id: str, frame_index: int, 
         raise HTTPException(status_code=400, detail=f"frame_index {frame_index} out of range (0-{len(_frames) - 1})")
     _frame = resolve_frame(_sb, frame_index, x_frame_id)
     _fid = _frame.get("id")
-    _cur = int(_frame.get("index") or frame_index)
+    _cur = _disk_index(_frame, frame_index)
     if (task_id, _fid) in _regen_inflight:
         raise HTTPException(status_code=409, detail=_regen_inflight_detail(task, task_id, _cur))
     existing = svc._active_tasks.get(task_id)
@@ -3615,14 +3642,17 @@ async def upload_frame_visual(
     storyboard_path = task_dir / "storyboard.json"
     if not storyboard_path.exists():
         raise HTTPException(status_code=404, detail="Storyboard not found for this task")
-    _sb = json.loads(storyboard_path.read_text(encoding="utf-8"))
+    # 旧分镜（无帧 id）在这里补齐：在途检查的键与提交都按帧 id（D3 / D4）
+    _sb = await _write_entry_snapshot(svc, storyboard_path, "任务正在合成中，请等待完成后再操作")
+    if _sb is None:
+        raise HTTPException(status_code=404, detail="Storyboard not found for this task")
     _n_frames = len(_sb.get("frames", []))
     if x_frame_id is None and (frame_index < 0 or frame_index >= _n_frames):
         raise HTTPException(status_code=404, detail=f"Frame {frame_index} not found (0-{_n_frames - 1})")
     _frame = resolve_frame(_sb, frame_index, x_frame_id)
     _fid = _frame.get("id")
     # 文件名里的镜号用盘面当前 index（过期页面的路径 index 可能已指向别的帧）
-    frame_index = int(_frame.get("index") or frame_index)
+    frame_index = _disk_index(_frame, frame_index)
     # 2026-11-30：在途重生的帧不接受上传替换——重生后置验收失败时 _restore_frame_visual 的回滚
     # 会把上传引用覆盖回重生前画面（与 dismiss 端点同口径同步 409，前端上传按钮同步禁用）
     if (task_id, _fid) in _regen_inflight:
@@ -3682,7 +3712,7 @@ async def upload_frame_visual(
         if _f.get("regen_state") == "running" and not _frame_state_is_stale(_f, "regen_state", "regen_state_at"):
             applied[0] = "running"
             return
-        applied_index[0] = int(_f.get("index") or frame_index)
+        applied_index[0] = _disk_index(_f, frame_index)
         _f["local_visual_path"] = _local_path
         _f["visual_type"] = _visual_type
         # Clear remote URL so Worker uses the local file
@@ -3959,7 +3989,7 @@ async def regenerate_all_audio(request: Request, task_id: str):
             await svc._frame_ids_ready(task_dir, guard=lambda: not _task_level_pipeline_active(svc, task_id)),
             "任务正在合成中，请等待完成后再重生配音",
         )
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         sb = None
     if sb is None:
         raise HTTPException(status_code=404, detail="Storyboard not found")

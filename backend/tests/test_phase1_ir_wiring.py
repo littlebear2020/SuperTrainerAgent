@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 
 from app.gateway.video_gen.orchestration import storyboard_planner as planner
-from app.gateway.video_gen.storyboard import Storyboard, StoryboardConfig, StoryboardFrame
+from app.gateway.video_gen.storyboard import Storyboard, StoryboardConfig, StoryboardFrame, ensure_frame_ids
 
 
 class _CapLLM:
@@ -211,19 +211,15 @@ def test_frame_put_image_prompt_edit_clears_ir(tmp_path):
     storage = (tmp_path / "storage").resolve()
     task_dir = storage / get_effective_user_id() / "tasks" / "vg_p1"
     task_dir.mkdir(parents=True)
-    (task_dir / "storyboard.json").write_text(
-        json.dumps(
-            {
-                "title": "t",
-                "config": {},
-                "frames": [
-                    {"index": 0, "narration": "n", "image_prompt": "旧", "visual_ir": {"subject": "s"}},
-                ],
-            },
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
+    _sb = {
+        "title": "t",
+        "config": {},
+        "frames": [
+            {"index": 0, "narration": "n", "image_prompt": "旧", "visual_ir": {"subject": "s"}},
+        ],
+    }
+    ensure_frame_ids(_sb)  # 帧身份计划：写入口的受理快照按帧 id 定位，夹具落盘即带 id
+    (task_dir / "storyboard.json").write_text(json.dumps(_sb, ensure_ascii=False), encoding="utf-8")
 
     class _Svc:
         def __init__(self) -> None:

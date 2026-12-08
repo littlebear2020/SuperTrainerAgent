@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 from pathlib import Path
@@ -267,3 +268,128 @@ def test_structural_edits_409_while_regen_inflight(tmp_path):
         assert resp.status_code == 409, f"应 409，got {resp.status_code}: {resp.text}"
         assert "重新生成" in resp.json()["detail"]
     assert (task_dir / "storyboard.json").read_bytes() == before, "被拒的结构编辑不得写盘"
+
+
+# ── 盘上第 0 位：index 0 是合法值，不得被 `or` 当成假值 ──────────────────────
+
+
+def _shrink_to(task_dir: Path, keep: list[int]) -> list[str]:
+    """直接改写盘面分镜：只留原来这几帧并重排 index——模拟「草稿期删过帧、渲染后过期页面」的盘面形态。"""
+    raw = _disk(task_dir)
+    raw["frames"] = [raw["frames"][i] for i in keep]
+    for i, f in enumerate(raw["frames"]):
+        f["index"] = i
+    (task_dir / "storyboard.json").write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    return [f["id"] for f in raw["frames"]]
+
+
+def test_upload_dirty_uses_disk_index_when_frame_is_now_first(tmp_path):
+    """过期页面：原第 2 镜已在盘上第 0 位，路径 index 仍为 1。带 id 上传 → 落在目标帧，dirty 标在盘上的 0。
+    修前 ``int(index or frame_index)`` 把 0 当假值，脏帧标到了挪过来的邻帧上。"""
+    client, task_dir, svc = _app(tmp_path, status="ready", n=3)
+    ids = _ids(task_dir)
+    assert _shrink_to(task_dir, [1, 2]) == [ids[1], ids[2]]
+
+    resp = client.post(f"{BASE}/frames/1/upload-visual", files={"file": ("f.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 32, "image/png")}, headers=_hdr(ids[1]))
+
+    assert resp.status_code == 200, resp.text
+    f0 = _disk(task_dir)["frames"][0]
+    assert f0["id"] == ids[1] and f0["local_visual_path"] == resp.json()["path"], "上传落在目标帧"
+    assert [c.args for c in svc.repo.add_dirty_frame.await_args_list] == [(T, 0)], "dirty 标在目标帧当前的 index"
+
+
+@pytest.mark.asyncio
+async def test_regen_background_uses_disk_index_when_frame_is_now_first(tmp_path):
+    """同一个形态下的单帧重生：在途登记的镜号、后台拿到的 index（音频拼接 / pending / dirty / 文件名）都是盘上的 0。"""
+    from test_frame_regenerate_target_outcome import _make_route_request
+
+    from app.gateway.routers.video_gen import RegenerateFrameRequest, _regen_inflight, regenerate_frame
+
+    _, task_dir, svc = _app(tmp_path, status="ready", n=3)
+    ids = _ids(task_dir)
+    assert _shrink_to(task_dir, [1, 2]) == [ids[1], ids[2]]
+    svc._regenerate_frame_staged = AsyncMock(return_value={"frame_index": 0})
+    fid = ids[1]
+
+    resp = await asyncio.wait_for(regenerate_frame(_make_route_request(svc), T, 1, body=RegenerateFrameRequest(mode="visual_only"), x_frame_id=fid), 5)
+
+    assert resp["status"] == "started"
+    entry = _regen_inflight[(T, fid)]
+    assert entry.frame_index == 0, "在途登记的镜号是盘面当前 index"
+    await asyncio.wait_for(asyncio.shield(entry.task), 5)
+    assert svc._regenerate_frame_staged.await_args.args[2] == 0, "重生内部逻辑拿到的 index 是盘上的 0"
+    assert svc.repo.add_dirty_frame.await_args.args == (T, 0)
+    done = _disk(task_dir)["frames"][0]
+    assert done["id"] == fid and done["regen_state"] == "done"
+
+
+def test_dismiss_cleans_orphans_of_disk_index_when_frame_is_now_first(tmp_path):
+    """带 id 放弃重生：响应镜号与孤儿清理都按盘上的 0——不得去清别的镜的素材文件。"""
+    client, task_dir, svc = _app(tmp_path, status="failed", n=3)
+    ids = _ids(task_dir)
+    assert _shrink_to(task_dir, [1, 2]) == [ids[1], ids[2]]
+    raw = _disk(task_dir)
+    raw["frames"][0].update({"regen_state": "error", "regen_error": "第 2 镜画面重生失败", "regen_failed_stage": "visual", "regen_state_at": "2026-11-29T00:00:00+00:00", "visual_committed": False})
+    (task_dir / "storyboard.json").write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    (task_dir / "visuals").mkdir(exist_ok=True)
+    (task_dir / "visuals" / "img_0000_abandoned.png").write_bytes(b"orphan of the frame now at index 0")
+    (task_dir / "visuals" / "img_0001_other.png").write_bytes(b"orphan of the neighbour")
+
+    resp = client.post(f"{BASE}/frames/1/regenerate/dismiss", headers=_hdr(ids[1]))
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"status": "dismissed", "frame_index": 0}
+    assert not (task_dir / "visuals" / "img_0000_abandoned.png").exists(), "清理目标帧（盘上第 0 镜）的孤儿"
+    assert (task_dir / "visuals" / "img_0001_other.png").exists(), "不得清到别的镜的文件"
+
+
+def test_regenerate_prompt_context_uses_disk_index_when_frame_is_now_first(tmp_path):
+    """带 id 重生画面描述：相邻旁白上下文按盘上的 0 取（第 0 镜没有前一镜），不读到挪过来的邻帧。"""
+    client, task_dir, svc = _app(tmp_path, n=3)
+    ids = _ids(task_dir)
+    assert _shrink_to(task_dir, [1, 2]) == [ids[1], ids[2]]
+    seen: list[dict] = []
+
+    async def _spy(llm, narrations, **kwargs):
+        seen.append(kwargs.get("context") or {})
+        return ["重生后的画面描述"]
+
+    with patch("deerflow.models.create_chat_model", return_value=MagicMock()), patch("app.gateway.video_gen.orchestration.storyboard_planner._generate_image_prompts", new=AsyncMock(side_effect=_spy)):
+        resp = client.post(f"{BASE}/storyboard/frames/1/regenerate_prompt", headers=_hdr(ids[1]))
+
+    assert resp.status_code == 200, resp.text
+    adjacent = seen[0].get("adjacent_narrations", {})
+    assert adjacent.get("prev") is None, "盘上第 0 镜没有前一镜"
+    assert adjacent.get("next") == "旁白2", "后一镜是盘上紧随其后的那帧"
+    assert _disk(task_dir)["frames"][0]["id"] == ids[1] and _disk(task_dir)["frames"][0]["image_prompt"].startswith("重生后的画面描述")
+
+
+def test_put_frame_on_legacy_storyboard_writes_by_id_after_migration(tmp_path, monkeypatch):
+    """旧分镜（无帧 id）第一次被 PUT 碰到：受理快照先补齐 id，写回按 id 定位——读快照与写回之间前面的帧被删，
+    编辑仍落在原来那一帧上。修前快照里 ``_frame_id`` 取到 None，updater 退回按 index 键定位：目标帧挪位后对不上，
+    编辑静默丢失。"""
+    client, task_dir, svc = _app(tmp_path, n=3)
+    legacy = _disk(task_dir)
+    for f in legacy["frames"]:
+        f.pop("id", None)
+    (task_dir / "storyboard.json").write_text(json.dumps(legacy, ensure_ascii=False), encoding="utf-8")
+    assert all("id" not in f for f in _disk(task_dir)["frames"]), "前提：盘上是没有帧 id 的旧分镜"
+    original = svc._update_storyboard
+    calls: list[int] = []
+
+    async def _delete_earlier_before_real_commit(task_dir_, updater, **kwargs):
+        if getattr(updater, "__name__", "") != "<lambda>" and not calls:  # 补齐 id 的那次迁移不算
+            calls.append(1)
+            await svc._delete_frame(T, U, 0)
+        return await original(task_dir_, updater, **kwargs)
+
+    monkeypatch.setattr(svc, "_update_storyboard", _delete_earlier_before_real_commit)
+
+    resp = client.put(f"{BASE}/storyboard/frames/2", json={"narration": "改的是原第 3 镜"})
+
+    assert resp.status_code == 200, resp.text
+    frames = _disk(task_dir)["frames"]
+    assert len(frames) == 2 and all(f.get("id") for f in frames), "受理时已补齐帧 id"
+    assert [f["image_prompt"] for f in frames] == ["p1", "p2"], "帧 0 已删，剩下原帧 1、2"
+    assert frames[1]["narration"] == "改的是原第 3 镜", "编辑落在原来那一帧（现在是第 2 镜）"
+    assert calls == [1]

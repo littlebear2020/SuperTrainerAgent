@@ -26,7 +26,7 @@ from app.gateway.routers.video_gen import (
 from app.gateway.video_gen.config import VideoGenConfig
 from app.gateway.video_gen.providers.registry import ProviderRegistry
 from app.gateway.video_gen.service import VideoGenService
-from app.gateway.video_gen.storyboard import Storyboard, StoryboardConfig, StoryboardFrame
+from app.gateway.video_gen.storyboard import Storyboard, StoryboardConfig, StoryboardFrame, ensure_frame_ids
 
 
 def _make_service(tmp_path: Path) -> VideoGenService:
@@ -67,7 +67,9 @@ def _task_dir(tmp_path: Path) -> Path:
 
 def _write_storyboard(tmp_path: Path, sb: Storyboard) -> Path:
     d = _task_dir(tmp_path)
-    (d / "storyboard.json").write_text(json.dumps(sb.to_dict(), ensure_ascii=False), encoding="utf-8")
+    raw = sb.to_dict()
+    ensure_frame_ids(raw)  # 帧身份计划：写入口的受理快照按帧 id 定位，夹具落盘即带 id（已齐 → 不多一次补齐写盘）
+    (d / "storyboard.json").write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
     return d / "storyboard.json"
 
 

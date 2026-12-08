@@ -305,3 +305,86 @@ async def test_preview_without_frame_id_still_works_and_gets_frame_id(tmp_path):
     assert raw_frame(task_dir, fid)["visual_url"] == _png(1) and raw_frame(task_dir, fid)["preview_state"] == "done"
     assert raw_frame(task_dir, frame_id(task_dir, 0))["visual_url"] == "http://old/0.png"
     assert (T, fid) not in _preview_inflight
+
+
+# ── 终态守卫②只认「仍在途的更新一轮」：帧上残留的旧 op_id 不算 ──────────────
+
+
+class _FailOnceProvider(_StubImageProvider):
+    """第一次调用抛错，之后成功（上一轮失败 → 重试）。"""
+
+    async def generate_image(self, prompt, **kwargs):  # noqa: ANN001, ANN003
+        if not self.calls:
+            self.calls.append(prompt)
+            raise RuntimeError("ark 429")
+        return await super().generate_image(prompt, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_bulk_retry_recovers_frame_with_stale_op_from_failed_single_preview(tmp_path):
+    """单帧预览失败会在帧上留下那一轮的 ``preview_op_id``（state=error、无图）。用户点「失败重试」走批量——批量
+    不写 running，本轮 op_id 与帧上残留的不同是常态；终态守卫只认「仍在途的更新一轮」，不得把付费结果当成被取代
+    而丢弃、也不得连错误都不写（那会让这一帧永远出不了图）。"""
+    from app.gateway.routers.video_gen import _preview_inflight
+
+    task_dir = _write_task(tmp_path, T, [_pending(0)], {})
+    provider = _FailOnceProvider()
+    svc = _preview_service(tmp_path, provider)
+    fid = frame_id(task_dir, 0)
+
+    assert (await _preview(svc, T, 0, fid))["status"] == "started"
+    await _settle(_preview_inflight, (T, fid))
+    failed = raw_frame(task_dir, fid)
+    assert failed["preview_state"] == "error" and failed["preview_op_id"] and not failed.get("visual_url"), "前提：失败的一轮把 op_id 留在帧上"
+    assert "RuntimeError" in failed["preview_error"]
+
+    await asyncio.wait_for(_preview_all_bg(svc, T, [fid], U), 5)
+
+    f = raw_frame(task_dir, fid)
+    assert f["preview_state"] == "done" and f["visual_url"] and f["local_visual_path"], "批量重试须出图"
+    assert f["preview_op_id"] != failed["preview_op_id"], "帧上换成本轮（批量生成）的 op_id"
+    assert provider.calls == ["p0", "p0"], "两次生成：一次失败、一次成功"
+
+
+@pytest.mark.asyncio
+async def test_bulk_retry_recovers_frame_with_stale_running(tmp_path):
+    """崩溃滞留的 running（带上一轮 op_id、已过 10 分钟折算线）不是在途轮次：批量重试照常提交。"""
+    from datetime import UTC, datetime, timedelta
+
+    from app.gateway.video_gen.storyboard import find_frame_by_id
+
+    task_dir = _write_task(tmp_path, T, [_pending(0)], {})
+    stale_at = (datetime.now(UTC) - timedelta(minutes=11)).isoformat()
+    svc = _preview_service(tmp_path, _StubImageProvider())
+    fid = frame_id(task_dir, 0)
+    await svc._update_storyboard(task_dir, lambda d: find_frame_by_id(d, fid).update({"preview_state": "running", "preview_state_at": stale_at, "preview_op_id": "k-crashed"}))
+
+    await asyncio.wait_for(_preview_all_bg(svc, T, [fid], U), 5)
+
+    f = raw_frame(task_dir, fid)
+    assert f["preview_state"] == "done" and f["visual_url"] and f["preview_op_id"] != "k-crashed"
+
+
+# ── 脏帧标记用提交时的 index ────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_preview_dirty_marks_commit_time_index(tmp_path):
+    """ready 任务：生成期间前面的帧被删 → dirty 标在提交时该帧的当前 index，而不是进并发闸时读到的旧 index
+    （后者会把脏帧标记打到挪过来的邻帧上，重新合成的增量漏掉真正换图的帧）。"""
+    from app.gateway.routers.video_gen import _preview_inflight
+
+    task_dir = _write_task(tmp_path, T, [_frame(0), _frame(1)], {})
+    provider = _StubImageProvider(gate=True)
+    svc = _preview_service(tmp_path, provider, status="ready")
+    fid = frame_id(task_dir, 1)
+
+    assert (await _preview(svc, T, 1, fid))["status"] == "started"
+    await asyncio.wait_for(provider.entered.wait(), 5)
+    await svc._delete_frame(T, U, 0)
+    provider.release.set()
+    await _settle(_preview_inflight, (T, fid))
+
+    f = raw_frame(task_dir, fid)
+    assert f["index"] == 0 and f["visual_url"] == _png(1) and f["preview_state"] == "done"
+    svc.repo.add_dirty_frame.assert_awaited_once_with(T, 0), "dirty 标在提交时目标帧的 index"

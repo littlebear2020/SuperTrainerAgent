@@ -8,6 +8,7 @@ F2 audio 端点 Cache-Control（T8）
 
 import asyncio
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -879,6 +880,24 @@ async def test_t6e_remotion_course_skips_ass_and_segments(tmp_path, monkeypatch)
     assert stale_srt.read_text(encoding="utf-8") == "STALE SRT", "remotion 不消费整片 srt/ass——保持不动"
     assert seg.exists(), "remotion 无 segments 链——不删"
     svc.repo.clear_dirty_frames.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_t6f_batch_audio_tolerates_frame_id_missing_from_op_snapshot(tmp_path, monkeypatch):
+    """入口快照与盘面帧表对不上（帧表被入口快照之外的写入整表替换、帧 id 不在 op_ids 里）：兜底开一轮并留痕，
+    不在逐帧循环里 KeyError——那会让整批配音连同前面已成功帧的收尾一起失败（PR #100 评审第 1 轮）。"""
+    monkeypatch.setattr("app.gateway.video_gen.orchestration.tts.synthesize", _tts_fake())
+    monkeypatch.setattr("app.gateway.video_gen.service.run_ffmpeg", _ffmpeg_fake)
+    task_dir, sb = _seed_regen_task(tmp_path)
+    fids = [frame_id(task_dir, i) for i in range(2)]  # 路由入口先读出帧 id 快照，再按帧 id 生成 op_ids
+    svc = _regen_service(tmp_path)
+
+    result = await svc.regenerate_all_audio("vg_edit", USER, {fids[0]: "op-0"})  # 帧 1 的 id 不在快照里
+
+    assert result == {"failed_frames": [], "regenerated": 2}
+    frames = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))["frames"]
+    assert frames[0]["regen_state"] == "done" and frames[0]["regen_op_id"] == "op-0"
+    assert frames[1]["regen_state"] == "done" and re.fullmatch(r"[0-9a-f]{32}", frames[1]["regen_op_id"]), "兜底生成的 op_id 落在帧上"
 
 
 # ---------------------------------------------------------------------------
