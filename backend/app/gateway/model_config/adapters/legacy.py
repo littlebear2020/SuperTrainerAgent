@@ -37,11 +37,22 @@ def _existing_tool(module: str, name: str) -> Any:
     return getattr(importlib.import_module(module), name)
 
 
+async def _invoke(module: str, name: str, payload: dict[str, Any]) -> Any:
+    """调既有工具。它没吞干净的异常（解析异常页面、宿主配置没初始化、延迟 import 失败）也翻成可降级的
+    ``AdapterError``：分发层只认它，否则这一条绑定不记账、不降级，原始异常直接穿出。"""
+    try:
+        return await _existing_tool(module, name).ainvoke(payload)
+    except AdapterError:
+        raise
+    except Exception as exc:
+        raise AdapterError(f"既有工具调用失败：{type(exc).__name__}: {str(exc)[:_EXCERPT]}", status_code=502, retryable=True) from exc
+
+
 class DuckDuckGoSearchAdapter(Adapter):
     credential_required = False
 
     async def search(self, query: str, *, max_results: int = 5) -> SearchResult:
-        raw = await _existing_tool("deerflow.community.ddg_search.tools", "web_search_tool").ainvoke({"query": query, "max_results": max_results})
+        raw = await _invoke("deerflow.community.ddg_search.tools", "web_search_tool", {"query": query, "max_results": max_results})
         try:
             payload = json.loads(raw) if isinstance(raw, str) else raw
         except ValueError as exc:
@@ -58,7 +69,7 @@ class _ReaderFetchAdapter(Adapter):
     MODULE = ""
 
     async def fetch(self, url: str) -> FetchResult:
-        raw = await _existing_tool(self.MODULE, "web_fetch_tool").ainvoke({"url": url})
+        raw = await _invoke(self.MODULE, "web_fetch_tool", {"url": url})
         # 与既有 Reader 工具同一个判定：失败输出是「Error: …」这一行；正文以 Error 开头（技术文档常见）不算
         if not isinstance(raw, str) or not raw.strip() or raw.startswith("Error:"):
             detail = raw if isinstance(raw, str) else repr(raw)

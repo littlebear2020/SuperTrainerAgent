@@ -234,3 +234,29 @@ def test_the_ledger_methods_are_the_ones_the_media_types_know() -> None:
     from app.gateway._shared.media_constants import METHOD_TO_MEDIA_TYPE
 
     assert {capability: METHOD_TO_MEDIA_TYPE[method] for capability, method in dispatch.LEDGER_METHODS.items()} == {"search": "search", "fetch": "fetch", "asr": "asr", "ocr": "ocr"}
+
+
+@pytest.mark.asyncio
+async def test_a_binding_whose_adapter_is_not_wired_yields_to_the_next_one(targets, ledger, events) -> None:
+    """「不限预设」的组合（Reader 抓取）可以让管理员挑一个没登记 adapter 的预设。这条绑定调不了就换下一条——
+    不让「调用尚未接入」以原始形态穿出分发层、把整个能力带倒。"""
+    unwired = _target("Reader × 360", family="reader_fetch", pricing_provider=None)  # ("reader_fetch", "qihu") 没登记 adapter
+    targets(unwired, _target("DuckDuckGo 搜索", family="ddg_search", pricing_provider=None))
+
+    result = await dispatch.run("search", lambda adapter: adapter.search("车厘子"))
+
+    assert result.query == "车厘子" and [name for name, _ in _Fake.calls] == ["DuckDuckGo 搜索"]
+    assert ledger == [], "没打上游，不记账"
+    assert [(event["type"], event["failed_binding"], event["next_binding"]) for event in events] == [("capability_fallback", "Reader × 360", "DuckDuckGo 搜索")]
+    assert "调用尚未接入" in events[0]["reason"]
+
+
+@pytest.mark.asyncio
+async def test_when_the_only_binding_is_not_wired_the_capability_says_so(targets, ledger) -> None:
+    targets(_target("Reader × 360", family="reader_fetch", pricing_provider=None))
+
+    with pytest.raises(dispatch.CapabilityUnavailable) as unavailable:
+        await dispatch.run("search", lambda adapter: adapter.search("车厘子"))
+
+    assert [name for name, _ in unavailable.value.failures] == ["Reader × 360"] and "调用尚未接入" in str(unavailable.value)
+    assert (_Fake.calls, ledger) == ([], [])

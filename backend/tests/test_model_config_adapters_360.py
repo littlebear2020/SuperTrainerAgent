@@ -708,3 +708,43 @@ async def test_asr_refuses_an_input_with_neither_bytes_nor_a_url_before_the_call
         await adapter.transcribe(AudioInput(data=None, url=None))
 
     assert refused.value.retryable is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("adapter_class", "call"),
+    [
+        (legacy.DuckDuckGoSearchAdapter, lambda adapter: adapter.search("q")),
+        (legacy.JinaFetchAdapter, lambda adapter: adapter.fetch("https://a.example")),
+        (legacy.InfoQuestFetchAdapter, lambda adapter: adapter.fetch("https://a.example")),
+    ],
+)
+async def test_an_unexpected_exception_from_an_existing_tool_becomes_a_degradable_failure(monkeypatch: pytest.MonkeyPatch, adapter_class, call) -> None:
+    """既有工具没吞干净的异常（解析异常页面、宿主配置没初始化、延迟 import 失败）也要翻成 AdapterError：
+    分发层只认它，否则这一条绑定不记账、不降级，原始异常直接穿出。"""
+
+    class _Boom:
+        async def ainvoke(self, args: dict):
+            raise RuntimeError("readability exploded")
+
+    monkeypatch.setattr(legacy, "_existing_tool", lambda module, name: _Boom())
+    family = "ddg_search" if adapter_class is legacy.DuckDuckGoSearchAdapter else "reader_fetch"
+    adapter = adapter_class(_target(family, capability="search" if family == "ddg_search" else "fetch", upstream_model="x", preset="ddg" if family == "ddg_search" else "jina", base_url=None))
+
+    with pytest.raises(AdapterError, match="RuntimeError") as exc:
+        await call(adapter)
+
+    assert (exc.value.retryable, exc.value.status_code) == (True, 502)
+
+
+@pytest.mark.asyncio
+async def test_a_missing_community_module_is_a_degradable_failure_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    def missing(module: str, name: str):
+        raise ModuleNotFoundError(f"No module named {module!r}")
+
+    monkeypatch.setattr(legacy, "_existing_tool", missing)
+
+    with pytest.raises(AdapterError, match="No module named") as exc:
+        await legacy.JinaFetchAdapter(_target("reader_fetch", capability="fetch", upstream_model="x", preset="jina", base_url=None)).fetch("https://a.example")
+
+    assert (exc.value.retryable, exc.value.status_code) == (True, 502), "这一条绑定坏了，下一条（别的实现）可能好好的"
