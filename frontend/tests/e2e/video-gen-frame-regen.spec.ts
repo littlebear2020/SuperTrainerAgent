@@ -5,6 +5,9 @@
  * 迟到上一轮 done 忽略、already_running、运行中刷新、双击、本地等待超时、failed 直开、移动端无横向溢出、
  * 字幕保存 ass_warning。不以 URL/指纹判成功；终态由 mock queueRegenOutcome 在轮询中落到帧上。
  * 不使用 networkidle 充当异步完成条件。
+ *
+ * 帧身份计划 PR5（2026-12-08）：重生按「帧 id + 本轮 op_id」结案。请求头、replayed、接回（D11）、
+ * 文案按帧上的 regen_mode（D12）在这里做真实浏览器验收；mock 的重生路由与后端 regenerate_frame 路由同序（§3.4）。
  */
 import { expect, test, type Page } from "@playwright/test";
 
@@ -131,6 +134,40 @@ async function mainVideoSrc(page: Page) {
   return page.locator("video[controls]").first().getAttribute("src");
 }
 
+/** 播种分镜并返回目标镜的稳定 id（upsertStoryboard 就地按位置补 id，帧身份计划 D1：重生按帧 id 寻址与跟踪）。 */
+function seedStoryboard(
+  mock: MockVideoAPI,
+  taskType: "ai_image" | "ai_video",
+  frames: MockStoryboardFrame[],
+) {
+  mock.upsertStoryboard(TASK_ID, storyboardFor(taskType, frames));
+  return frames[FRAME]?.id ?? "";
+}
+
+/**
+ * 另一个标签页对同一帧发起重生：从页面上下文发一次带它自己 Idempotency-Key 的 POST——
+ * 走与本页同一个 mock 路由与在途登记（不带头 = 旧客户端口径，按路径 index 定位）。
+ */
+async function otherTabRegen(page: Page, opId: string) {
+  return page.evaluate(
+    async ({ taskId, frameIndex, opId }) => {
+      const res = await fetch(
+        `/api/video/tasks/${taskId}/frames/${frameIndex}/regenerate`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": opId,
+          },
+          body: JSON.stringify({ mode: "visual_only" }),
+        },
+      );
+      return (await res.json()) as unknown;
+    },
+    { taskId: TASK_ID, frameIndex: FRAME, opId },
+  );
+}
+
 for (const taskType of ["ai_image", "ai_video"] as const) {
   test(`${taskType}: 单镜重生 → done → 帧条刷新 → 重新合成 → 成片按交付时间刷新`, async ({
     page,
@@ -148,7 +185,7 @@ for (const taskType of ["ai_image", "ai_video"] as const) {
           ]
         : [frame(0), frame(1)];
     seedReadyTask(mock, taskType);
-    mock.upsertStoryboard(TASK_ID, storyboardFor(taskType, frames));
+    const targetId = seedStoryboard(mock, taskType, frames);
     await openDetail(page);
     const srcBefore = await mainVideoSrc(page);
     await clickFrame(page);
@@ -161,6 +198,21 @@ for (const taskType of ["ai_image", "ai_video"] as const) {
     await expect(page.getByText(UPDATED)).toHaveCount(0);
     expect(mock.regenerateRequests).toHaveLength(1);
     expect(mock.regenerateRequests[0]?.body).toEqual({ mode: "visual_only" });
+    // 帧身份计划 PR5：请求带帧 id 与本次点击的 op id；mock 与真实后端同序开第 1 轮
+    expect(mock.frameRegenRequests[0]).toMatchObject({
+      method: "POST",
+      frameId: targetId,
+      mode: "visual_only",
+    });
+    expect(mock.frameRegenRequests[0]?.opId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(mock.frameRegenResponses[0]).toMatchObject({
+      status: "started",
+      op_id: mock.frameRegenRequests[0]?.opId,
+      round: 1,
+      mode: "visual_only",
+    });
+    // 点击即跟踪：本轮终态到达前「重生画面」一直在途
+    await expect(page.getByTestId("frame-regen-visual")).toBeDisabled();
 
     mock.queueRegenOutcome(TASK_ID, FRAME, { state: "done" });
     await expect(page.getByText(UPDATED)).toBeVisible({ timeout: 15_000 });
@@ -416,12 +468,13 @@ test("进程重启式 stale running（读出折算 error、无阶段）：错误
   await expect(recomposeButton(page)).toBeEnabled({ timeout: 10_000 });
 });
 
-test("首见 running 且起始 visual_committed=true（跨轮次残留，如他处重生配音）：done 后提示「重新生成完成」、帧条不刷新", async ({
+test("刷新后仍在 running 的他处 audio_only 轮次（有 op）：接回 → done 提示「配音已更新」，不冒「画面已更新」、帧条不刷新", async ({
   page,
 }) => {
   const mock = mockVideoAPI(page);
   seedReadyTask(mock);
-  // 该帧此前成功重生过画面（committed 持久保留），本次是别处发起的 audio_only（画面不动）
+  // 该帧此前成功重生过画面（committed 持久保留），本次是别处发起的 audio_only（画面不动）：
+  // 帧 running、带着那一轮的 op——刷新后本页没有点击记录，按帧上的 op 接回
   mock.upsertStoryboard(
     TASK_ID,
     storyboardFor("ai_image", [
@@ -429,12 +482,48 @@ test("首见 running 且起始 visual_committed=true（跨轮次残留，如他�
       frame(1, {
         regen_state: "running",
         regen_state_at: new Date().toISOString(),
+        regen_op_id: "elsewhere-audio",
+        regen_round: 3,
+        regen_mode: "audio_only",
         visual_committed: true,
       }),
     ]),
   );
   await openDetail(page);
   const oldThumb = await thumb(page).getAttribute("src");
+  mock.queueRegenOutcome(TASK_ID, FRAME, {
+    state: "done",
+    visual_committed: false,
+    afterPolls: 2,
+  });
+  await expect(page.getByText(`帧 ${FRAME_LABEL} 配音已更新`)).toBeVisible({
+    timeout: 20_000,
+  });
+  await expect(page.getByText(UPDATED)).toHaveCount(0);
+  expect(await thumb(page).getAttribute("src")).toBe(oldThumb);
+});
+
+test("帧上没有 regen_mode 的轮次（部署前开的）：接回后 done 只提示「重新生成完成」，不冒「画面已更新」、帧条不刷新", async ({
+  page,
+}) => {
+  const mock = mockVideoAPI(page);
+  seedReadyTask(mock);
+  mock.upsertStoryboard(
+    TASK_ID,
+    storyboardFor("ai_image", [
+      frame(0),
+      frame(1, {
+        regen_state: "running",
+        regen_state_at: new Date().toISOString(),
+        regen_op_id: "legacy-op",
+        regen_round: 2,
+        visual_committed: false,
+      }),
+    ]),
+  );
+  await openDetail(page);
+  const oldThumb = await thumb(page).getAttribute("src");
+  // done 缺省提交画面并写新路径：页面不知道这一轮是什么模式，不冒「画面已更新」、不换缩略图
   mock.queueRegenOutcome(TASK_ID, FRAME, { state: "done", afterPolls: 2 });
   await expect(page.getByText(`帧 ${FRAME_LABEL} 重新生成完成`)).toBeVisible({
     timeout: 20_000,
@@ -443,23 +532,65 @@ test("首见 running 且起始 visual_committed=true（跨轮次残留，如他�
   expect(await thumb(page).getAttribute("src")).toBe(oldThumb);
 });
 
-test("迟到的上一轮 done（regen_state_at < started_at）必须被忽略", async ({
+test("部署前遗留的 running（没有 op_id）：不接回、不提示（由服务端折算收口）", async ({
   page,
 }) => {
+  const toasts = await watchToasts(page);
   const mock = mockVideoAPI(page);
   seedReadyTask(mock);
   mock.upsertStoryboard(
     TASK_ID,
     storyboardFor("ai_image", [
       frame(0),
-      frame(1, { regen_state: "done", regen_state_at: "2026-11-28T00:00:00Z" }),
+      frame(1, {
+        regen_state: "running",
+        regen_state_at: new Date().toISOString(),
+        visual_committed: false,
+      }),
+    ]),
+  );
+  await openDetail(page);
+  mock.queueRegenOutcome(TASK_ID, FRAME, { state: "done", afterPolls: 2 });
+  // 3s 一拍：留足两拍以上的余量让轮询把终态读到页面，期间不出现任何重生提示
+  await page.waitForTimeout(10_000);
+  expect(await toasts.inserts("画面已更新")).toBe(0);
+  expect(await toasts.inserts("配音已更新")).toBe(0);
+  expect(await toasts.inserts("重新生成完成")).toBe(0);
+});
+
+test("迟到的开轮前画面（上一轮的 done，op 是上一轮的）必须被忽略，只以本轮 done 结案", async ({
+  page,
+}) => {
+  const mock = mockVideoAPI(page);
+  seedReadyTask(mock);
+  // 上一轮（第 1 轮、op = prev-round）早已结束
+  mock.upsertStoryboard(
+    TASK_ID,
+    storyboardFor("ai_image", [
+      frame(0),
+      frame(1, {
+        regen_state: "done",
+        regen_state_at: "2026-11-28T00:00:00Z",
+        regen_op_id: "prev-round",
+        regen_round: 1,
+        regen_mode: "visual_only",
+        visual_committed: true,
+      }),
     ]),
   );
   await openDetail(page);
   await clickFrame(page);
   await page.getByTestId("frame-regen-visual").click();
   await expect(page.getByText(ACCEPTED)).toBeVisible({ timeout: 5_000 });
-  // 本轮受理后，服务端先回一次迟到的上一轮 done，再回本轮 done
+  // 本轮是第 2 轮、op = 本次点击的 key
+  expect(mock.frameRegenResponses[0]).toMatchObject({
+    status: "started",
+    round: 2,
+  });
+  expect(mock.frameRegenResponses[0]?.op_id).toBe(
+    mock.frameRegenRequests[0]?.opId,
+  );
+  // 本轮受理后，服务端先回一次迟到的开轮前画面（上一轮的 done + 上一轮的 op），再回本轮 done
   mock.queueRegenOutcome(TASK_ID, FRAME, {
     state: "done",
     staleDoneFirst: true,
@@ -471,36 +602,34 @@ test("迟到的上一轮 done（regen_state_at < started_at）必须被忽略", 
   await expect(page.getByText(UPDATED)).toHaveCount(1);
 });
 
-test("already_running：他标签页已发起 → 按其 started_at 判代 → done 后结案", async ({
+test("already_running：他标签页已发起 → 盯上在途的那一轮（op 是他人的）→ 该轮 done 后结案", async ({
   page,
 }) => {
   const mock = mockVideoAPI(page);
   seedReadyTask(mock);
-  mock.upsertStoryboard(
-    TASK_ID,
-    storyboardFor("ai_image", [frame(0), frame(1)]),
-  );
+  const targetId = seedStoryboard(mock, "ai_image", [frame(0), frame(1)]);
   await openDetail(page);
   await clickFrame(page);
-  // 他标签页在本页上次轮询之后发起：本页缓存仍是空闲，服务端已 running
-  const otherStartedAt = new Date().toISOString();
-  mock.upsertStoryboard(
-    TASK_ID,
-    storyboardFor("ai_image", [
-      frame(0),
-      // 画面轮次：后端写 running 时同次写 visual_committed=false
-      frame(1, {
-        regen_state: "running",
-        regen_state_at: otherStartedAt,
-        visual_committed: false,
-      }),
-    ]),
-  );
+  // 他标签页在本页上次轮询之后发起：服务端已 running（第 1 轮、op = 他标签页的 key），本页缓存仍是空闲
+  expect(await otherTabRegen(page, "other-tab-op")).toMatchObject({
+    status: "started",
+    op_id: "other-tab-op",
+    round: 1,
+    mode: "visual_only",
+  });
   await page.getByTestId("frame-regen-visual").click();
   await expect(
     page.getByText(`第 ${FRAME_LABEL} 帧正在重新生成，等待完成`),
   ).toBeVisible({ timeout: 5_000 });
   await expect(page.getByText(ACCEPTED)).toHaveCount(0);
+  // 本页这次点击的 key 加入了在途的那一轮：响应里是他人那一轮的 op
+  expect(mock.frameRegenRequests.at(-1)).toMatchObject({ frameId: targetId });
+  expect(mock.frameRegenRequests.at(-1)?.opId).not.toBe("other-tab-op");
+  expect(mock.frameRegenResponses.at(-1)).toMatchObject({
+    status: "already_running",
+    op_id: "other-tab-op",
+    round: 1,
+  });
   await expect(recomposeButton(page)).toHaveAttribute(
     "title",
     /正在重新生成，完成后再合成/,
@@ -534,7 +663,7 @@ test("运行中刷新页面后仍到达终态（服务端已 running → 页面�
   await expect(page.getByText(UPDATED)).toHaveCount(1);
 });
 
-test("双击重生：只受理一次，成功提示只出现一次", async ({ page }) => {
+test("双击重生：只受理一次、只开一轮，成功提示只出现一次", async ({ page }) => {
   const mock = mockVideoAPI(page);
   seedReadyTask(mock);
   mock.upsertStoryboard(
@@ -548,18 +677,65 @@ test("双击重生：只受理一次，成功提示只出现一次", async ({ pa
   mock.queueRegenOutcome(TASK_ID, FRAME, { state: "done", afterPolls: 2 });
   await expect(page.getByText(UPDATED)).toBeVisible({ timeout: 20_000 });
   await expect(page.getByText(UPDATED)).toHaveCount(1);
-  // 第二击若穿过前端禁用，服务端也只会 already_running（不重复付费受理）
+  // 点击即跟踪：第一击之后按钮即在途，第二击穿不过前端禁用；即便穿过，服务端也只会 already_running（不重复付费受理）
   const accepted = mock.regenerateRequests.length;
   expect(accepted).toBeGreaterThanOrEqual(1);
   expect(accepted).toBeLessThanOrEqual(2);
+  expect(
+    mock.frameRegenResponses.filter((r) => r.status === "started"),
+  ).toHaveLength(1);
 });
 
-/** 假时钟下 toast 会自动消失：按 sonner `<li data-sonner-toast>` 条目计数（条目可能先插入后填文案，
- *  故每次 DOM 变动都扫描未计过的条目，用 WeakSet 去重），并记录 storyboard GET 数。 */
-async function installClock(page: Page) {
-  await page.clock.install();
+test("服务端已受理但响应丢失：自动重试用同一个 key 重发，命中 replayed——只开一轮、只结案一次", async ({
+  page,
+}) => {
+  const mock = mockVideoAPI(page);
+  seedReadyTask(mock);
+  const targetId = seedStoryboard(mock, "ai_image", [frame(0), frame(1)]);
+  // 第一次 POST：mock 照常受理（写 running + 开轮），但响应在代理上丢了
+  mock.dropNextRegenResponse();
+  await openDetail(page);
+  await clickFrame(page);
+  await page.getByTestId("frame-regen-visual").click();
+
+  // 约 1 秒后重试：同一个 Idempotency-Key、同一个帧 id
+  await expect
+    .poll(() => mock.frameRegenRequests.length, { timeout: 10_000 })
+    .toBe(2);
+  const [first, second] = mock.frameRegenRequests;
+  expect(second).toMatchObject({ opId: first?.opId, frameId: targetId });
+  // 服务端视角：第一次开轮（started），第二次命中 replayed——没有第二轮
+  expect(mock.frameRegenResponses).toHaveLength(2);
+  expect(mock.frameRegenResponses[0]).toMatchObject({
+    status: "started",
+    op_id: first?.opId,
+    round: 1,
+  });
+  expect(mock.frameRegenResponses[1]).toMatchObject({
+    status: "replayed",
+    op_id: first?.opId,
+    round: 1,
+  });
+  await expect(page.getByText(ACCEPTED)).toBeVisible({ timeout: 5_000 });
+  await expect(page.getByText(/未能确认|重新生成失败/)).toHaveCount(0);
+
+  mock.queueRegenOutcome(TASK_ID, FRAME, { state: "done", afterPolls: 1 });
+  await expect(page.getByText(UPDATED)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(UPDATED)).toHaveCount(1);
+  expect(mock.frameRegenRequests).toHaveLength(2);
+});
+
+/** 记录页面生命周期内插入过的重生提示条目：toast 会自动消失（假时钟下更快），按 sonner
+ * `<li data-sonner-toast>` 的 DOM 插入计数才不会漏。条目可能先插入后填文案，故每次 DOM 变动都扫描
+ * 未计过的条目，用 WeakSet 去重。须在导航之前调用。 */
+async function watchToasts(page: Page) {
   await page.addInitScript(() => {
-    const KEYS = ["等待超时，可重试", "画面已更新", "配音已更新"];
+    const KEYS = [
+      "等待超时，可重试",
+      "画面已更新",
+      "配音已更新",
+      "重新生成完成",
+    ];
     const w = window as unknown as { toastInserts: Record<string, number> };
     w.toastInserts = {};
     const counted = new WeakSet<Element>();
@@ -588,6 +764,12 @@ async function installClock(page: Page) {
       key,
     );
   return { inserts };
+}
+
+/** 假时钟 + 重生提示计数（超时类用例：本地 5 分钟超时靠推进时钟触发）。 */
+async function installClock(page: Page) {
+  await page.clock.install();
+  return watchToasts(page);
 }
 
 /** 逐 500ms 推进假时钟直到条件成立（轮询/超时判定都挂在假时钟定时器上）。 */
@@ -686,7 +868,7 @@ test("本地等待超时后服务端折算 error（进程重启式）：错误�
   );
 });
 
-test("本地等待超时后手动重试：服务端仍在跑 → already_running（按其 started_at 判代）→ done 结案", async ({
+test("本地等待超时后手动重试：服务端仍在跑 → already_running（在途的 op / 轮次）→ done 结案", async ({
   page,
 }) => {
   const { mock, clock } = await startTimedOutRegen(page);
@@ -756,13 +938,20 @@ test("批量重生配音进行中（他处发起、audio_regen_running）：逐�
   mock.upsertStoryboard(
     TASK_ID,
     storyboardFor("ai_image", [
+      // 批量配音逐帧开轮：running + 该轮的 op（mode 记 audio_only）
       frame(0, {
         regen_state: "running",
         regen_state_at: new Date().toISOString(),
+        regen_op_id: "batch-audio-0",
+        regen_round: 2,
+        regen_mode: "audio_only",
       }),
       frame(1, {
         regen_state: "running",
         regen_state_at: new Date().toISOString(),
+        regen_op_id: "batch-audio-1",
+        regen_round: 2,
+        regen_mode: "audio_only",
       }),
     ]),
   );
