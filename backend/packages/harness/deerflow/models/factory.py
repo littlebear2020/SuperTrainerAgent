@@ -100,6 +100,9 @@ def create_chat_model(name: str | None = None, thinking_enabled: bool = False, *
     Returns:
         A chat model instance.
     """
+    # 回退模型要拿调用方原始的按次参数：下面按主模型的能力 / 分支摘参数摘的是同一本字典，
+    # 摘过的再交给回退，回退支不支持什么就由主模型替它决定了
+    original_kwargs = dict(kwargs)
     config = app_config or get_app_config()
     if name is None:
         name = config.models[0].name
@@ -228,4 +231,4 @@ def create_chat_model(name: str | None = None, thinking_enabled: bool = False, *
             existing_callbacks = model_instance.callbacks or []
             model_instance.callbacks = [*existing_callbacks, *callbacks]
             logger.debug(f"Tracing attached to model '{name}' with providers={len(callbacks)}")
-    return wrap_with_fallback(model_instance, name, thinking_enabled=thinking_enabled, app_config=config, attach_tracing=attach_tracing, kwargs=kwargs)
+    return wrap_with_fallback(model_instance, name, thinking_enabled=thinking_enabled, app_config=config, attach_tracing=attach_tracing, kwargs=original_kwargs)
