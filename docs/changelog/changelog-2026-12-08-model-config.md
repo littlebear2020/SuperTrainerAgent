@@ -5,7 +5,7 @@
 > - 做了什么：模型渠道 / 渠道凭据 / 能力绑定三张表（外加审计、baseline、版本戳表）与幂等迁移；store / secrets / 引用点枚举 / 探针 / 首启 seed；管理员 API 19 个端点；控制台「模型渠道」「能力配置」两个管理员页签。
 > - 关键决策：不提供硬删（DELETE = 停用）；首条启用的对话模型绑定自动成为系统默认；探针不写成本账本、10 秒冷却挂进程；参数表单由后端导出的 JSON Schema 驱动。
 > - 影响面：**零运行时影响**——名册仍读 `config.yaml`，库里的绑定要到批次 1b（物化层）才作用于运行时；面板顶部据 `registry_source` 明示这一点。
-> - 验证：后端 205 条 + 前端 53 条定向用例；全量门禁见「验收记录」；本批付费调用 0 笔。
+> - 验证：后端 213 条 + 前端 70 条定向用例；全量门禁与 draft PR 期间的本地评审处置见「验收记录」与「本地评审处置」；本批付费调用 0 笔。
 
 ## 批次 1a：底座
 
@@ -80,6 +80,10 @@
 10. **`openai_chat` 渠道的预设下拉包含 qihu / ark / openai_compatible**：种子渠道带着 `qihu` 预设，而该协议族已登记的组合是「任意预设」，只按组合推导的话下拉里只有「不限预设」，存量预设选不到。后端给 `Preset` 加 `families`，按协议族导出可选预设。
 11. **信任边界**：管理员可以把渠道端点配成任意 http(s) URL（含内网地址），不做 SSRF 过滤——内网网关是合法场景，能写端点的人本来就能改部署配置。
 12. **`config.example.yaml` 只加注释、不改 schema、不递增 `config_version`**（计划复审 #15）。
+13. **系统默认必须是一条启用的对话模型绑定**：创建与 PATCH 都拒绝「停用 + 设为默认」。理由同第 2 条——停用的默认会让名册里出现「有启用的对话模型却没有启用的默认」。「保存后探活」的流程相应改为：创建时不带默认位，探活通过后在同一次保存里「启用 + 设为默认」。
+14. **渠道停用期间不能在其下新建启用的绑定，也不能把绑定重新启用**：停用渠道 = 停用其下全部绑定，留一个「启用但永远不生效」的口子只会给物化层制造矛盾数据。只拦「重新启用」这一下——渠道停用前就启用的绑定，改名之类的无关编辑照常放行。
+15. **删除凭据受乐观锁约束、前端先确认**：它是唯一带硬删的写入口，而加密凭据不回显、删掉找不回；凭据端点同时按路径上的渠道限定（凭据不属于该渠道 → 404）。
+16. **seed 的标记检查在写事务里再做一次**：多实例同时首启时，外层检查与写事务之间可能已被别的实例抢先落库；落败的一方整体放弃，不写重任何一行、不抬版本戳。
 
 ### 与计划的偏差
 
@@ -96,12 +100,44 @@
 - **回归测试**：`tests/test_model_config_refs.py::test_gateway_imports_in_a_bare_interpreter` 在子进程里走真实的生产导入路径（不经 conftest 的桩）。
 - 已登记 backlog：环状导入与 conftest 的桩这个结构性问题不在本批范围内收口。
 
+### 本地评审处置（draft PR 期间，2026-12-09）
+
+PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 条：2 high / 9 medium / 20 low），按「先写红测试、再改」处置后再转正式评审——draft 期间每次 push 零 CI 成本，正式评审少一轮就省约一小时墙钟。逐条对着代码核实，结论如下。
+
+**核实成立并修掉的（后端 7 条用例、前端 18 条用例，全部先红后绿）**
+
+| # | 问题 | 处置 |
+|---|---|---|
+| 1 | **编辑已有绑定必被 422**（high）：编辑时把 `channel_id` / `capability` 一并铺进 PATCH 体，而后端 `BindingPatch` 是 `extra="forbid"`——任何一次编辑保存都会被拒。此前的 DOM 测试没有「编辑」路径，属漏测 | 编辑只送可修改字段并显式标注 `CapabilityBindingPatchBody`；补「编辑绑定」DOM 用例钉住请求体 |
+| 2 | 探针「先截断后脱敏」：上游回显的密钥恰好跨在截断点上时，剩下的半截替换不到（实测漏出 `fake-` + 7 位）。raw 鉴权下没有 Bearer 前缀，token 形态的正则也兜不住 | 先脱敏再截断；用例把密钥摆在截断点后 12 字符处 |
+| 3 | 停用的绑定可以被设为系统默认 | 写入口拒绝 `system_default_disabled`（决定 13） |
+| 4 | 渠道停用后仍可在其下新建 / 启用绑定 | 写入口拒绝 `channel_disabled`（决定 14） |
+| 5 | 凭据端点不看路径上的渠道（可跨渠道操作），删除凭据没有乐观锁 | 按渠道限定 + `version` 必填（决定 15） |
+| 6 | seed 标记检查在写事务外（TOCTOU） | 检查挪进写事务；用例在写事务入口前插入一次完整的「被抢先」 |
+| 7 | seed agent 配置读不出来（权限 / 编码）或不是对象时，停用守卫整体 500 | 只跳过读不出来的那一个 |
+| 8 | 高级参数 JSON 刚敲到合法就被重排成多行（光标跳位，第二个键没法接着写） | 草稿文本框改成「自己刚冒泡上去的值不算外部改写」；两个 JSON 编辑框合并成一个 `useDraftText` |
+| 9 | 409 版本冲突后不刷新，列表里还是旧 version，再点一次还是 409 | 冲突后自动重取列表 |
+| 10 | 表单 schema / 审计 / 名册状态的请求失败被渲染成空态；名册状态失败时连「降级中」的红条也一起消失 | 三个查询都给错误 + 重试 |
+| 11 | 删除凭据没有确认步骤 | 走确认弹层（决定 15） |
+| 12 | 绑定的组合已不可用时点保存没有任何反馈 | 保存按钮禁用并说明原因 |
+| 13 | 管理员身份中途变化时，停在模型配置页签的视图留一个没有对应页签的面板 | 退回总览 |
+| 14 | 编辑中的渠道从列表消失后拿 `version=0` 去撞乐观锁 | 表单跟着关 |
+| 15 | 其余低优先级顺手修：`useWrite` 返回类型透传（去掉断言）、路径 id 做 URL 编码、204 不再伪装成 `T`、数组 / 对象型默认值按内容比较、嵌套三元拆开、seed 提醒的 key、探活徽章颜色与文案一处定义、`_infer_preset` 对空端点的显式守卫 | — |
+
+**核实后不成立**
+
+- **`_infer_preset` 在端点为 None 时崩溃（high）**：`urlparse(None)` 实测返回空结果、不抛错；「yaml 模型不写端点」本来就有用例（`test_seed_migrates_yaml_roster_once…` 的 `m-c`、`test_infer_preset(None, None)`）。只加了一行显式守卫，不依赖这个冷僻行为。
+- **seed 竞态会写重 baseline**：整批写入在同一个事务里，撞上渠道名 / 标记主键即整体回滚，不会写重；真实的表现是落败方收到一个莫名其妙的「唯一键被占用」。第 6 条修的是这个。
+
+**未修、登记 backlog**：探针估价跨模块引用控制台路由的私有符号；两个面板的停用确认逻辑重复；管理员把凭据写进 `base_url` 查询串时的暴露面（与渠道视图同一闸门）。
+
 ### RED 清单
 
 - 迁移 / schemas / secrets / refs / store / seed / 路由：先写用例、确认红了再实现。路由测试首跑是收集错误（模块尚不存在），实现后转绿（现 67 条）。
 - 两处先红后修的回归：冷却跨 store 实例（`DID NOT RAISE ModelConfigError`）、启用唯一绑定时的系统默认（`enabled is True and False is True`）。
 - 表单导出的按协议族预设：`KeyError: 'any_preset'` 先红。
 - 前端面板测试：21 条里首跑 10 条红，其中两处是真缺陷（新建绑定没按 schema 初始化参数默认值；`openai_chat` 的预设下拉缺存量预设），其余是测试写错（API 是位置参数）与夹具没按能力区分。
+- 本地评审处置：后端新增 7 条、前端新增 18 条用例，首跑全部红（`7 failed` / `17 failed`，另一条「取消删除」是修完后补的）；其中探针半截密钥那条红的时候实测出现了 `fake-4b88f52`，seed 竞态那条红的时候抛的是 `UNIQUE constraint failed: model_channels.name`。
 - 未能严格先红的：前端 schema-form 逻辑与 API 层的用例和实现是同批写成、同批跑绿；没有留下红的证据。
 
 ## 验收记录
@@ -111,18 +147,18 @@
 - `tests/test_model_channel_migration.py` → `12 passed`
 - `tests/test_model_config_schemas.py` → `29 passed`
 - `tests/test_model_config_secrets.py` → `31 passed`
-- `tests/test_model_config_refs.py` → `18 passed`（含一条子进程裸导入的生产导入路径守卫，`slow`）
-- `tests/test_model_config_store.py` → `34 passed`
-- `tests/test_model_config_probe_and_seed.py` → `15 passed`
-- `tests/test_admin_model_config_router.py` → `67 passed`
+- `tests/test_model_config_refs.py` → `19 passed`（含一条子进程裸导入的生产导入路径守卫，`slow`）
+- `tests/test_model_config_store.py` → `36 passed`
+- `tests/test_model_config_probe_and_seed.py` → `16 passed`
+- `tests/test_admin_model_config_router.py` → `70 passed`
 
 前端定向（`cd frontend && pnpm exec vitest run <文件>`）：
 
-- `tests/unit/core/console/model-config-schema-form.test.ts` → `20 passed`
-- `tests/unit/core/console/model-config-api.test.ts` + `model-config-api.dom.test.ts` → `12 passed`
-- `tests/unit/components/workspace/console/console-model-config.dom.test.tsx` → `21 passed`
-- 既有控制台套件 `tests/unit/components/workspace/console` + `tests/unit/core/console` → `19 files / 177 passed`
-- `node scripts/check_i18n_keys.mjs` → `i18n key 存活检测通过：922 个叶子全活`
+- `tests/unit/core/console/model-config-schema-form.test.ts` → `21 passed`
+- `tests/unit/core/console/model-config-api.test.ts` + `model-config-api.dom.test.ts` → `13 passed`
+- `tests/unit/components/workspace/console/console-model-config.dom.test.tsx` → `36 passed`
+- 既有控制台套件 `tests/unit/core/console` + `tests/unit/components/workspace/console` → `17 files / 190 passed`
+- `node scripts/check_i18n_keys.mjs` → `i18n key 存活检测通过：925 个叶子全活`
 - `pnpm check:dead`（knip）→ 无未用导出
 
 前端全量（`cd frontend && pnpm check`）→ `✖ 120 problems (0 errors, 120 warnings)` + `All matched files use Prettier code style!`（warning 均为既有文件的 `import()` 类型注解，不在本批改动内）
@@ -131,11 +167,13 @@
 
 后端全量（`cd backend && make test`，修复裸解释器导入缺陷之后重跑）→ `11450 passed, 105 skipped, 636 warnings in 79.60s (0:01:19)`，`FAILED / ERROR` 行数 0
 
+同一条命令在本地评审处置之后再跑（新增 7 条用例）→ `11457 passed, 105 skipped, 633 warnings in 77.98s (0:01:17)`，`FAILED / ERROR` 行数 0
+
 修复之前的同一条命令（`-x`，带 conftest 桩）→ `1 failed, 11445 passed, 105 skipped`，即「全量门禁抓到的缺陷」一节的出处
 
-根 `make check`（backend lint + frontend eslint / tsc / prettier / knip / i18n + docs convention）→ 各步通过；refs 修复后复跑 `make -C backend lint` → `All checks passed!` + `1406 files already formatted`
+根 `make check`（backend lint + frontend eslint / tsc / prettier / knip / i18n + docs convention）→ 各步通过；refs 修复后复跑 `make -C backend lint` → `All checks passed!` + `1406 files already formatted`；本地评审处置之后再跑一遍 → `make check` 退出码 0（eslint `0 errors, 120 pre-existing warnings`、prettier clean、knip 无未用导出）
 
-路径审计（`git diff --name-only main...HEAD`）→ 40 个文件全部落在计划的 allow 内；ban 清单与 vendored 区零触碰
+路径审计（`git diff --name-only main...HEAD`）→ 42 个文件全部落在计划的 allow 内；ban 清单与 vendored 区零触碰（本地评审处置只改既有文件，文件数不变）
 
 付费调用 → 0 笔
 
