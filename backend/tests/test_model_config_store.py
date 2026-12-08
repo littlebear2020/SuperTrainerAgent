@@ -439,6 +439,41 @@ async def test_binding_update_validates_like_create(store: ModelConfigStore) -> 
 
 
 @pytest.mark.asyncio
+async def test_binding_patch_replaces_params_wholesale_so_cleared_fields_really_clear(store: ModelConfigStore) -> None:
+    """PATCH 的 ``params`` 是整体替换而不是逐键合并：提交体里没有的键即清空。
+    前端「留空的声明字段不进提交体」靠的就是这一点（否则已设置的参数永远清不掉）。"""
+    channel = await _channel(store)
+    binding = await _llm(store, channel, "a", "up-a", params={"display_name": "快速", "max_tokens": 100})
+
+    cleared = await store.update_binding(binding["id"], version=binding["version"], patch={"params": {"max_tokens": 100}})
+
+    assert cleared["params"] == {"max_tokens": 100}
+
+
+@pytest.mark.asyncio
+async def test_legacy_names_sharing_one_model_stay_editable(store: ModelConfigStore) -> None:
+    """yaml 里两个注册名共用一个 model 是存量形态：seed 后两条都要能照常改名 / 改参数；
+    但不许再新增同 model 的绑定，也不许把别的绑定改成这个 model（别名碰撞会让整组退出计费映射）。"""
+    config = _config(models=[ModelConfig(name="m-on", use="u", model="up-shared"), ModelConfig(name="m-off", use="u", model="up-shared")])
+    raw = {"models": [{"name": "m-on", "api_key": ""}, {"name": "m-off", "api_key": ""}]}
+    await store.seed_if_needed(config=config, raw_yaml=raw)
+    on, off = await store.list_bindings("llm")
+
+    renamed = await store.update_binding(off["id"], version=off["version"], patch={"name": "m-renamed", "params": {"max_tokens": 7}})
+
+    assert renamed["name"] == "m-renamed" and renamed["params"] == {"max_tokens": 7}
+    other = await _channel(store, "other")
+    with pytest.raises(Conflict) as taken:
+        await _llm(store, other, "m-third", "up-shared")
+    assert taken.value.code == "model_taken"
+    spare = await _llm(store, other, "m-spare", "up-spare")
+    with pytest.raises(Conflict) as taken:
+        await store.update_binding(spare["id"], version=spare["version"], patch={"upstream_model": "up-shared"})
+    assert taken.value.code == "model_taken"
+    assert on["upstream_model"] == "up-shared"
+
+
+@pytest.mark.asyncio
 async def test_first_enabled_llm_binding_becomes_system_default(store: ModelConfigStore) -> None:
     """只要还有启用的对话模型，就恰好有一条系统默认：没有默认时第一条启用的绑定自动顶上。"""
     channel = await _channel(store)
