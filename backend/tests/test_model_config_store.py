@@ -122,6 +122,33 @@ async def test_channel_name_unique_and_validation(store: ModelConfigStore) -> No
 
 
 @pytest.mark.asyncio
+async def test_channel_name_is_a_display_name(store: ModelConfigStore) -> None:
+    """渠道名是给管理员看的，中间可以带空白（「OpenAI 兼容网关」「Jina Reader」）；首尾空白自动去掉。"""
+    channel = await _channel(store, "OpenAI 兼容网关")
+    assert channel["name"] == "OpenAI 兼容网关"
+    renamed = await store.update_channel(channel["id"], version=channel["version"], patch={"name": "  Jina Reader  "})
+    assert renamed["name"] == "Jina Reader"
+    with pytest.raises(InvalidInput) as blank:
+        await _channel(store, " \t ")
+    assert blank.value.code == "invalid_name"
+    with pytest.raises(InvalidInput) as dot:
+        await _channel(store, ".hidden")
+    assert dot.value.code == "invalid_name"
+
+
+@pytest.mark.asyncio
+async def test_tool_binding_upstream_model_is_a_label_but_model_and_voice_ids_stay_strict(store: ModelConfigStore) -> None:
+    """search / fetch 工具没有「模型」可发，``upstream_model`` 只是显示标签（seed 写的就是渠道名）；
+    对话模型 / 音色 id 是要发给上游的标识，仍然不能带空白。"""
+    jina = await _channel(store, "jina", protocol_family="reader_fetch", preset="jina", auth_style="bearer")
+    binding = await store.create_binding(channel_id=jina["id"], capability="fetch", name="Jina 抓取", upstream_model="Jina Reader")
+    assert binding["upstream_model"] == "Jina Reader"
+    with pytest.raises(InvalidInput) as strict:
+        await _llm(store, await _channel(store, "360"), "m-a", "up a")
+    assert strict.value.code == "invalid_upstream_model"
+
+
+@pytest.mark.asyncio
 async def test_channel_update_missing_and_404(store: ModelConfigStore) -> None:
     with pytest.raises(Missing) as exc:
         await store.update_channel("nope", version=1, patch={"enabled": False})

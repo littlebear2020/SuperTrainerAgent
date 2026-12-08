@@ -325,6 +325,22 @@ async def test_seed_registers_keyless_tool_channels_on_top(store: ModelConfigSto
     assert report.bindings == 3
 
 
+async def test_seeded_tool_channel_and_binding_stay_editable(store: ModelConfigStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    """seed 不走写入口校验、直接落库；落库的值必须也过得了之后任何一次 PATCH 的校验——
+    否则「Jina Reader」这种带空格的渠道名 / 标签一旦导入就再也改不了，连切启停都会 422。"""
+    monkeypatch.setenv("JINA_TEST_KEY", "jina-" + pysecrets.token_hex(6))
+    raw = {"models": [_model("m-a", "up-a")], "tools": [{"name": "web_fetch", "group": "web", "use": "deerflow.community.jina_ai.tools:web_fetch_tool", "api_key": "$JINA_TEST_KEY"}]}
+    await store.seed_if_needed(config=_config(raw), raw_yaml=raw)
+    jina = next(channel for channel in await store.list_channels() if channel["preset"] == "jina")
+    (binding,) = await store.list_bindings("fetch")
+    assert (jina["name"], binding["upstream_model"]) == ("Jina Reader", "Jina Reader")
+
+    toggled = await store.update_channel(jina["id"], version=jina["version"], patch={"enabled": False})
+    assert toggled["enabled"] is False
+    off = await store.update_binding(binding["id"], version=binding["version"], patch={"enabled": False})
+    assert off["enabled"] is False
+
+
 async def test_seed_without_tool_section_adds_nothing_extra(store: ModelConfigStore) -> None:
     raw = {"models": [_model("m-a", "up-a")]}
     report = await store.seed_if_needed(config=_config(raw), raw_yaml=raw)
