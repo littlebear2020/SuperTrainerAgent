@@ -10,6 +10,7 @@ seed 的运行时物化在批次 1b；这里只断言落库形态。
 from __future__ import annotations
 
 import secrets as pysecrets
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -306,6 +307,27 @@ async def test_seed_writes_audit_and_marker(store: ModelConfigStore, yaml_key_en
         version = await session.get(ModelRegistryMetaRow, "registry_version")
     assert marker is not None and marker.int_value == 1 and marker.json_value["models"] == 1
     assert version is not None and version.int_value == 1
+
+
+async def test_seed_loses_cleanly_when_another_instance_seeds_first(store: ModelConfigStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    """多实例同时首启：检查过「还没 seed」之后、写事务开始之前，另一个实例抢先落库——本实例必须整体放弃，
+    不写重任何一行，也不抬版本戳。在写事务入口前插入一次完整的「被抢先」来模拟。"""
+    raw = {"models": [_model("m-a", "up-a")]}
+    config = _config(raw)
+    real_write = ModelConfigStore._write
+
+    @asynccontextmanager
+    async def raced_write(self: ModelConfigStore):
+        if self.actor == store.actor:
+            await ModelConfigStore(get_session_factory(), actor="other-instance").seed_if_needed(config=config, raw_yaml=raw)
+        async with real_write(self) as session:
+            yield session
+
+    monkeypatch.setattr(ModelConfigStore, "_write", raced_write)
+    report = await store.seed_if_needed(config=config, raw_yaml=raw)
+    assert report.seeded is False
+    assert (await store.registry_summary())["counts"] == {"channels": 1, "credentials": 1, "bindings": 1}
+    assert await store.registry_version() == 1, "落败的 seed 不写库、不抬版本戳"
 
 
 async def test_seed_groups_keyless_models_by_endpoint(store: ModelConfigStore) -> None:

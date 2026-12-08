@@ -211,10 +211,10 @@ async def test_credential_rotation_keeps_single_active(store: ModelConfigStore, 
     assert (await store.resolve_channel_secret(channel["id"])).value == "new-key-2222"
 
     # 手动切回旧凭据；停用当前 active 后渠道没有可用凭据
-    reactivated = await store.update_credential(first["id"], version=creds[first["id"]]["version"], active=True)
+    reactivated = await store.update_credential(channel["id"], first["id"], version=creds[first["id"]]["version"], active=True)
     assert reactivated["active"] is True
     assert (await store.resolve_channel_secret(channel["id"])).value == "old-key-1111"
-    await store.update_credential(first["id"], version=reactivated["version"], active=False)
+    await store.update_credential(channel["id"], first["id"], version=reactivated["version"], active=False)
     assert await store.resolve_channel_secret(channel["id"]) is None
 
 
@@ -241,7 +241,14 @@ async def test_delete_credential(store: ModelConfigStore, monkeypatch: pytest.Mo
     monkeypatch.setenv("MC_KEY", "k-1234")
     channel = await _channel(store)
     cred = await store.add_credential(channel["id"], source="env", env_var="MC_KEY")
-    await store.delete_credential(cred["id"])
+    other = await _channel(store, "other")
+    with pytest.raises(Missing) as stranger:
+        await store.delete_credential(other["id"], cred["id"], version=cred["version"])
+    assert stranger.value.code == "credential_not_found"
+    with pytest.raises(Conflict):
+        await store.delete_credential(channel["id"], cred["id"], version=cred["version"] + 1)
+    assert len((await store.get_channel(channel["id"]))["credentials"]) == 1, "被拒的删除不落库"
+    await store.delete_credential(channel["id"], cred["id"], version=cred["version"])
     assert (await store.get_channel(channel["id"]))["credentials"] == []
     assert await store.resolve_channel_secret(channel["id"]) is None
 
@@ -321,6 +328,46 @@ async def test_binding_validation(store: ModelConfigStore) -> None:
         await _llm(store, channel, "ok", "up-a", fallback_binding_id="nope")
     assert fallback.value.code == "invalid_fallback"
     assert await store.list_bindings() == []
+
+
+@pytest.mark.asyncio
+async def test_disabled_binding_cannot_be_the_system_default(store: ModelConfigStore) -> None:
+    """系统默认必须是一条启用的绑定：否则名册里会出现「有启用的对话模型却没有启用的默认」。"""
+    channel = await _channel(store)
+    with pytest.raises(InvalidInput) as rejected:
+        await _llm(store, channel, "off", "up-off", enabled=False, is_system_default=True)
+    assert rejected.value.code == "system_default_disabled"
+
+    off = await _llm(store, channel, "off", "up-off", enabled=False)
+    with pytest.raises(InvalidInput) as rejected:
+        await store.update_binding(off["id"], version=off["version"], patch={"is_system_default": True})
+    assert rejected.value.code == "system_default_disabled"
+
+    # 「启用 + 设为默认」放在同一次保存里是合法的（「保存后探活」就是探活通过后这么收尾）
+    enabled = await store.update_binding(off["id"], version=off["version"], patch={"enabled": True, "is_system_default": True})
+    assert enabled["enabled"] is True and enabled["is_system_default"] is True
+
+
+@pytest.mark.asyncio
+async def test_binding_cannot_be_enabled_under_a_disabled_channel(store: ModelConfigStore) -> None:
+    """停用渠道 = 停用其下全部绑定：渠道停用期间不能再在其下新建启用的绑定，也不能把绑定重新启用。"""
+    await _park_default(store)
+    channel = await _channel(store, "ark")
+    early = await _llm(store, channel, "early", "up-early")
+    await store.update_channel(channel["id"], version=channel["version"], patch={"enabled": False})
+
+    with pytest.raises(InvalidInput) as rejected:
+        await _llm(store, channel, "on", "up-on")
+    assert rejected.value.code == "channel_disabled"
+    off = await _llm(store, channel, "off", "up-off", enabled=False)
+    with pytest.raises(InvalidInput) as rejected:
+        await store.update_binding(off["id"], version=off["version"], patch={"enabled": True})
+    assert rejected.value.code == "channel_disabled"
+
+    # 渠道停用前就启用的绑定不受牵连：改名这类无关编辑不拦（否则渠道一停这条绑定就改不动了），仍可停用
+    renamed = await store.update_binding(early["id"], version=early["version"], patch={"name": "early-2"})
+    assert renamed["enabled"] is True and renamed["name"] == "early-2"
+    assert (await store.update_binding(early["id"], version=renamed["version"], patch={"enabled": False}))["enabled"] is False
 
 
 @pytest.mark.asyncio

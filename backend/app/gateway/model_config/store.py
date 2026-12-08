@@ -119,6 +119,10 @@ def _new_id() -> str:
     return str(uuid.uuid4())
 
 
+class _AlreadySeeded(Exception):
+    """写事务里发现 seed 标记已被别的实例抢先落下：本事务还没写任何行，整体放弃即可（只在 :meth:`ModelConfigStore.seed_if_needed` 内部流转）。"""
+
+
 @dataclass(frozen=True)
 class ResolvedSecret:
     """解析后的渠道密钥。只供运行时使用，禁止进日志 / 审计 / 响应。"""
@@ -511,11 +515,16 @@ class ModelConfigStore:
             audit.append(session, actor=self.actor, action="credential.rotate" if rotated is not None else "credential.create", object_type="credential", object_id=row.id, channel_id=channel.id, changes=changes, secrets=[secret_value])
             return _credential_view(row)
 
-    async def update_credential(self, credential_id: str, *, version: int | None, label: str | None = None, active: bool | None = None) -> dict[str, Any]:
+    async def _credential_of(self, session: AsyncSession, channel_id: str, credential_id: str) -> ModelChannelCredentialRow:
+        """凭据必须属于路径上的渠道：端点是 ``/model-channels/{渠道}/credentials/{凭据}``，不能跨渠道操作。"""
+        row = await session.get(ModelChannelCredentialRow, credential_id)
+        if row is None or row.channel_id != channel_id:
+            raise Missing("credential_not_found", "凭据不存在。")
+        return row
+
+    async def update_credential(self, channel_id: str, credential_id: str, *, version: int | None, label: str | None = None, active: bool | None = None) -> dict[str, Any]:
         async with self._write() as session:
-            row = await session.get(ModelChannelCredentialRow, credential_id)
-            if row is None:
-                raise Missing("credential_not_found", "凭据不存在。")
+            row = await self._credential_of(session, channel_id, credential_id)
             self._check_version(row, version)
             before = _credential_view(row)
             if label is not None:
@@ -543,11 +552,11 @@ class ModelConfigStore:
             audit.append(session, actor=self.actor, action=action, object_type="credential", object_id=row.id, channel_id=row.channel_id, changes=changes)
             return _credential_view(row)
 
-    async def delete_credential(self, credential_id: str) -> None:
+    async def delete_credential(self, channel_id: str, credential_id: str, *, version: int | None) -> None:
+        """删除是硬删且密钥不回显，所以同样受乐观锁约束：带着读取时的 ``version`` 才删得掉。"""
         async with self._write() as session:
-            row = await session.get(ModelChannelCredentialRow, credential_id)
-            if row is None:
-                raise Missing("credential_not_found", "凭据不存在。")
+            row = await self._credential_of(session, channel_id, credential_id)
+            self._check_version(row, version)
             before = _credential_view(row)
             await session.delete(row)
             audit.append(
@@ -585,6 +594,10 @@ class ModelConfigStore:
             raise InvalidInput("unknown_capability", "未知能力。", details={"capabilities": list(CAPABILITIES)})
         if is_system_default and capability != CAPABILITY_LLM:
             raise InvalidInput("system_default_not_allowed", "只有对话模型能设为系统默认。")
+        if is_system_default and not enabled:
+            # 停用的默认会让名册里出现「有启用的对话模型却没有启用的默认」，物化时又回落到隐式的「排最前的那条」。
+            # 「保存后探活」的流程要等探活通过后，把「启用 + 设为默认」放在同一次保存里
+            raise InvalidInput("system_default_disabled", "系统默认必须是一条启用的对话模型；请先启用它，或等探活通过后再设为默认。")
         combo = find_combo(capability, channel.protocol_family, channel.preset)
         if combo is None:
             raise InvalidInput("unknown_combo", "该渠道的协议族 × 预设不支持这个能力。", details={"capability": capability, "protocol_family": channel.protocol_family, "preset": channel.preset})
@@ -673,6 +686,9 @@ class ModelConfigStore:
     ) -> dict[str, Any]:
         async with self._write() as session:
             channel = await self._channel(session, channel_id)
+            if enabled and not channel.enabled:
+                # 停用渠道 = 停用其下全部绑定：渠道停用期间不能在其下建出「启用」的绑定
+                raise InvalidInput("channel_disabled", "渠道已停用：请先重新启用渠道，再在其下新建或启用绑定。")
             clean = await self._validate_binding(
                 session, channel, exclude_id=None, capability=capability, name=name, upstream_model=upstream_model, params=params, is_system_default=is_system_default, fallback_binding_id=fallback_binding_id, enabled=bool(enabled)
             )
@@ -721,6 +737,12 @@ class ModelConfigStore:
             row = await self._binding(session, binding_id)
             self._check_version(row, version)
             channel = await self._channel(session, row.channel_id)
+            enabled = bool(patch.get("enabled", row.enabled))
+            if row.enabled and not enabled and row.is_system_default:
+                raise InvalidInput("system_default_required", "该绑定是系统默认模型；请先把系统默认改到另一条对话模型绑定，再停用它。")
+            if "enabled" in patch and enabled and not row.enabled and not channel.enabled:
+                # 只拦「重新启用」这一下：渠道停用前就启用的绑定不受牵连，改名之类的无关编辑照常放行
+                raise InvalidInput("channel_disabled", "渠道已停用：请先重新启用渠道，再启用其下的绑定。")
             merged = {
                 "name": patch.get("name", row.name),
                 "upstream_model": patch.get("upstream_model", row.upstream_model),
@@ -728,13 +750,10 @@ class ModelConfigStore:
                 "is_system_default": bool(patch.get("is_system_default", row.is_system_default)),
                 "fallback_binding_id": patch.get("fallback_binding_id", row.fallback_binding_id),
             }
-            enabled = bool(patch.get("enabled", row.enabled))
             clean = await self._validate_binding(session, channel, exclude_id=row.id, capability=row.capability, enabled=enabled, **merged)
             before = (await self._binding_views(session, [row]))[0]
             if row.enabled and not enabled:
                 if row.capability == CAPABILITY_LLM:
-                    if row.is_system_default:
-                        raise InvalidInput("system_default_required", "该绑定是系统默认模型；请先把系统默认改到另一条对话模型绑定，再停用它。")
                     refs = find_model_references(row.name, config)
                     if refs:
                         raise InvalidInput("model_referenced", describe_references(refs), details={"references": [reference.as_dict() for reference in refs]})
@@ -922,102 +941,109 @@ class ModelConfigStore:
         raw_models = [item for item in (raw_yaml.get("models") or []) if isinstance(item, dict) and item.get("name")]
         warnings: list[str] = []
         resolved = {model.name: model for model in config.models}
-        async with self._write() as session:
-            for raw in raw_models:
-                session.add(ModelRegistryBaselineRow(name=raw["name"], entry_json=_baseline_entry(raw)))
-            # 渠道按（凭据引用, 端点）分组：同一把 key + 同一网关的模型共用一个渠道
-            groups: dict[tuple[str, str], tuple[str, ModelChannelRow | None]] = {}
-            channels: list[ModelChannelRow] = []
-            bindings: list[CapabilityBindingRow] = []
-            names_taken: set[str] = set()
-            for index, raw in enumerate(raw_models):
-                name = raw["name"]
-                model_cfg = resolved.get(name)
-                if model_cfg is None:
-                    warnings.append(f"模型 {name!r} 在已加载的配置里不存在，跳过")
-                    continue
-                key_ref = raw.get("api_key")
-                env_var = key_ref[1:] if isinstance(key_ref, str) and key_ref.startswith("$") and key_ref[1:] else None
-                if key_ref and env_var is None:
-                    warnings.append(f"模型 {name!r} 的 api_key 不是 env 引用，未复制密钥：请在模型渠道里为它补一条凭据")
-                endpoint = next((value for value in (getattr(model_cfg, key, None) for key in _ENDPOINT_KEYS) if value), None)
-                group_key = (env_var or ("__none__" if not key_ref else "__literal__"), endpoint or "")
-                if group_key not in groups:
-                    preset, label = _infer_preset(env_var, endpoint)
-                    channel_name = label
-                    serial = 2
-                    while channel_name in names_taken:
-                        channel_name = f"{label}-{serial}"
-                        serial += 1
-                    names_taken.add(channel_name)
-                    channel = ModelChannelRow(
-                        id=_new_id(),
-                        name=channel_name,
-                        protocol_family=OPENAI_CHAT,
-                        base_url=endpoint,
-                        auth_style="bearer",
-                        preset=preset,
-                        enabled=True,
-                        extra_json={"seeded_from": "config.yaml"},
-                        sort_order=len(channels),
-                        created_by=SEED_ACTOR,
-                        updated_by=SEED_ACTOR,
-                    )
-                    channels.append(channel)
-                    credential = None
-                    if env_var:
-                        credential = ModelChannelCredentialRow(
+        try:
+            async with self._write() as session:
+                # 标记检查也在写事务里再做一次：多实例同时首启时，外层检查与这里之间可能已被别的实例抢先落库。
+                # 本事务此时还没写任何一行，直接放弃即可（真在提交时撞上标记主键，整批也会回滚，不会写重）
+                if await session.get(ModelRegistryMetaRow, SEED_MARKER_KEY) is not None:
+                    raise _AlreadySeeded
+                for raw in raw_models:
+                    session.add(ModelRegistryBaselineRow(name=raw["name"], entry_json=_baseline_entry(raw)))
+                # 渠道按（凭据引用, 端点）分组：同一把 key + 同一网关的模型共用一个渠道
+                groups: dict[tuple[str, str], tuple[str, ModelChannelRow | None]] = {}
+                channels: list[ModelChannelRow] = []
+                bindings: list[CapabilityBindingRow] = []
+                names_taken: set[str] = set()
+                for index, raw in enumerate(raw_models):
+                    name = raw["name"]
+                    model_cfg = resolved.get(name)
+                    if model_cfg is None:
+                        warnings.append(f"模型 {name!r} 在已加载的配置里不存在，跳过")
+                        continue
+                    key_ref = raw.get("api_key")
+                    env_var = key_ref[1:] if isinstance(key_ref, str) and key_ref.startswith("$") and key_ref[1:] else None
+                    if key_ref and env_var is None:
+                        warnings.append(f"模型 {name!r} 的 api_key 不是 env 引用，未复制密钥：请在模型渠道里为它补一条凭据")
+                    endpoint = next((value for value in (getattr(model_cfg, key, None) for key in _ENDPOINT_KEYS) if value), None)
+                    group_key = (env_var or ("__none__" if not key_ref else "__literal__"), endpoint or "")
+                    if group_key not in groups:
+                        preset, label = _infer_preset(env_var, endpoint)
+                        channel_name = label
+                        serial = 2
+                        while channel_name in names_taken:
+                            channel_name = f"{label}-{serial}"
+                            serial += 1
+                        names_taken.add(channel_name)
+                        channel = ModelChannelRow(
                             id=_new_id(),
-                            channel_id=channel.id,
-                            label="config.yaml",
-                            source="env",
-                            env_var=env_var,
-                            active=True,
-                            secret_last4=sec.last4(sec.resolve_env_secret(env_var)),
+                            name=channel_name,
+                            protocol_family=OPENAI_CHAT,
+                            base_url=endpoint,
+                            auth_style="bearer",
+                            preset=preset,
+                            enabled=True,
+                            extra_json={"seeded_from": "config.yaml"},
+                            sort_order=len(channels),
                             created_by=SEED_ACTOR,
                             updated_by=SEED_ACTOR,
                         )
-                    # 这些表之间没有 ORM relationship，单元工作不知道插入顺序：渠道 → 凭据 → 绑定逐级落库
-                    session.add(channel)
-                    await session.flush()
-                    if credential is not None:
-                        session.add(credential)
+                        channels.append(channel)
+                        credential = None
+                        if env_var:
+                            credential = ModelChannelCredentialRow(
+                                id=_new_id(),
+                                channel_id=channel.id,
+                                label="config.yaml",
+                                source="env",
+                                env_var=env_var,
+                                active=True,
+                                secret_last4=sec.last4(sec.resolve_env_secret(env_var)),
+                                created_by=SEED_ACTOR,
+                                updated_by=SEED_ACTOR,
+                            )
+                        # 这些表之间没有 ORM relationship，单元工作不知道插入顺序：渠道 → 凭据 → 绑定逐级落库
+                        session.add(channel)
                         await session.flush()
-                    groups[group_key] = (channel.id, channel)
-                channel_id, channel = groups[group_key]
-                params = _drop_secret_keys({key: value for key, value in model_cfg.model_dump(exclude_unset=True).items() if key not in _LLM_COLUMN_KEYS})
-                binding = CapabilityBindingRow(
-                    id=_new_id(),
-                    channel_id=channel_id,
-                    capability=CAPABILITY_LLM,
-                    name=name,
-                    upstream_model=getattr(model_cfg, "model", None) or raw.get("model") or name,
-                    params_json=params or None,
-                    priority=index + 1,
-                    enabled=True,
-                    visible_to_users=bool(getattr(model_cfg, "modes", None)),
-                    is_system_default=not bindings,
-                    created_by=SEED_ACTOR,
-                    updated_by=SEED_ACTOR,
+                        if credential is not None:
+                            session.add(credential)
+                            await session.flush()
+                        groups[group_key] = (channel.id, channel)
+                    channel_id, channel = groups[group_key]
+                    params = _drop_secret_keys({key: value for key, value in model_cfg.model_dump(exclude_unset=True).items() if key not in _LLM_COLUMN_KEYS})
+                    binding = CapabilityBindingRow(
+                        id=_new_id(),
+                        channel_id=channel_id,
+                        capability=CAPABILITY_LLM,
+                        name=name,
+                        upstream_model=getattr(model_cfg, "model", None) or raw.get("model") or name,
+                        params_json=params or None,
+                        priority=index + 1,
+                        enabled=True,
+                        visible_to_users=bool(getattr(model_cfg, "modes", None)),
+                        is_system_default=not bindings,
+                        created_by=SEED_ACTOR,
+                        updated_by=SEED_ACTOR,
+                    )
+                    session.add(binding)
+                    bindings.append(binding)
+                llm_count = len(bindings)
+                tool_channels = await self._seed_tool_channels(session, config=config, raw_yaml=raw_yaml)
+                channels += [channel for channel, _ in tool_channels]
+                bindings += [binding for _, binding in tool_channels]
+                await session.flush()
+                session.add(ModelRegistryMetaRow(key=SEED_MARKER_KEY, int_value=1, json_value={"at": _iso(_now()), "actor": SEED_ACTOR, "models": llm_count, "channels": len(channels), "warnings": warnings}))
+                audit.append(
+                    session,
+                    actor=SEED_ACTOR,
+                    action="seed",
+                    object_type="registry",
+                    object_id="seed",
+                    changes={"channels": [0, len(channels)], "bindings": [0, len(bindings)], "baseline": [0, len(raw_models)]},
+                    detail="; ".join(warnings) or None,
                 )
-                session.add(binding)
-                bindings.append(binding)
-            llm_count = len(bindings)
-            tool_channels = await self._seed_tool_channels(session, config=config, raw_yaml=raw_yaml)
-            channels += [channel for channel, _ in tool_channels]
-            bindings += [binding for _, binding in tool_channels]
-            await session.flush()
-            session.add(ModelRegistryMetaRow(key=SEED_MARKER_KEY, int_value=1, json_value={"at": _iso(_now()), "actor": SEED_ACTOR, "models": llm_count, "channels": len(channels), "warnings": warnings}))
-            audit.append(
-                session,
-                actor=SEED_ACTOR,
-                action="seed",
-                object_type="registry",
-                object_id="seed",
-                changes={"channels": [0, len(channels)], "bindings": [0, len(bindings)], "baseline": [0, len(raw_models)]},
-                detail="; ".join(warnings) or None,
-            )
-            return SeedReport(seeded=True, models=len(raw_models), channels=len(channels), bindings=len(bindings), warnings=warnings)
+                return SeedReport(seeded=True, models=len(raw_models), channels=len(channels), bindings=len(bindings), warnings=warnings)
+        except _AlreadySeeded:
+            return SeedReport(seeded=False)
 
     async def _seed_tool_channels(self, session: AsyncSession, *, config: AppConfig, raw_yaml: dict[str, Any]) -> list[tuple[ModelChannelRow, CapabilityBindingRow]]:
         """把 ``tools`` 段里的 DDG / Jina / InfoQuest 登记成渠道 + 绑定（能力内按出现顺序置顶）。
@@ -1085,7 +1111,8 @@ class ModelConfigStore:
 
 def _infer_preset(env_var: str | None, endpoint: str | None) -> tuple[str | None, str]:
     """按 env 名 / 端点域名猜预设；认不出来就当通用 OpenAI 兼容网关。"""
-    host = (urlparse(endpoint).netloc or "").lower()
+    # 不写端点的模型（直连官方 API 的条目）endpoint 是 None，别把它喂给 urlparse
+    host = (urlparse(endpoint).netloc or "").lower() if endpoint else ""
     upper = (env_var or "").upper()
     if "360" in host or upper.startswith(("QIHU", "360")):
         return "qihu", PRESETS["qihu"].label

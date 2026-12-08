@@ -327,11 +327,58 @@ async def test_credential_rotation_deactivates_previous_and_is_audited(db) -> No
         second = _env_credential(client, channel["id"], "NEW_KEY", label="新")
         creds = {item["id"]: item for item in client.get(f"/api/admin/model-channels/{channel['id']}").json()["credentials"]}
         assert creds[first["id"]]["active"] is False and creds[second["id"]]["active"] is True
-        assert client.patch(f"/api/admin/model-channels/{channel['id']}/credentials/{first['id']}", json={"version": creds[first["id"]]["version"], "label": "已轮换"}).json()["label"] == "已轮换"
-        assert client.delete(f"/api/admin/model-channels/{channel['id']}/credentials/{first['id']}").status_code == 204
+        renamed = client.patch(f"/api/admin/model-channels/{channel['id']}/credentials/{first['id']}", json={"version": creds[first["id"]]["version"], "label": "已轮换"})
+        assert renamed.json()["label"] == "已轮换"
+        assert client.delete(f"/api/admin/model-channels/{channel['id']}/credentials/{first['id']}", params={"version": creds[first["id"]]["version"]}).status_code == 409, "改名后 version 已抬，旧版本删不掉"
+        assert client.delete(f"/api/admin/model-channels/{channel['id']}/credentials/{first['id']}", params={"version": renamed.json()["version"]}).status_code == 204
         assert [item["id"] for item in client.get(f"/api/admin/model-channels/{channel['id']}").json()["credentials"]] == [second["id"]]
     actions = sorted(item["action"] for item in _audit(client, channel_id=channel["id"]))
     assert actions == ["channel.create", "credential.create", "credential.delete", "credential.rotate", "credential.update"], "轮换本身是一行 credential.rotate"
+
+
+async def test_credential_endpoints_are_scoped_to_their_channel(db) -> None:
+    """凭据端点是 `/model-channels/{渠道}/credentials/{凭据}`：凭据不属于路径上的渠道时 404，不能跨渠道操作。"""
+    with _client() as client:
+        mine, other = _channel(client, "mine"), _channel(client, "other")
+        cred = _env_credential(client, mine["id"])
+        stranger = f"/api/admin/model-channels/{other['id']}/credentials/{cred['id']}"
+        assert client.patch(stranger, json={"version": cred["version"], "label": "改名"}).status_code == 404
+        assert client.delete(stranger, params={"version": cred["version"]}).status_code == 404
+        shown = client.get(f"/api/admin/model-channels/{mine['id']}").json()["credentials"]
+        assert [item["id"] for item in shown] == [cred["id"]] and shown[0]["label"] == cred["label"], "被拒的请求不落任何改动"
+
+
+async def test_credential_delete_requires_the_current_version(db) -> None:
+    """删除凭据也受乐观锁约束：不带 version 422，版本不符 409，带着读取时的 version 才删得掉。"""
+    with _client() as client:
+        channel = _channel(client)
+        cred = _env_credential(client, channel["id"])
+        path = f"/api/admin/model-channels/{channel['id']}/credentials/{cred['id']}"
+        assert client.delete(path).status_code == 422
+        assert client.delete(path, params={"version": cred["version"] + 1}).status_code == 409
+        assert len(client.get(f"/api/admin/model-channels/{channel['id']}").json()["credentials"]) == 1
+        assert client.delete(path, params={"version": cred["version"]}).status_code == 204
+        assert client.get(f"/api/admin/model-channels/{channel['id']}").json()["credentials"] == []
+
+
+async def test_probe_excerpt_is_scrubbed_before_it_is_truncated(db, monkeypatch: pytest.MonkeyPatch) -> None:
+    """先脱敏再截断：上游回显的密钥恰好跨在截断点上时，剩下的半截也不能进审计 / 响应。"""
+    secret = "fake-" + pysecrets.token_hex(12)
+    monkeypatch.setenv("PROBE_TEST_KEY", secret)
+    # raw 鉴权下回显的密钥前面没有 Bearer，token 形态的正则兜不住；正文凑到截断点落在密钥开头之后 12 个字符处
+    padding = "x" * (probe_mod._EXCERPT - len('{"error": "') - 13)
+    monkeypatch.setattr(probe_mod, "_transport", httpx.MockTransport(_Upstream(status=401, body={"error": f"{padding} {secret}"})))
+    with _client() as client:
+        channel = _channel(client, auth_style="raw")
+        _env_credential(client, channel["id"])
+        binding = _binding(client, channel["id"], "m-a", "up-a")
+        response = client.post(f"/api/admin/capability-bindings/{binding['id']}/probe")
+        assert response.status_code == 200 and response.json()["ok"] is False
+        assert secret[:12] not in response.text, "截断点落在密钥中间时不能漏出前半截"
+        assert secret[:12] not in client.get(f"/api/admin/capability-bindings/{binding['id']}").text
+    audit = _audit(client, channel_id=channel["id"])[0]
+    assert audit["http_status"] == 401 and secret[:12] not in repr(audit)
+    assert secret not in await _dump_db()
 
 
 async def test_validation_error_never_echoes_submitted_secret(db) -> None:
@@ -376,7 +423,7 @@ async def test_logs_never_contain_secret_or_ciphertext(db, master_key: str, upst
             client.post(f"/api/admin/model-channels/{channel['id']}/credentials", json={"source": "encrypted", "secret": "fake-" + pysecrets.token_hex(12)})
             assert client.post(f"/api/admin/model-channels/{channel['id']}/probe").status_code == 200
             client.patch(f"/api/admin/model-channels/{channel['id']}/credentials/{first['id']}", json={"version": first["version"], "label": "改名"})
-            client.delete(f"/api/admin/model-channels/{channel['id']}/credentials/{first['id']}")
+            client.delete(f"/api/admin/model-channels/{channel['id']}/credentials/{first['id']}", params={"version": first["version"]})
     assert any(record.name == "app.gateway.routers.admin_model_config" for record in caplog.records), "探针留一行应用日志"
     dumped = "\n".join(f"{record.name}: {record.getMessage()}" for record in caplog.records)
     assert secret not in dumped

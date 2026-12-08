@@ -279,12 +279,17 @@ async def add_credential(request: Request, channel_id: str, body: CredentialCrea
 
 @router.patch("/model-channels/{channel_id}/credentials/{credential_id}", summary="修改凭据（备注 / 启停）")
 async def update_credential(request: Request, channel_id: str, credential_id: str, body: CredentialPatch) -> dict[str, Any]:
-    return await _store(request).update_credential(credential_id, version=body.version, label=body.label, active=body.active)
+    return await _store(request).update_credential(channel_id, credential_id, version=body.version, label=body.label, active=body.active)
 
 
 @router.delete("/model-channels/{channel_id}/credentials/{credential_id}", status_code=204, summary="删除凭据")
-async def delete_credential(request: Request, channel_id: str, credential_id: str) -> Response:
-    await _store(request).delete_credential(credential_id)
+async def delete_credential(
+    request: Request,
+    channel_id: str,
+    credential_id: str,
+    version: int = Query(..., description="读取时的 version（乐观锁）"),
+) -> Response:
+    await _store(request).delete_credential(channel_id, credential_id, version=version)
     return Response(status_code=204)
 
 
