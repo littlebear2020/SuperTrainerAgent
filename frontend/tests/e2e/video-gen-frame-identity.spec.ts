@@ -11,24 +11,34 @@ const TASK_ID = "vg-frame-identity-e2e";
 /** 后端 D3 的固定 409 文案（routers/video_gen.py `_FRAME_GONE_DETAIL`），逐字。 */
 const FRAME_GONE = "该镜已被删除或位置已变化，请刷新后重试";
 
+/** 三镜的原始夹具（每次调用都是新对象）。 */
+function makeFrames(): MockStoryboardFrame[] {
+  return [0, 1, 2].map((i) => ({
+    index: i,
+    narration: `第 ${i + 1} 镜旁白`,
+    image_prompt: `prompt ${i}`,
+    duration: 4,
+    visual_url: `https://example.com/old-${i}.png`,
+    local_visual_path: null,
+  }));
+}
+
 /** 三镜都有图：帧卡的预览入口是「重新生成」。 */
 const STORYBOARD: MockStoryboard = {
   title: "帧身份 E2E",
   config: { video_type: "ai_image", width: 1080, height: 1920 },
   status: "draft",
-  frames: [0, 1, 2].map(
-    (i): MockStoryboardFrame => ({
-      index: i,
-      narration: `第 ${i + 1} 镜旁白`,
-      image_prompt: `prompt ${i}`,
-      duration: 4,
-      visual_url: `https://example.com/old-${i}.png`,
-      local_visual_path: null,
-    }),
-  ),
+  frames: makeFrames(),
   total_duration: 12,
   audio_ready: true,
 };
+
+// 夹具与 mock 共用同一引用（id 由 upsertStoryboard 就地补齐），mock 的删帧会原地改写 `frames`：同一个 worker
+// 进程里后跑的用例会继承前一条留下的帧表与轮次字段（「响应丢失 → replayed」因此断言 round: 1、实得 2——
+// 单 worker 必现，多 worker 看调度，CI 靠 retries: 2 换 worker 重试才过）。每条用例开始前重建。
+test.beforeEach(() => {
+  STORYBOARD.frames = makeFrames();
+});
 
 /** 与 video-gen-storyboard-edit.spec.ts 同一份 PNG 夹具（mock 不校验内容）。 */
 const PNG = Buffer.from(
