@@ -269,7 +269,11 @@ export const zhCN: Translations = {
     mcChannelsSubtitle:
       "一个渠道 = 一个账号 / 一把 key + 默认端点 + 协议族。凭据只保存 env 引用或加密密文，保存后只显示末四位。",
     mcChannelsTitle: "模型渠道",
+    mcComboUnavailable:
+      "该绑定的「能力 × 协议族」组合已不可用（后端登记已变化），无法保存；请新建绑定替代。",
     mcCredentialActivate: "保存后立即启用（同渠道只有一条启用中的凭据）",
+    mcCredentialDeleteConfirm:
+      "删除这条凭据？密钥不回显，删除后无法找回，只能重新录入。",
     mcCredentialEnvVar: "环境变量名",
     mcCredentialEnvVarHint:
       "只存变量名，运行时从宿主环境读取；不复制任何明文。",
@@ -313,6 +317,8 @@ export const zhCN: Translations = {
     mcProbeStatusPass: "探活通过",
     mcProbeStatusUnverified: "未探活",
     mcProtocolFamily: "协议族",
+    mcRegistryError:
+      "运行时名册状态读取失败：无法确认运行时此刻读的是库还是 config.yaml 基线。请重试。",
     mcRegistryLive: "运行时读库：除生图 / 生视频外的能力，改完约 3 秒内生效。",
     mcRestartRequired: "待重启",
     mcSave: "保存",

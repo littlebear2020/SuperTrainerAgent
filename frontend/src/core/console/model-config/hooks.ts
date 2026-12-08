@@ -103,9 +103,9 @@ export function useModelConfigAudit(enabled: boolean, limit = 20) {
   });
 }
 
-/** 写入统一出口：成功后失效整个 model-config 命名空间。 */
-function useWrite<TVariables>(
-  writer: (variables: TVariables) => Promise<unknown>,
+/** 写入统一出口：成功后失效整个 model-config 命名空间。返回类型跟着 writer 走，调用点不用断言。 */
+function useWrite<TVariables, TResult>(
+  writer: (variables: TVariables) => Promise<TResult>,
 ) {
   const scope = useModelConfigScope();
   const queryClient = useQueryClient();
@@ -147,8 +147,13 @@ export const usePatchModelChannelCredential = () =>
       patchModelChannelCredential(vars.channelId, vars.credentialId, vars.body),
   );
 export const useDeleteModelChannelCredential = () =>
-  useWrite((vars: { channelId: string; credentialId: string }) =>
-    deleteModelChannelCredential(vars.channelId, vars.credentialId),
+  useWrite(
+    (vars: { channelId: string; credentialId: string; version: number }) =>
+      deleteModelChannelCredential(
+        vars.channelId,
+        vars.credentialId,
+        vars.version,
+      ),
   );
 export const useProbeModelChannel = () =>
   useWrite((channelId: string) => probeModelChannel(channelId));

@@ -433,6 +433,20 @@ describe("model-config panels", () => {
   const shows = (key: Parameters<typeof labels>[0]): boolean =>
     labels(key).some((label) => container.textContent?.includes(label));
 
+  /** 点弹层里的按钮：Radix Dialog 渲染在 portal 里，不在 container 下。 */
+  const clickGlobal = async (el: HTMLElement) => {
+    await act(async () => {
+      el.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+      el.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await tick(2);
+  };
+
+  const buttonWithText = (text: string): HTMLElement | undefined =>
+    [...document.querySelectorAll("button")].find(
+      (button) => button.textContent === text,
+    );
+
   // ── 页签 ──────────────────────────────────────────────────────────────
 
   it("管理员能看到两个模型配置页签，且紧邻「定价」", async () => {
@@ -488,6 +502,24 @@ describe("model-config panels", () => {
     >) {
       expect(mocks.api[name], name).not.toHaveBeenCalled();
     }
+  });
+
+  it("管理员身份中途变化：停在模型配置页签的视图退回总览，不留一个没有对应页签的面板", async () => {
+    await render(<ConsolePage />);
+    await click('[data-testid="console-tab-channels"]');
+    expect(
+      container.querySelector('[data-testid="model-channels-panel"]'),
+    ).not.toBeNull();
+
+    mocks.role = "user";
+    await render(<ConsolePage />);
+    expect(
+      container.querySelector('[data-testid="model-channels-panel"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="console-tab-overview"]'),
+      "页签高亮回到总览",
+    ).not.toBeNull();
   });
 
   // ── 模型渠道 ──────────────────────────────────────────────────────────
@@ -710,6 +742,103 @@ describe("model-config panels", () => {
     expect(labels("mcVersionConflict")).toContain(
       String(mocks.toast.error.mock.calls[0]?.[0]),
     );
+  });
+
+  it("版本冲突后自动刷新渠道列表：否则列表里还是旧 version，再点一次还是 409", async () => {
+    mocks.api.patchModelChannel.mockRejectedValue(
+      new ModelConfigApiError(409, "已被他人修改", "version_conflict"),
+    );
+    await render(<ConsoleChannelsPanel enabled />);
+    const before = mocks.api.fetchModelChannels.mock.calls.length;
+    await act(async () => {
+      one<HTMLInputElement>(
+        container,
+        '[data-testid="mc-channel-enabled-c1"]',
+      ).click();
+    });
+    await tick(3);
+    expect(mocks.api.fetchModelChannels.mock.calls.length).toBeGreaterThan(
+      before,
+    );
+  });
+
+  it("删除凭据先确认，确认后带读取时的 version 发 DELETE", async () => {
+    mocks.api.deleteModelChannelCredential.mockResolvedValue(undefined);
+    await render(<ConsoleChannelsPanel enabled />);
+    await click('[data-testid="mc-credential-delete-k1"]');
+    expect(
+      mocks.api.deleteModelChannelCredential,
+      "加密凭据不回显，删掉找不回，必须先确认",
+    ).not.toHaveBeenCalled();
+
+    const confirmButton = buttonWithText("确定");
+    expect(confirmButton, "弹出确认框").toBeTruthy();
+    await clickGlobal(confirmButton!);
+    expect(mocks.api.deleteModelChannelCredential).toHaveBeenCalledWith(
+      "c1",
+      "k1",
+      1,
+    );
+  });
+
+  it("取消删除凭据不发请求", async () => {
+    await render(<ConsoleChannelsPanel enabled />);
+    await click('[data-testid="mc-credential-delete-k1"]');
+    const cancelButton = buttonWithText("取消");
+    expect(cancelButton).toBeTruthy();
+    await clickGlobal(cancelButton!);
+    expect(mocks.api.deleteModelChannelCredential).not.toHaveBeenCalled();
+  });
+
+  it("名册状态读取失败：显示可重试的错误，来源 / 降级提醒不静默消失", async () => {
+    mocks.api.fetchModelConfigRegistry.mockRejectedValue(
+      new Error("gateway down"),
+    );
+    await render(<ConsoleChannelsPanel enabled />);
+    const notice = container.querySelector('[data-testid="mc-notice-error"]');
+    expect(notice, "读取失败要有可见提示").not.toBeNull();
+    expect(shows("mcRegistryError")).toBe(true);
+  });
+
+  it("表单 schema 读取失败：显示错误与重试，不渲染成「还没有渠道」的空态", async () => {
+    mocks.api.fetchModelConfigForms.mockRejectedValue(
+      new Error("gateway down"),
+    );
+    mocks.api.fetchModelChannels.mockResolvedValue({
+      channels: [],
+      registry_version: 4,
+    });
+    await render(<ConsoleChannelsPanel enabled />);
+    expect(
+      container.querySelector('[data-testid="mc-forms-error"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="mc-channels-empty"]'),
+      "请求失败不是空数据",
+    ).toBeNull();
+  });
+
+  it("编辑中的渠道已从列表消失：关掉表单，不拿 version=0 去撞乐观锁", async () => {
+    await render(<ConsoleChannelsPanel enabled />);
+    await click('[data-testid="mc-channel-edit-c1"]');
+    expect(
+      container.querySelector('[data-testid="mc-channel-form"]'),
+    ).not.toBeNull();
+
+    // 另一位管理员改动后列表重取，这条渠道不在了
+    mocks.api.fetchModelChannels.mockResolvedValue({
+      channels: [],
+      registry_version: 5,
+    });
+    await act(async () => {
+      await queryClient.invalidateQueries();
+    });
+    await tick(4);
+    expect(
+      container.querySelector('[data-testid="mc-channel-form"]'),
+      "渠道没了表单跟着关",
+    ).toBeNull();
+    expect(mocks.api.patchModelChannel).not.toHaveBeenCalled();
   });
 
   // ── 能力配置 ──────────────────────────────────────────────────────────
@@ -1074,6 +1203,225 @@ describe("model-config panels", () => {
       container.querySelector('[data-testid="mc-binding-default-b1"]'),
       "已是默认的不给「设为默认」",
     ).toBeNull();
+  });
+
+  it("编辑已有绑定：PATCH 体只带可修改字段（后端 extra=forbid，带 channel_id / capability 会 422）", async () => {
+    mocks.api.patchCapabilityBinding.mockResolvedValue({
+      ...BINDINGS[1],
+      version: 3,
+    });
+    await render(<ConsoleCapabilitiesPanel enabled />);
+    await click('[data-testid="mc-binding-edit-b2"]');
+    await act(async () => {
+      setValue(
+        one<HTMLInputElement>(
+          container,
+          '[data-testid="mc-binding-name-input"]',
+        ),
+        "m-renamed",
+      );
+    });
+    await click('[data-testid="mc-binding-save"]');
+
+    expect(mocks.api.patchCapabilityBinding).toHaveBeenCalledTimes(1);
+    const [id, body] = mocks.api.patchCapabilityBinding.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+    ];
+    expect(id).toBe("b2");
+    expect(body).toEqual({
+      version: 2,
+      name: "m-renamed",
+      upstream_model: "up-b2",
+      params: { modes: ["flash", "ultra"], max_tokens: 4096 },
+      visible_to_users: false,
+      is_system_default: false,
+      fallback_binding_id: null,
+    });
+  });
+
+  it("版本冲突后自动刷新绑定列表：否则列表里还是旧 version，再点一次还是 409", async () => {
+    mocks.api.patchCapabilityBinding.mockRejectedValue(
+      new ModelConfigApiError(409, "已被他人修改", "version_conflict"),
+    );
+    await render(<ConsoleCapabilitiesPanel enabled />);
+    const before = mocks.api.fetchCapabilityBindings.mock.calls.length;
+    await click('[data-testid="mc-binding-default-b2"]');
+    expect(mocks.toast.error).toHaveBeenCalledTimes(1);
+    expect(mocks.api.fetchCapabilityBindings.mock.calls.length).toBeGreaterThan(
+      before,
+    );
+  });
+
+  it("绑定的能力 × 协议族组合已不可用：保存按钮禁用并说明原因，不是点了没反应", async () => {
+    mocks.api.fetchModelChannels.mockResolvedValue({
+      channels: [
+        CHANNEL,
+        makeChannel({
+          id: "c9",
+          name: "旧渠道",
+          protocol_family: "sse_tts",
+          preset: null,
+        }),
+      ],
+      registry_version: 4,
+    });
+    mocks.api.fetchCapabilityBindings.mockImplementation(
+      async (capability: string) =>
+        capability === "llm"
+          ? {
+              bindings: [
+                BINDINGS[0]!,
+                makeBinding("b9", {
+                  channel_id: "c9",
+                  channel_name: "旧渠道",
+                  protocol_family: "sse_tts",
+                  preset: null,
+                  priority: 9,
+                }),
+              ],
+              registry_version: 4,
+            }
+          : { bindings: [], registry_version: 4 },
+    );
+    await render(<ConsoleCapabilitiesPanel enabled />);
+    await click('[data-testid="mc-binding-edit-b9"]');
+    expect(shows("mcComboUnavailable")).toBe(true);
+    expect(
+      one<HTMLButtonElement>(container, '[data-testid="mc-binding-save"]')
+        .disabled,
+    ).toBe(true);
+  });
+
+  it("高级参数 JSON 刚敲到合法时不被重排成多行（否则光标跳位，第二个键没法接着写）", async () => {
+    await render(<ConsoleCapabilitiesPanel enabled />);
+    await click('[data-testid="mc-binding-new"]');
+    const editor = () =>
+      one<HTMLTextAreaElement>(
+        container,
+        '[data-testid="mc-param-extra-input"]',
+      );
+    const text = '{"max_tokens":10,"temperature":0.5}';
+    for (let end = 1; end <= text.length; end += 1) {
+      await act(async () => {
+        setValue(editor(), text.slice(0, end));
+      });
+    }
+    expect(editor().value).toBe(text);
+
+    // 来源值被外部改写（换成编辑另一条绑定）时草稿仍要跟着重置
+    await click('[data-testid="mc-binding-cancel"]');
+    await click('[data-testid="mc-binding-edit-b2"]');
+    expect(editor().value).toBe(JSON.stringify({ max_tokens: 4096 }, null, 2));
+  });
+
+  it("对象型字段的手写 JSON 同样不在刚合法时被重排", async () => {
+    await render(<ConsoleCapabilitiesPanel enabled />);
+    await click('[data-testid="mc-binding-new"]');
+    const editor = () =>
+      one<HTMLTextAreaElement>(
+        container,
+        '[data-testid="mc-param-when_thinking_enabled"] [data-testid="mc-json-input"]',
+      );
+    const text = '{"type":"enabled"}';
+    for (let end = 1; end <= text.length; end += 1) {
+      await act(async () => {
+        setValue(editor(), text.slice(0, end));
+      });
+    }
+    expect(editor().value).toBe(text);
+  });
+
+  it("「保存后探活」勾了系统默认：建的时候不带默认位，探活通过后在同一次保存里「启用 + 设为默认」", async () => {
+    const created = makeBinding("b3", {
+      priority: 3,
+      enabled: false,
+      version: 1,
+      params: {},
+    });
+    mocks.api.createCapabilityBinding.mockResolvedValue(created);
+    mocks.api.probeCapabilityBinding.mockResolvedValue({
+      binding_id: "b3",
+      channel_id: "c1",
+      capability: "llm",
+      tier: "connect",
+      ok: true,
+      probe_status: "pass",
+      http_status: 200,
+      duration_ms: 5,
+      estimated_cost: null,
+      error: null,
+    });
+    mocks.api.patchCapabilityBinding.mockResolvedValue({
+      ...created,
+      enabled: true,
+      is_system_default: true,
+      version: 2,
+    });
+    await render(<ConsoleCapabilitiesPanel enabled />);
+    await click('[data-testid="mc-binding-new"]');
+    await act(async () => {
+      setValue(
+        one<HTMLInputElement>(
+          container,
+          '[data-testid="mc-binding-name-input"]',
+        ),
+        "m-new",
+      );
+      setValue(
+        one<HTMLInputElement>(
+          container,
+          '[data-testid="mc-binding-model-input"]',
+        ),
+        "up-new",
+      );
+      one<HTMLInputElement>(
+        container,
+        '[data-testid="mc-binding-default-input"]',
+      ).click();
+    });
+    await click('[data-testid="mc-binding-save"]');
+    await tick(6);
+
+    // 后端拒绝「停用的系统默认」：默认位要等启用时才落
+    expect(mocks.api.createCapabilityBinding.mock.calls[0]?.[0]).toMatchObject({
+      enabled: false,
+      is_system_default: false,
+    });
+    expect(mocks.api.patchCapabilityBinding).toHaveBeenCalledWith("b3", {
+      version: 1,
+      enabled: true,
+      is_system_default: true,
+    });
+  });
+
+  it("表单 schema 读取失败：显示错误与重试，不是「没有渠道」的空态", async () => {
+    mocks.api.fetchModelConfigForms.mockRejectedValue(
+      new Error("gateway down"),
+    );
+    await render(<ConsoleCapabilitiesPanel enabled />);
+    expect(
+      container.querySelector('[data-testid="mc-forms-error"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="mc-bindings-empty"]'),
+      "请求失败不是空数据",
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="mc-capability-tabs"]'),
+      "没有 schema 就不渲染能力页签",
+    ).toBeNull();
+  });
+
+  it("审计读取失败：显示错误与重试，不是「还没有审计记录」", async () => {
+    mocks.api.fetchModelConfigAudit.mockRejectedValue(
+      new Error("gateway down"),
+    );
+    await render(<ConsoleCapabilitiesPanel enabled />);
+    expect(
+      container.querySelector('[data-testid="mc-audit-error"]'),
+    ).not.toBeNull();
+    expect(shows("mcAuditEmpty")).toBe(false);
   });
 
   it("真实调用档探活把估算花费带回来", async () => {

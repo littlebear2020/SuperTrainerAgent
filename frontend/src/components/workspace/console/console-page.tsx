@@ -61,6 +61,8 @@ export function ConsolePage() {
   const isAdmin = useIsConsoleAdmin();
   const isModelConfigTab =
     activeTab === "channels" || activeTab === "capabilities";
+  // 当前停在模型配置页签上、但它对现在的身份不可见
+  const modelConfigTabHidden = isModelConfigTab && !isAdmin;
 
   const userId = selectedUser !== ALL_USERS_VALUE ? selectedUser : undefined;
   const showUserPicker = activeTab !== "pricing" && !isModelConfigTab;
@@ -184,7 +186,8 @@ export function ConsolePage() {
             data-testid={`console-tab-${tab.key}`}
             onClick={() => setActiveTab(tab.key)}
             className={`rounded px-3 py-1.5 text-xs font-medium transition-colors ${
-              activeTab === tab.key
+              activeTab === tab.key ||
+              (tab.key === "overview" && modelConfigTabHidden)
                 ? "bg-primary text-primary-foreground"
                 : "text-muted-foreground hover:bg-muted"
             }`}
@@ -194,7 +197,8 @@ export function ConsolePage() {
         ))}
       </div>
 
-      {activeTab === "overview" && (
+      {/* 管理员身份中途变化时模型配置页签从清单里消失：停在它上面的视图退回总览 */}
+      {(activeTab === "overview" || modelConfigTabHidden) && (
         <ConsoleOverviewPanel
           days={days}
           userId={userId}
@@ -230,13 +234,13 @@ export function ConsolePage() {
           onSectionChange={setPricingSection}
         />
       )}
-      {activeTab === "channels" && (
+      {activeTab === "channels" && isAdmin && (
         <ConsoleChannelsPanel
           enabled={isAdmin}
           onOpenCapabilities={() => setActiveTab("capabilities")}
         />
       )}
-      {activeTab === "capabilities" && (
+      {activeTab === "capabilities" && isAdmin && (
         <ConsoleCapabilitiesPanel
           enabled={isAdmin}
           capability={capability}

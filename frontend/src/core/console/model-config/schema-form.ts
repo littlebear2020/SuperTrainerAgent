@@ -113,12 +113,11 @@ export function listSchemaFields(schema: ModelConfigJsonSchema): SchemaField[] {
     else if (prop.type === "number" || prop.type === "integer") {
       kind = "number";
     } else if (prop.type === "string") kind = "text";
-    const options =
-      kind === "enum"
-        ? (enumValues?.map(String) ?? null)
-        : kind === "multi-enum"
-          ? (itemEnumValues?.map(String) ?? null)
-          : null;
+    let options: string[] | null = null;
+    if (kind === "enum") options = enumValues?.map(String) ?? null;
+    else if (kind === "multi-enum") {
+      options = itemEnumValues?.map(String) ?? null;
+    }
     return {
       name,
       kind,
@@ -140,14 +139,25 @@ export function initialParams(
 ): Record<string, unknown> {
   const values: Record<string, unknown> = {};
   for (const field of listSchemaFields(schema)) {
-    values[field.name] =
-      field.defaultValue !== undefined
-        ? JSON.parse(JSON.stringify(field.defaultValue))
-        : field.kind === "multi-enum"
-          ? []
-          : null;
+    let initial: unknown = null;
+    if (field.defaultValue !== undefined) {
+      // 深拷贝：数组 / 对象型默认值不能与 schema 共用引用
+      initial = JSON.parse(JSON.stringify(field.defaultValue));
+    } else if (field.kind === "multi-enum") {
+      initial = [];
+    }
+    values[field.name] = initial;
   }
   return { ...values, ...(existing ?? {}) };
+}
+
+/** 是否仍是 schema 的默认值。数组 / 对象按引用比较永远不等（初值是默认值的深拷贝），所以比内容。 */
+function isDefaultValue(value: unknown, defaultValue: unknown): boolean {
+  return (
+    value === defaultValue ||
+    (defaultValue !== undefined &&
+      JSON.stringify(value) === JSON.stringify(defaultValue))
+  );
 }
 
 /**
@@ -165,7 +175,9 @@ export function buildParams(
   for (const [key, value] of Object.entries(values)) {
     const field = fields.get(key);
     if (field) {
-      if (isEmptyValue(value) || value === field.defaultValue) continue;
+      if (isEmptyValue(value) || isDefaultValue(value, field.defaultValue)) {
+        continue;
+      }
     } else if (isEmptyValue(value)) {
       continue;
     }

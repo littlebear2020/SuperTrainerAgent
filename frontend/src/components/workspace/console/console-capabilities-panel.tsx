@@ -32,6 +32,7 @@ import {
   movedId,
 } from "@/core/console/model-config/schema-form";
 import type {
+  CapabilityBindingPatchBody,
   ModelConfigAuditRow,
   ModelConfigBinding,
   ModelConfigCapability,
@@ -44,6 +45,7 @@ import { useI18n } from "@/core/i18n/hooks";
 import {
   McBadge,
   McField,
+  McLoadError,
   McSelect,
   McToggle,
   ModelConfigNotices,
@@ -173,6 +175,8 @@ export function ConsoleCapabilitiesPanel({
         ) ?? null)
       : null;
   };
+  // 表单当前选的渠道在这个能力下的组合；null = 该组合已不可用（保存按钮禁用并说明原因）
+  const editingCombo = comboFor(draft.channelId);
 
   const channelOptions = channelsForCapability(
     forms,
@@ -216,9 +220,13 @@ export function ConsoleCapabilitiesPanel({
 
   const closeForm = () => setEditing(null);
 
+  // 版本冲突（409）后刷新列表：否则列表里还是旧 version，用户再点一次还是 409
+  const reportError = (error: unknown) =>
+    reportModelConfigError(error, c, () => void bindingsQuery.refetch());
+
   const patch = (
     binding: ModelConfigBinding,
-    body: Record<string, unknown>,
+    body: Omit<CapabilityBindingPatchBody, "version">,
     onSuccess?: () => void,
   ) =>
     patchMutation.mutate(
@@ -227,17 +235,15 @@ export function ConsoleCapabilitiesPanel({
         onSuccess: () => {
           onSuccess?.();
         },
-        onError: (error: unknown) => reportModelConfigError(error, c),
+        onError: reportError,
       },
     );
 
   const handleSubmit = () => {
-    const combo = comboFor(draft.channelId);
-    if (!combo) return;
-    const params = buildParams(combo.params_schema, draft.params);
-    const base = {
-      channel_id: draft.channelId,
-      capability: activeCapability,
+    // 没有可用组合时保存按钮已禁用（见下方 editingCombo），这里只是兜底
+    if (!editingCombo) return;
+    const params = buildParams(editingCombo.params_schema, draft.params);
+    const editable = {
       name: draft.name.trim(),
       upstream_model: draft.upstreamModel.trim(),
       params,
@@ -246,52 +252,68 @@ export function ConsoleCapabilitiesPanel({
       fallback_binding_id:
         isLlm && draft.fallbackBindingId ? draft.fallbackBindingId : null,
     };
-    const onError = (error: unknown) => reportModelConfigError(error, c);
 
     if (editing !== "new") {
       const current = bindings.find((binding) => binding.id === editing);
       if (!current) return;
+      // 编辑只送可修改字段：渠道与能力建完后不可改，后端 BindingPatch 是 extra=forbid，
+      // 多带一个 channel_id / capability 整个请求都会被拒
+      const body: CapabilityBindingPatchBody = {
+        version: current.version,
+        ...editable,
+      };
       patchMutation.mutate(
-        { bindingId: current.id, body: { version: current.version, ...base } },
+        { bindingId: current.id, body },
         {
           onSuccess: () => {
             toast.success(c.mcSaved);
             closeForm();
           },
-          onError,
+          onError: reportError,
         },
       );
       return;
     }
 
+    const create = {
+      channel_id: draft.channelId,
+      capability: activeCapability,
+    };
     if (!draft.probeFirst || !draft.enabled) {
       // 不探活、或本来就保存为停用：直接建
       createMutation.mutate(
-        { ...base, enabled: draft.enabled },
+        { ...create, ...editable, enabled: draft.enabled },
         {
           onSuccess: () => {
             toast.success(c.mcSaved);
             closeForm();
           },
-          onError,
+          onError: reportError,
         },
       );
       return;
     }
 
-    // 「保存后探活，未通过则保持停用」：先停用建出来 → 探活 → 通过才启用
+    // 「保存后探活，未通过则保持停用」：先停用建出来 → 探活 → 通过才启用。
+    // 系统默认必须是一条启用的绑定：默认位不随创建落，等探活通过后在同一次保存里「启用 + 设为默认」
     createMutation.mutate(
-      { ...base, enabled: false },
+      { ...create, ...editable, is_system_default: false, enabled: false },
       {
         onSuccess: (created) => {
-          const binding = created as ModelConfigBinding;
+          const enable = (done: () => void) =>
+            patch(
+              created,
+              draft.systemDefault
+                ? { enabled: true, is_system_default: true }
+                : { enabled: true },
+              done,
+            );
           probeMutation.mutate(
-            { bindingId: binding.id, tier: "connect" },
+            { bindingId: created.id, tier: "connect" },
             {
-              onSuccess: (result) => {
-                const probe = result as ModelConfigProbeResult;
+              onSuccess: (probe) => {
                 if (probe.ok) {
-                  patch(binding, { enabled: true }, () => {
+                  enable(() => {
                     closeForm();
                     toast.success(c.mcProbePassed);
                   });
@@ -309,16 +331,16 @@ export function ConsoleCapabilitiesPanel({
                   error instanceof ModelConfigApiError &&
                   error.code === "probe_unsupported"
                 ) {
-                  patch(binding, { enabled: true }, closeForm);
+                  enable(closeForm);
                   return;
                 }
                 closeForm();
-                reportModelConfigError(error, c);
+                reportError(error);
               },
             },
           );
         },
-        onError,
+        onError: reportError,
       },
     );
   };
@@ -328,7 +350,7 @@ export function ConsoleCapabilitiesPanel({
     if (!orderedIds) return;
     reorderMutation.mutate(
       { capability: activeCapability, orderedIds },
-      { onError: (error: unknown) => reportModelConfigError(error, c) },
+      { onError: reportError },
     );
   };
 
@@ -351,8 +373,8 @@ export function ConsoleCapabilitiesPanel({
     probeMutation.mutate(
       { bindingId: binding.id, tier },
       {
-        onSuccess: (result) => reportProbe(result as ModelConfigProbeResult),
-        onError: (error: unknown) => reportModelConfigError(error, c),
+        onSuccess: (result) => reportProbe(result),
+        onError: reportError,
       },
     );
 
@@ -385,18 +407,17 @@ export function ConsoleCapabilitiesPanel({
                   version: binding.version,
                   confirmFallback: true,
                 },
-                { onError: (next: unknown) => reportModelConfigError(next, c) },
+                { onError: reportError },
               );
             })();
             return;
           }
-          reportModelConfigError(error, c);
+          reportError(error);
         },
       },
     );
   };
 
-  const editingCombo = comboFor(draft.channelId);
   const fallbackOptions = bindings
     .filter((binding) => binding.id !== editing && binding.enabled)
     .map((binding) => ({
@@ -404,6 +425,34 @@ export function ConsoleCapabilitiesPanel({
       label: binding.name,
       disabled: false,
     }));
+
+  /** 探活状态的徽章颜色与文案一处定义，颜色与文字才不会错位。 */
+  const probeMeta = (binding: ModelConfigBinding) => {
+    if (binding.probe_status === "pass") {
+      return { tone: "ok" as const, label: c.mcProbeStatusPass };
+    }
+    if (binding.probe_status === "fail") {
+      return { tone: "bad" as const, label: c.mcProbeStatusFail };
+    }
+    return { tone: "neutral" as const, label: c.mcProbeStatusUnverified };
+  };
+
+  if (formsQuery.isError) {
+    // 表单 schema 读不到就没有可渲染的能力页签与参数表单：给错误与重试，不渲染成「没有渠道」的空态
+    return (
+      <section
+        data-testid="model-capabilities-panel"
+        className="flex flex-col gap-3"
+      >
+        <ModelConfigNotices enabled={enabled} />
+        <McLoadError
+          testId="mc-forms-error"
+          message={consoleErrorMessage(formsQuery.error, c)}
+          onRetry={() => void formsQuery.refetch()}
+        />
+      </section>
+    );
+  }
 
   return (
     <section
@@ -569,18 +618,34 @@ export function ConsoleCapabilitiesPanel({
             </McField>
           )}
 
-          <div className="flex gap-2">
-            <Button
-              size="sm"
-              data-testid="mc-binding-save"
-              disabled={busy}
-              onClick={handleSubmit}
-            >
-              {c.mcSave}
-            </Button>
-            <Button size="sm" variant="ghost" onClick={closeForm}>
-              {c.mcCancel}
-            </Button>
+          <div className="flex flex-col gap-2">
+            <div className="flex gap-2">
+              <Button
+                size="sm"
+                data-testid="mc-binding-save"
+                disabled={busy || !editingCombo}
+                onClick={handleSubmit}
+              >
+                {c.mcSave}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                data-testid="mc-binding-cancel"
+                onClick={closeForm}
+              >
+                {c.mcCancel}
+              </Button>
+            </div>
+            {/* 老绑定的组合随后端登记变化消失：保存必然被拒，明说原因而不是让按钮点了没反应 */}
+            {!editingCombo && (
+              <p
+                data-testid="mc-combo-unavailable"
+                className="text-[10px] text-amber-600 dark:text-amber-400"
+              >
+                {c.mcComboUnavailable}
+              </p>
+            )}
           </div>
         </div>
       )}
@@ -722,20 +787,8 @@ export function ConsoleCapabilitiesPanel({
                       </td>
                       <td className="px-3 py-2">
                         <div className="flex flex-col items-start gap-1">
-                          <McBadge
-                            tone={
-                              binding.probe_status === "pass"
-                                ? "ok"
-                                : binding.probe_status === "fail"
-                                  ? "bad"
-                                  : "neutral"
-                            }
-                          >
-                            {binding.probe_status === "pass"
-                              ? c.mcProbeStatusPass
-                              : binding.probe_status === "fail"
-                                ? c.mcProbeStatusFail
-                                : c.mcProbeStatusUnverified}
+                          <McBadge tone={probeMeta(binding).tone}>
+                            {probeMeta(binding).label}
                           </McBadge>
                           <div className="flex gap-2">
                             <button
@@ -854,7 +907,13 @@ export function ConsoleCapabilitiesPanel({
 
       <div className="rounded-xl border p-3" data-testid="mc-audit">
         <h3 className="text-xs font-medium">{c.mcAuditTitle}</h3>
-        {auditQuery.data && (auditQuery.data.items ?? []).length > 0 ? (
+        {auditQuery.isError ? (
+          <McLoadError
+            testId="mc-audit-error"
+            message={consoleErrorMessage(auditQuery.error, c)}
+            onRetry={() => void auditQuery.refetch()}
+          />
+        ) : auditQuery.data && (auditQuery.data.items ?? []).length > 0 ? (
           <ul className="mt-1.5 flex flex-col">
             {auditQuery.data.items.map((row) => (
               <li

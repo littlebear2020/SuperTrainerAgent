@@ -239,7 +239,9 @@ export interface Translations {
     mcChannelDisabled: string;
     mcChannelsSubtitle: string;
     mcChannelsTitle: string;
+    mcComboUnavailable: string;
     mcCredentialActivate: string;
+    mcCredentialDeleteConfirm: string;
     mcCredentialEnvVar: string;
     mcCredentialEnvVarHint: string;
     mcCredentialLabel: string;
@@ -279,6 +281,7 @@ export interface Translations {
     mcProbeStatusPass: string;
     mcProbeStatusUnverified: string;
     mcProtocolFamily: string;
+    mcRegistryError: string;
     mcRegistryLive: string;
     mcRestartRequired: string;
     mcSave: string;
