@@ -19,13 +19,15 @@ from app.gateway.model_config import secrets as sec
 from deerflow.persistence.model_channel.model import ModelConfigAuditRow
 
 _MASK = "****"
+#: 每次写入都跟着变的簿记列，不进字段级 diff（审计只回答「哪个业务字段从什么改成了什么」）
+_VOLATILE_FIELDS = frozenset({"version", "created_at", "updated_at"})
 
 
 def diff(before: dict[str, Any] | None, after: dict[str, Any] | None) -> dict[str, Any]:
     """两个平铺视图之间变化了的字段 → ``{field: [before, after]}``。"""
     before = before or {}
     after = after or {}
-    return {key: [before.get(key), after.get(key)] for key in sorted(set(before) | set(after)) if before.get(key) != after.get(key)}
+    return {key: [before.get(key), after.get(key)] for key in sorted(set(before) | set(after)) if key not in _VOLATILE_FIELDS and before.get(key) != after.get(key)}
 
 
 def _mask(value: Any) -> str | None:

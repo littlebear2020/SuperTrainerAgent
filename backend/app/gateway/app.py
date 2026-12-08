@@ -12,7 +12,9 @@ from app.gateway.auth_middleware import AuthMiddleware
 from app.gateway.config import get_gateway_config
 from app.gateway.csrf_middleware import CSRFMiddleware
 from app.gateway.deps import langgraph_runtime
+from app.gateway.model_config.bootstrap import seed_on_startup
 from app.gateway.routers import (
+    admin_model_config,
     agents,
     ai_assist,
     artifacts,
@@ -276,6 +278,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             logger.debug("media pricing cache warmed up")
         except Exception:
             logger.debug("media pricing warmup skipped", exc_info=True)
+
+        # model-config（批次 1a）：首启把 yaml 名册 seed 进库（幂等；失败不阻断启动，下次启动重试）。
+        # 批次 1b 在这之后 await 首版库快照、再起周期轮询——必须赶在 yield 之前。
+        await seed_on_startup(startup_config)
 
         # Ensure admin user exists (auto-create on first boot)
         # Must run AFTER langgraph_runtime so app.state.store is available for thread migration
@@ -859,6 +865,9 @@ This gateway provides custom endpoints for models, MCP configuration, skills, an
     # Admin model pricing API (writes the prices the console reports on)
     app.include_router(model_pricing.router)
     app.include_router(media_pricing.router)
+
+    # Admin model-config API (channels / credentials / capability bindings / probes / audit)
+    app.include_router(admin_model_config.router)
 
     # Writer Assets API (image search + AI generation)
     from app.gateway.content.assets_router import router as writer_assets_router

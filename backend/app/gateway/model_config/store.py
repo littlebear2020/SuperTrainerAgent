@@ -77,6 +77,16 @@ PROBE_DAILY_LIMIT = 50
 PROBE_ACTION = "probe"
 SEED_ACTOR = "seed"
 
+#: 上次探活的单调时钟读数，按渠道 id 记。**挂在模块上而不是 store 实例上**：router 每个请求都新建一个
+#: store，挂在实例上的话冷却每次请求都归零，永远拦不住。进程重启才清。
+_PROBE_LAST: dict[str, float] = {}
+
+
+def reset_probe_cooldowns() -> None:
+    """清空进程内冷却（等价于重启；测试用）。"""
+    _PROBE_LAST.clear()
+
+
 _LLM_NAME_RE = re.compile(r"^[^\s/\\]{1,64}$")
 _ENV_VAR_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,127}$")
 #: ``ModelConfig`` 的端点有两种写法（现役名册里 deepseek 走 ``api_base``，其余走 ``base_url``）
@@ -286,7 +296,10 @@ class ModelConfigStore:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession], *, actor: str = "") -> None:
         self._sf = session_factory
         self.actor = actor or ""
-        self._probe_last: dict[str, float] = {}
+
+    @property
+    def session_factory(self) -> async_sessionmaker[AsyncSession]:
+        return self._sf
 
     # ── 事务骨架 ────────────────────────────────────────────────────────────
 
@@ -418,7 +431,8 @@ class ModelConfigStore:
                     raise InvalidInput("protocol_family_in_use", "改后的协议族 × 预设撑不住该渠道下已有的能力绑定；请新建渠道。", details={"bindings": unsupported})
             clean = self._validate_channel(**{key: merged[key] for key in _CHANNEL_VALIDATED_FIELDS})
             await self._ensure_channel_name_free(session, clean["name"], exclude_id=row.id)
-            before = _channel_view(row, ())
+            creds = (await session.execute(sa.select(ModelChannelCredentialRow).where(ModelChannelCredentialRow.channel_id == row.id))).scalars().all()
+            before = _channel_view(row, creds)  # 前后视图带同一份凭据，diff 才不会把凭据列表记成一次变更
             if row.enabled and "enabled" in patch and not patch["enabled"]:
                 await self._guard_channel_disable(session, row, bindings=bindings, config=config, confirm_fallback=confirm_fallback)
             for key, value in clean.items():
@@ -427,7 +441,6 @@ class ModelConfigStore:
             row.sort_order = int(merged["sort_order"])
             self._touch(row)
             await session.flush()
-            creds = (await session.execute(sa.select(ModelChannelCredentialRow).where(ModelChannelCredentialRow.channel_id == row.id))).scalars().all()
             after = _channel_view(row, creds)
             action = "channel.disable" if before["enabled"] and not row.enabled else "channel.update"
             audit.append(session, actor=self.actor, action=action, object_type="channel", object_id=row.id, channel_id=row.id, changes=audit.diff(before, after))
@@ -616,6 +629,13 @@ class ModelConfigStore:
             raise Conflict("priority_taken", f"优先级 {priority} 在该能力下已被占用。")
         return priority
 
+    @staticmethod
+    async def _has_default(session: AsyncSession, *, exclude_id: str | None) -> bool:
+        stmt = sa.select(CapabilityBindingRow.id).where(CapabilityBindingRow.capability == CAPABILITY_LLM, CapabilityBindingRow.is_system_default.is_(True))
+        if exclude_id:
+            stmt = stmt.where(CapabilityBindingRow.id != exclude_id)
+        return (await session.execute(stmt)).first() is not None
+
     async def _clear_other_defaults(self, session: AsyncSession, capability: str, keep_id: str) -> None:
         for other in (await session.execute(sa.select(CapabilityBindingRow).where(CapabilityBindingRow.capability == capability, CapabilityBindingRow.is_system_default.is_(True), CapabilityBindingRow.id != keep_id))).scalars().all():
             other.is_system_default = False
@@ -658,6 +678,10 @@ class ModelConfigStore:
             )
             resolved_priority = await self._resolve_priority(session, capability, priority)
             row = CapabilityBindingRow(id=_new_id(), channel_id=channel.id, priority=resolved_priority, enabled=bool(enabled), visible_to_users=bool(visible_to_users), created_by=self.actor, updated_by=self.actor, **clean)
+            if row.capability == CAPABILITY_LLM and row.enabled and not await self._has_default(session, exclude_id=None):
+                # 名册里只要还有启用的对话模型，就必须恰好有一条系统默认（``models[0]`` 的显式来源）：
+                # 没有默认时第一条启用的绑定自动顶上，物化时才不会回落到隐式的「排最前的那条」
+                row.is_system_default = True
             if row.is_system_default:
                 # 先摘掉旧默认并落库，再插新默认：系统默认是同能力至多一条的部分唯一索引
                 await self._clear_other_defaults(session, capability, row.id)
@@ -772,9 +796,11 @@ class ModelConfigStore:
     # ── 探针 ────────────────────────────────────────────────────────────────
 
     async def check_probe_allowed(self, channel_id: str, *, now: float | None = None, clock: datetime | None = None) -> None:
-        """探针限频：10 秒 / 渠道的冷却在进程内，单渠道每日上限按审计表当日行数计。超限抛 429。"""
+        """探针限频：10 秒 / 渠道的冷却在进程内，单渠道每日上限按审计表当日行数计。超限抛 429。
+
+        冷却按渠道计、跨 store 实例共享；日上限按**审计表**当日行数计（跨重启持久）。"""
         moment = time.monotonic() if now is None else now
-        last = self._probe_last.get(channel_id)
+        last = _PROBE_LAST.get(channel_id)
         if last is not None and moment - last < PROBE_COOLDOWN_SECONDS:
             raise ModelConfigError(429, "probe_cooldown", f"该渠道 {PROBE_COOLDOWN_SECONDS:g} 秒内已探活过，请稍后再试。")
         day_start = (clock or datetime.now(UTC).astimezone()).astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
@@ -784,7 +810,7 @@ class ModelConfigStore:
             )
         if (count or 0) >= PROBE_DAILY_LIMIT:
             raise ModelConfigError(429, "probe_daily_limit", f"该渠道今日探活已达上限（{PROBE_DAILY_LIMIT} 次）。")
-        self._probe_last[channel_id] = moment
+        _PROBE_LAST[channel_id] = moment
 
     async def record_probe(
         self,
@@ -854,15 +880,25 @@ class ModelConfigStore:
             "unpriced_bindings": [view for view in views if view["unpriced"]],
         }
 
-    async def list_audit(self, *, limit: int = 50, offset: int = 0, object_id: str | None = None, channel_id: str | None = None) -> list[dict[str, Any]]:
-        stmt = sa.select(ModelConfigAuditRow)
+    @staticmethod
+    def _audit_filter(object_id: str | None, channel_id: str | None) -> list[Any]:
+        conditions = []
         if object_id:
-            stmt = stmt.where(ModelConfigAuditRow.object_id == object_id)
+            conditions.append(ModelConfigAuditRow.object_id == object_id)
         if channel_id:
-            stmt = stmt.where(ModelConfigAuditRow.channel_id == channel_id)
+            conditions.append(ModelConfigAuditRow.channel_id == channel_id)
+        return conditions
+
+    async def list_audit(self, *, limit: int = 50, offset: int = 0, object_id: str | None = None, channel_id: str | None = None) -> list[dict[str, Any]]:
+        stmt = sa.select(ModelConfigAuditRow).where(*self._audit_filter(object_id, channel_id))
         stmt = stmt.order_by(ModelConfigAuditRow.created_at.desc(), ModelConfigAuditRow.id).limit(max(1, min(int(limit), 500))).offset(max(0, int(offset)))
         async with self._sf() as session:
             return [audit.view(row) for row in (await session.execute(stmt)).scalars().all()]
+
+    async def count_audit(self, *, object_id: str | None = None, channel_id: str | None = None) -> int:
+        """同一过滤条件下的总行数（分页用）。"""
+        async with self._sf() as session:
+            return int(await session.scalar(sa.select(sa.func.count()).select_from(ModelConfigAuditRow).where(*self._audit_filter(object_id, channel_id))) or 0)
 
     # ── seed ────────────────────────────────────────────────────────────────
 
@@ -1059,6 +1095,7 @@ __all__ = [
     "PROBE_DAILY_LIMIT",
     "ModelConfigStore",
     "ResolvedSecret",
+    "reset_probe_cooldowns",
     "SeedReport",
     "load_raw_yaml",
 ]
