@@ -75,12 +75,12 @@ PR #102（帧身份计划 PR3）的 AI 评审第 1 轮有 4 条 `medium`、无 `
 | 范围 | 命令 | 结果 |
 |---|---|---|
 | Step 2 | `pnpm exec vitest run tests/unit/core/video-gen/frameOps.test.ts` | `Tests 31 passed (31)`（验收 2 条迁入后 33 条） |
-| Step 3–4 | `pnpm exec vitest run tests/unit/components/workspace/video-gen/preview-op-protocol.dom.test.tsx` | `Tests 24 passed (24)`：hook 级 5 条 + 页面级 19 条（评审第 1 轮修复时新增 2 条，首推时是 22 条） |
-| 两个受影响目录 | `pnpm exec vitest run tests/unit/core/video-gen tests/unit/components/workspace/video-gen` | `Test Files 94 passed (94)` / `Tests 839 passed (839)` |
+| Step 3–4 | `pnpm exec vitest run tests/unit/components/workspace/video-gen/preview-op-protocol.dom.test.tsx` | `Tests 26 passed (26)`：hook 级 5 条 + 页面级 21 条（评审第 1、2 轮修复时各新增 2 条，首推时是 22 条） |
+| 两个受影响目录 | `pnpm exec vitest run tests/unit/core/video-gen tests/unit/components/workspace/video-gen` | `Test Files 94 passed (94)` / `Tests 841 passed (841)` |
 | Step 5 | `E2E_PORT=3257 pnpm exec playwright test tests/e2e/video-gen-frame-identity.spec.ts` | `3 passed (15.1s)` |
-| 全量 vitest | `cd frontend && pnpm test` | `Test Files  335 passed (335)` / `Tests  2804 passed (2804)` |
+| 全量 vitest | `cd frontend && pnpm test` | `Test Files  335 passed (335)` / `Tests  2806 passed (2806)` |
 | 静态门禁 | `cd frontend && pnpm check` | exit 0：`✖ 120 problems (0 errors, 120 warnings)`（与改动前相同）、`All matched files use Prettier code style!` |
-| E2E 全量 | `E2E_PORT=3257 pnpm test:e2e` | 第 1 遍 `252 passed` / `3 skipped` / `1 failed (3.2m)`，失败的是 backlog 已登记的用例侧偶发（见「验收记录」）；第 2 遍 `253 passed` / `3 skipped (2.4m)`；评审第 1 轮修复后第 3 遍 `253 passed` / `3 skipped (2.1m)` |
+| E2E 全量 | `E2E_PORT=3257 pnpm test:e2e` | 第 1 遍 `252 passed` / `3 skipped` / `1 failed (3.2m)`，失败的是 backlog 已登记的用例侧偶发（见「验收记录」）；第 2 遍 `253 passed` / `3 skipped (2.4m)`；评审第 1 轮修复后第 3 遍 `253 passed` / `3 skipped (2.1m)`；评审第 2 轮修复后第 4 遍 `252 passed` / `1 failed`（同一条偶发）/ `3 skipped (2.6m)`、第 5 遍 `253 passed` / `3 skipped (3.0m)` |
 | 根门禁 | `make check` | exit 0：ruff、eslint / tsc / prettier、knip、i18n、docs convention 全过 |
 
 ## 既有用例迁移
@@ -126,7 +126,7 @@ PR #102（帧身份计划 PR3）的 AI 评审第 1 轮有 4 条 `medium`、无 `
 
 **第 1 遍的那条失败不是本批引入的。** 它是 `docs/findings-backlog.md` 里 2026-12-07 已登记的用例侧偶发：`clickFrame` 用 `item.click({ force: true })` 点帧条后只等「重生画面」可见，不确认面板已切到目标帧；负载下点击落点被布局 / 滚动错开，重生发给了别的帧，随后等目标帧的「画面已更新」15 秒超时。这次的失败现场与登记的签名一致——快照里操作面板停在上一轮的「帧 13」、并显示「该镜正在重新生成」，而不是本轮点的第 15 镜。本批没有动重生页、这条 spec 和 mock 的重生路由；计划 Task 5 Step 5 也写明这条 spec「不改」，所以这里不修，修法留在 backlog 原条目里。PR 的 CI 是单 worker + 重试 2 次，这条在那里很少触发。
 
-**行为级断言**（本批是行为变更批）：`preview-op-protocol.dom.test.tsx` 的页面级 19 条直接驱动分镜页，断言 toast 的次数与文案、转圈状态；E2E `video-gen-frame-identity.spec.ts` 3 条在真实浏览器里走完整链路（删帧后结果落原帧并提示、响应丢失后同 key 重发命中 `replayed`、过期页面上传替换回 409 固定文案）。
+**行为级断言**（本批是行为变更批）：`preview-op-protocol.dom.test.tsx` 的页面级 21 条直接驱动分镜页，断言 toast 的次数与文案、转圈状态；E2E `video-gen-frame-identity.spec.ts` 3 条在真实浏览器里走完整链路（删帧后结果落原帧并提示、响应丢失后同 key 重发命中 `replayed`、过期页面上传替换回 409 固定文案）。
 
 **评审第 1 轮修复后（第 2 次推送前）**
 
@@ -138,6 +138,19 @@ PR #102（帧身份计划 PR3）的 AI 评审第 1 轮有 4 条 `medium`、无 `
 | `cd frontend && pnpm test` | `Test Files  335 passed (335)`、`Tests  2804 passed (2804)`，`TEST_EXIT=0` |
 | `make check`（仓库根） | `All checks passed!` → `✖ 120 problems (0 errors, 120 warnings)` → `All matched files use Prettier code style!` → knip 只有存量的 `Configuration hints (1) .css knip.json` → `i18n key 存活检测通过：829 个叶子全活。` → `OK 仓库治理约定全过（…）`，`MAKE_CHECK_EXIT=0` |
 | `cd frontend && E2E_PORT=3257 pnpm test:e2e`（第 3 遍） | `3 skipped`、`253 passed (2.1m)`，`E2E_EXIT=0` |
+| `python3 scripts/check_docs_convention.py` | `OK 仓库治理约定全过（…）` || `python3 scripts/check_docs_convention.py` | `OK 仓库治理约定全过（…）` |
+
+**评审第 2 轮修复后（第 3 次推送前）**
+
+| 命令 | 实际输出关键行 |
+|---|---|
+| `cd frontend && pnpm exec vitest run tests/unit/core/video-gen/frameOps.test.ts tests/unit/components/workspace/video-gen/preview-op-protocol.dom.test.tsx` | `✓ tests/unit/core/video-gen/frameOps.test.ts (33 tests)`、`✓ …/preview-op-protocol.dom.test.tsx (26 tests)` → `Test Files  2 passed (2)`、`Tests  59 passed (59)` |
+| `cd frontend && pnpm exec vitest run tests/unit/core/video-gen tests/unit/components/workspace/video-gen` | `Test Files  94 passed (94)`、`Tests  841 passed (841)` |
+| `cd frontend && pnpm check` | 第一遍 `✖ 121 problems (1 error, 120 warnings)`、`CHECK_EXIT=1`（本批自己引入：失败文案的兜底写成 `\|\|`，eslint `prefer-nullish-coalescing`）；改成 `??` 后 `✖ 120 problems (0 errors, 120 warnings)` → `All matched files use Prettier code style!`，`CHECK_EXIT=0` |
+| `cd frontend && pnpm test` | `Test Files  335 passed (335)`、`Tests  2806 passed (2806)`，`TEST_EXIT=0`（两遍相同） |
+| `make check`（仓库根） | 第一遍 `MAKE_CHECK_EXIT=2`（同一个 lint 错误）；修后 `All checks passed!` → `✖ 120 problems (0 errors, 120 warnings)` → `All matched files use Prettier code style!` → knip 只有存量的 `Configuration hints (1) .css knip.json` → `i18n key 存活检测通过：829 个叶子全活。` → `OK 仓库治理约定全过（…）`，`MAKE_CHECK_EXIT=0` |
+| `cd frontend && E2E_PORT=3257 pnpm test:e2e`（第 4 遍） | `1 failed`、`3 skipped`、`252 passed (2.6m)`，`E2E_EXIT=1`。失败项仍是 `video-gen-frame-visual-isolation.spec.ts:243`（上面归因过的那条用例侧偶发，本批两次修复都没有碰重生页与这条 spec） |
+| `cd frontend && E2E_PORT=3257 pnpm test:e2e`（第 5 遍） | `3 skipped`、`253 passed (3.0m)`，`E2E_EXIT=0` |
 | `python3 scripts/check_docs_convention.py` | `OK 仓库治理约定全过（…）` |
 
 ## 可感知变更
@@ -192,3 +205,31 @@ CI 六项全绿（`e2e-tests` 10m5s / `frontend-unit-tests` 1m55s / `lint-fronte
 | 旧 op 的迟到失败回调不收口同帧的新 op | `AssertionError: expected false to be true`（旧 op 的失败回调到达后，新一轮的转圈没了） | 通过 |
 
 第一遍写这条用例时只推进了 301 秒，没到 5 分钟之后的下一个 5 秒时钟拍，超时根本没触发——它在未修的代码上也红，但红在错误的地方。修正推进量（310 秒）后，未修时的失败才落到「新一轮被收口」这条断言上。
+
+### 第 2 轮（head `8e218a4e`）
+
+CI 六项全绿（`e2e-tests` 11m48s / `frontend-unit-tests` 2m52s / `lint-frontend` 2m3s / `perf-budgets` 1m18s / `review` 4m18s / `quick-checks` 22s），PR 状态 CLEAN。`OpenCodeReview` 报 13 条：没有 `high`，3 条 `medium`、10 条 `low`。按合入条件（无 `high` + CI 绿）此刻可以合；三条 `medium` 里两条改起来很便宜、一条需要用证据回复，所以再推一轮（第 3 轮是上限轮，此后只有 `high` 必修）。
+
+| # | 级别 | 位置 | 发现 | 处置 |
+|---|---|---|---|---|
+| 1 | medium | `video-gen-storyboard.tsx` `adoptablePreviews` | D11 接回没有排除「批量预览在途」：若后端 preview-all 也写 running + `preview_op_id`，批量期间每个 running 帧都会被接回成单帧 op，与批量分支形成双轨 | **前提不成立**：后端批量预览不写 running、在终态写入时才开轮（`backend/app/gateway/video_gen/frame_rounds.py` 模块注释；`service.py` 的 `open_round_on_terminal=True`），批量期间的帧不带 running，进不了接回筛选。采纳评审给的另一个选项：注释写明这个前提，并新增 dom 用例锁定契约（批量出图带 op、不带 running → 不逐帧接回、不弹单帧提示） |
+| 2 | medium | `hooks.ts` `usePreviewFrame` 的 `retry` | 称 TanStack v5 的 `failureCount` 从 1 起，现写法只重试 2 次、间隔是 2s / 4s | **婉拒**：已装的 query-core 5.90.20 `build/modern/retryer.js:87–93` 先调 `retryDelay(failureCount)` 与 `retry(failureCount)`，之后才 `failureCount++`——从 0 起。hook 级用例按假时钟钉住「连续失败共 4 次请求、间隔 1s / 2s / 4s」；按评审的改法会变成 3 次请求、间隔 2s / 4s，用例直接红。注释补上源码行号与用例指针 |
+| 3 | medium | `mock-video-api.ts` GET storyboard 的 previewQueue 循环 | `Object.assign(stored, f)` 整帧回写；payload 是克隆，regenQueue 循环可能刚给同一帧打过一次性的 `staleDoneFirst` 补丁，会被持久化 | **已修**：只回写终态补丁本身 |
+| 4 | low | `video-gen-storyboard.tsx` `resolved` 分支 | 只看 `preview_error` 判成败：error 终态而文案为空的一轮会弹「画面已更新」 | **已修**（成本低）：按帧上的终态分流，文案缺省给「未知错误」。新增用例 |
+| 5 | low | `frameOps.ts` `decideOpStep`「同 op 且状态为空 → gone」 | 没有注释，担心与乐观清空形成「收口 → 接回」抖动 | **已补注释**：点击时的乐观清空进不了这个分支（那一刻帧上记的还是上一轮的 op） |
+| 6 | low | `video-gen-storyboard.tsx` `trackPreview` | 跟踪按帧 id，乐观清空却按 `frameIndex` 寻址 | **已补注释**：清空只作用在页面自己的缓存上、只为显示；别的标签页删帧后的新序号要等回读才进缓存，判定不读这里 |
+| 7 | low | `frameOps.ts` `TrackedOp.awaiting` | 在分镜页恒为 `true`（第 1 轮 #8 复现） | **不改**；注释改成写明两页用法不同（分镜页超时即释放，重生页超时后置 `false`） |
+| 8 | low | `mock-video-api.ts` preview 路由 | key 校验排在读 storyboard 之后，与后端顺序不同 | 登记 backlog（收尾批次；第 1 轮 #6 同一处） |
+| 9 | low | `mock-video-api.ts` PUT 帧等 | storyboard 缺失并进 400、`out of range (0-0)` | 登记 backlog（收尾批次；第 1 轮 #11 同一处） |
+| 10 | low | `mock-video-api.ts` reorder | 负数下标未拦、`if (moved)` 恒真 | 登记 backlog（收尾批次；第 1 轮 #4 同一处） |
+| 11 | low | `mock-video-api.ts` drop 分支 | 幽灵 202 记录 | 登记 backlog（收尾批次；第 1 轮 #5 同一处） |
+| 12 | low | `video-gen-storyboard.tsx` `previewAbandonedRef` | 只增不减 | 登记 backlog（收尾批次；第 1 轮 #10 同一处） |
+| 13 | low | `mock-video-api.ts` GET storyboard | 两段队列循环重复 | 登记 backlog（收尾批次；第 1 轮 #7 同一处） |
+
+### 第 2 轮修复的证据
+
+| 改动 | 证据 |
+|---|---|
+| `resolved` 分支按终态分流 | 新用例「本轮 error 而没有文案 → 提示『分镜 N 预览失败：未知错误』」：把分支临时换回只看 `preview_error` → `AssertionError: expected "vi.fn()" to not be called at all, but actually been called 1 times`（弹了成功）；恢复修复 → 通过。第一遍兜底写的是 `\|\|`，被 eslint `prefer-nullish-coalescing` 拦下（仓库惯例是 `??`），改掉后重跑门禁 |
+| 批量期间不逐帧接回（契约锁定） | 新用例「批量预览进行中：帧不带 running → 不逐帧接回、终态不弹单帧提示」。把 `adoptableRunning` 临时放宽到终态帧 → worker 崩溃（接回 → 结案 → 再接回的死循环），不是断言失败，不计 KILLED；它钉的是「批量帧以终态 + op 到达、全程无 running」这个契约 |
+| mock 只回写终态补丁 | 无单测（mock 只在 E2E 里跑）；全量 E2E 复跑验证 |
