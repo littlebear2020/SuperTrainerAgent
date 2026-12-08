@@ -37,18 +37,21 @@ export interface SchemaField {
 }
 
 /**
- * 后端 `secrets._SECRET_SEGMENTS` 的镜像：段集合与分段规则（只按下划线）都必须一致，改一处要同步另一处。
+ * 后端 `secrets._SECRET_SEGMENTS` / `_SECRET_LAST_SEGMENT` 的镜像：段集合与分段规则（下划线、连字符）
+ * 都必须一致，改一处要同步另一处。
  * 前端比后端严，管理员会遇到「表单不让填、后端其实收」；比后端松，则提交后才被 422 拒绝。
  */
 const SECRET_SEGMENTS = new Set([
   "key",
+  "apikey",
   "secret",
   "password",
   "passwd",
   "credential",
   "credentials",
-  "private_key",
 ]);
+/** `token` 只在作为最后一段时才是密钥：`token_budget` / `max_tokens` 这类预算、计数参数不是。 */
+const SECRET_LAST_SEGMENT = "token";
 
 export function isPlainObject(
   value: unknown,
@@ -75,12 +78,13 @@ export function isEmptyValue(value: unknown): boolean {
   );
 }
 
-/** 参数名看起来是不是密钥（`api_key` / `access_key` / `password` …）。 */
+/** 参数名看起来是不是密钥（`api_key` / `x-api-key` / `access_token` / `password` …）。 */
 export function isSecretLikeKey(key: string): boolean {
-  return key
-    .toLowerCase()
-    .split("_")
-    .some((segment) => SECRET_SEGMENTS.has(segment));
+  const segments = key.toLowerCase().trim().split(/[-_]+/);
+  return (
+    segments.some((segment) => SECRET_SEGMENTS.has(segment)) ||
+    segments[segments.length - 1] === SECRET_LAST_SEGMENT
+  );
 }
 
 /**

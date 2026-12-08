@@ -68,23 +68,34 @@ class TestEnvResolve:
 class TestLast4:
     def test_last4(self) -> None:
         assert mod.last4("abcdefgh1234") == "1234"
-        assert mod.last4("ab") == "ab"
         assert mod.last4(None) is None
         assert mod.last4("") is None
 
+    def test_short_secret_is_masked_not_echoed(self) -> None:
+        """不足四位时「末四位」就是整个密钥——secret_last4 是普通列，会回给前端、进审计，不能回显全值。"""
+        assert mod.last4("ab") == "***"
+        assert mod.last4("abc") == "***"
+        assert mod.last4("abcd") == "abcd"
+
 
 class TestSecretKeyDetection:
-    @pytest.mark.parametrize("key", ["api_key", "API_KEY", "openai_api_key", "secret", "password", "access_key", "private_key", "client_secret"])
+    @pytest.mark.parametrize("key", ["api_key", "API_KEY", "openai_api_key", "secret", "password", "access_key", "private_key", "client_secret", "signing_private_key"])
     def test_secret_like_keys(self, key: str) -> None:
         assert mod.looks_like_secret_key(key) is True
 
-    @pytest.mark.parametrize("key", ["max_tokens", "top_p", "temperature", "base_url", "model", "monkey", "token_budget", "keyframe"])
+    @pytest.mark.parametrize("key", ["token", "access_token", "refresh_token", "auth_token", "id_token", "apikey", "x_apikey", "x-api-key", "auth-token", "X-Api-Key"])
+    def test_token_and_apikey_are_secrets_however_spelled(self, key: str) -> None:
+        """``access_token`` 这类字段以前因为集合里没有 ``token`` 被当普通参数放行，明文能写进绑定参数；
+        连字符写法（``x-api-key`` / ``auth-token``）两头都要认。"""
+        assert mod.looks_like_secret_key(key) is True
+
+    @pytest.mark.parametrize("key", ["max_tokens", "top_p", "temperature", "base_url", "model", "monkey", "token_budget", "num_tokens", "input_tokens", "keyframe", "hot-keyboard"])
     def test_ordinary_keys(self, key: str) -> None:
         assert mod.looks_like_secret_key(key) is False
 
     def test_find_is_recursive_and_reports_paths(self) -> None:
-        value = {"a": {"api_key": 1, "b": [{"password": 2}], "max_tokens": 3}, "description": {"nested": {"token": "x"}}}
-        assert mod.find_secret_keys(value) == ["a.api_key", "a.b[0].password"]
+        value = {"a": {"api_key": 1, "b": [{"password": 2}], "max_tokens": 3, "token_budget": 4}, "description": {"nested": {"token": "x"}}}
+        assert mod.find_secret_keys(value) == ["a.api_key", "a.b[0].password", "description.nested.token"]
 
     def test_assert_raises_without_values(self) -> None:
         with pytest.raises(InvalidInput) as exc:
