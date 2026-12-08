@@ -1,11 +1,11 @@
 # 管理员端「八能力多渠道模型配置」（model-config）changelog
 
-> **状态**：执行中（批次 1a 已合入 main——PR #105，2026-12-09；批次 1b 已实现、全量门禁通过，PR 待开；2 / 3 / 4 未完成。执行计划 `docs/plans/pending/2026-12-08-model-config-plan.md`；未部署、未调用付费 API、未跑 live）。
+> **状态**：执行中（批次 1a 已合入 main——PR #105，2026-12-09；批次 1b 已合入 main——PR #106，2026-12-09，合入后 head `6ee147d2`；批次 2 已实现、全量门禁通过，PR 待开；3 / 4 未完成。执行计划 `docs/plans/pending/2026-12-08-model-config-plan.md`；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：
-> - 做了什么：①（1a）模型渠道 / 渠道凭据 / 能力绑定三张表（外加审计、baseline、版本戳表）与幂等迁移；store / secrets / 引用点枚举 / 探针 / 首启 seed；管理员 API 19 个端点；控制台「模型渠道」「能力配置」两个管理员页签。②（1b）harness 侧名册 overlay 与绑定级回退、库 → 运行时名册的物化层、名册时钟（首版快照在 lifespan `yield` 之前 await，之后每 3 秒对一次版本戳）、`/api/models` 的 `registry_source` 三态。
-> - 关键决策：不提供硬删（DELETE = 停用）；系统默认强制 `models[0]`；快照整体成功或整体拒绝，首发失败显式降级（`yaml-degraded`）而不是启动失败；`MODEL_REGISTRY_SOURCE=yaml` 是回滚开关不是故障；探针不写成本账本；参数表单由后端导出的 JSON Schema 驱动。
-> - 影响面：1a 零运行时影响；**1b 之后运行时名册从「只读 yaml」变成「读库」**（首启 seed 的名册与 yaml 同序同键），合入并部署后默认生效；生图 / 生视频改完要重启。
-> - 验证：后端 model-config 十一套 303 条 + 端到端 1 条（行为级 6 条，含真实 lifespan、真实轮询周期、真实 provider 客户端）、前端控制台 212 条；全量门禁与各轮评审处置见「验收记录」与对应小节；付费调用 0 笔——**live 未执行**（本机没有任何可用密钥），用例已写好、opt-in。
+> - 做了什么：①（1a）模型渠道 / 渠道凭据 / 能力绑定三张表（外加审计、baseline、版本戳表）与幂等迁移；store / secrets / 引用点枚举 / 探针 / 首启 seed；管理员 API 19 个端点；控制台「模型渠道」「能力配置」两个管理员页签。②（1b）harness 侧名册 overlay 与绑定级回退、库 → 运行时名册的物化层、名册时钟（首版快照在 lifespan `yield` 之前 await，之后每 3 秒对一次版本戳）、`/api/models` 的 `registry_source` 三态。③（2）360 四个 adapter（智搜 / 网页分析 / 流式语音合成 / 录音识别）与能力分发、按 adapter 探活、搜索 / 抓取 / 识别挂成 agent 工具；搜索 / 抓取 / 文档识别 / 语音识别四种媒体类型贯穿计价与成本页；音色目录出合并视图，渠道音色经 `tts_bridge` 合成并记账。
+> - 关键决策：不提供硬删（DELETE = 停用）；系统默认强制 `models[0]`；快照整体成功或整体拒绝，首发失败显式降级（`yaml-degraded`）而不是启动失败；`MODEL_REGISTRY_SOURCE=yaml` 是回滚开关不是故障；探针不写成本账本；参数表单由后端导出的 JSON Schema 驱动；TTS 不走分发（音色属于渠道，不跨渠道降级）；渠道音色不并进静态目录；工具类协议的探活只有「真实调用」一档、不写成本账本；名册取自库时才接管搜索 / 抓取；计价归因认不出就显式 unpriced。
+> - 影响面：1a 零运行时影响；**1b 之后运行时名册从「只读 yaml」变成「读库」**（首启 seed 的名册与 yaml 同序同键），合入并部署后默认生效；生图 / 生视频改完要重启。**批次 2 在没有任何工具类绑定时行为与原来一致**；配了之后——名册取自库时 agent 的搜索 / 抓取改走名册、识别工具挂载，上架的渠道音色进视频与音色工坊的选择器。
+> - 验证：后端 model-config 十一套 303 条 + 端到端 1 条（行为级 6 条，含真实 lifespan、真实轮询周期、真实 provider 客户端）、前端控制台 212 条；全量门禁与各轮评审处置见「验收记录」与对应小节；付费调用 0 笔——**live 未执行**（本机没有任何可用密钥），用例已写好、opt-in。批次 2：后端相关 44 个文件 927 条（行为级含真实名册时钟周期下停用绑定 → 工具卸载 / 音色消失 / 合成失败），变异 60 处全部被杀；**360 的真实上游一次都没打**。
 
 ## 批次 1a：底座
 
@@ -235,7 +235,7 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 
 ## 批次 1b：物化层
 
-> **状态**：已实现，全量门禁通过；已 rebase 到 main `71f46c1b`（批次 1a 合入后的 head），PR 待开（draft → ready）。
+> **状态**：已合入 main（PR #106，2026-12-09，`gh pr merge --rebase`，合入后 head `6ee147d2`）；合入前已 rebase 到批次 1a 之后的 main。处置见本节末「第 4 轮处置」与「合入」。
 > **TL;DR**：
 > - 做了什么：harness 侧的名册 overlay 挂点与对话模型的绑定级回退包裹层；库 → 运行时名册的物化层；名册时钟（lifespan 里 `yield` 之前 await 首版快照，之后每 3 秒对一次版本戳）；`/api/models` 与管理端名册状态带 `registry_source` 三态与失败原因；两条写入口守卫；管理页顶部摆出时钟状态。
 > - 关键决策：快照整体成功或整体拒绝；首发构建失败显式降级（`yaml-degraded`）而不是启动失败；`MODEL_REGISTRY_SOURCE=yaml` 是回滚开关、不算故障；生图 / 生视频只在启动时物化，改完要重启。
@@ -353,6 +353,120 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 
 对应提交：`7dd3c5c9`（首帧判定）、`30c1029e`（基线重试）。
 
+### 第 4 轮处置（PR #106 推送后的自动重跑，2026-12-09）
+
+第 3 轮的修复推送后评审自动重跑了一轮：12 条意见（1 条行内 + 11 条汇总），**全部是 `low`**。按「上限 3 轮、第 3 轮起只修 `high`、`low` 默认不修」的口径，这一轮不单独再推修复；五条标「随批次 2 修」的已在批次 2 兑现，其余记 `findings-backlog`。处置在 PR 上留了评论。
+
+| 意见 | 核实 | 处置 |
+|---|---|---|
+| 绑定参数里的 `api_base` 没和 `base_url` 一起取出来，物化后两个端点键并存 | 成立：`LLMParams` 允许自由扩展，只拦 `name` / `model` / `api_key` | 批次 2 已修（`39d85a66`）：与 `base_url` 同等对待 |
+| `RegistryBuildError` 把 pydantic 的 `ValidationError` 链在 `__cause__` 上，回显里带输入值 | 成立，目前是潜在隐患（没有调用点用 `exc_info` 记它） | 批次 2 已修（`39d85a66`）：断开异常链，消息里只有字段名与原因 |
+| 回退模型先构建、后判工具形态兼容，还带着永不触发的 tracing 回调 | 成立 | 批次 2 已修（`48de97be`）：先判兼容再构建，回退不挂 tracing |
+| `RegistrySnapshot.media_restart_pending` 运行时没人读，与 `registry_clock` 里的现算重复 | 成立 | 批次 2 已去掉（`39d85a66`） |
+| `_carries_output` 对「每一帧都带 usage」的网关会判成已输出 | 成立为已知假设（命中下降，不误判） | 批次 2 已把假设写进注释（`48de97be`） |
+| LLM 绑定的档位守卫对每一次更新都执行：既有不一致时这条绑定的任何编辑都被拦 | 成立 | 记 backlog |
+| `materialize_warnings` 列表不截断 | 成立 | 记 backlog |
+| `registry_error` 是后端拼的中文句子，混进英文 locale | 成立，与第 3 轮已记的同源 | 并入同一条 backlog |
+| `registryQuery.isError` 与入参 `failed` 两种写法；四块横幅外壳重复 | 成立 | 并入「抽 `WarningList`」那条 backlog |
+| `except (asyncio.CancelledError, Exception)` 等价裸 except | 成立 | 记 backlog |
+| `_switched` 不带堆栈（行内） | 与第 3 轮汇总里的是同一个问题 | 已在那一轮回复并记 backlog |
+
+### 合入（PR #106，2026-12-09）
+
+CI 7 项全绿（`review / e2e-tests / frontend-unit-tests / lint-frontend / quick-checks / backend-unit-tests / perf-budgets`）后 `gh pr merge 106 --rebase`，合入后 main head `6ee147d2`；远程与本地分支 `model-config-1b-materialize` 已删。批次 2 的分支随后 rebase 到这个 head。
+
+## 批次 2：360 adapter + 音色目录 + 媒体类型
+
+> **状态**：已实现，全量门禁通过；分支 `model-config-2-adapters`（从 main `6ee147d2` 开出），PR 待开（draft → ready）。
+> **TL;DR**：
+> - 做了什么：360 四个 adapter（智搜 / 网页分析 / 流式语音合成 / 录音识别）与既有实现的包裹；能力分发（按优先级试两条）与按 adapter 探活；搜索 / 抓取 / 识别挂成 agent 工具；搜索 / 抓取 / 文档识别 / 语音识别四种媒体类型贯穿计价、成本页；音色目录出合并视图，渠道音色经 `tts_bridge` 合成并记账；兑现 PR #106 第 4 轮标「随批次 2 修」的五条。
+> - 关键决策：TTS 不走分发（音色属于渠道，不跨渠道降级）；渠道音色不并进静态目录；工具类协议的探活只有「真实调用」一档、不写成本账本；名册取自库时才接管搜索 / 抓取；计价归因认不出就显式 unpriced。
+> - 影响面：**没有配任何工具类绑定时行为与原来一致**；配了之后——名册取自库时 agent 的搜索 / 抓取改走名册（`tools:` 段的同名工具让位），识别工具挂载，上架的渠道音色进视频与音色工坊的选择器。
+> - 验证：行为级——真实名册时钟周期下停用绑定后工具卸载 / 音色消失 / 再合成即失败；`httpx.MockTransport` 上逐协议断言请求构造与响应解析；变异 60 处全部被杀。**360 的真实上游一次都没打**（本机没有任何 360 凭据）。
+
+### 做法
+
+**adapter**（`model_config/adapters/`）
+
+- `Adapter` 基类定五种能力的协议：`search` / `fetch` / `recognize` / `synthesize` / `transcribe`；每个 adapter 只依赖协议、不依赖渠道，按（协议族, 预设）登记（`registry.py`）。公共设施：超时、`_request` / `_stream_sse`、错误统一成 `AdapterError`（带 `status_code` 与 `retryable`）、`EmptyResult`（信封完整、输入里确实没有内容）。
+- 360 四个：智搜 `GET /v2/mwebsearch`（裸 key + UA，`ref_prom` = 绑定的上游模型档位）；网页分析 `chat/completions` + browser 工具（固定提示词，读不到正文按失败交给下一条绑定——有损）；流式语音合成 `POST /v1/audio/stream_speech`（SSE、base64 分片、字级时间戳）；录音识别 `POST /v1/audios/generations`（本地文件走 `data:` URL——文档未写，待实测）。
+- 既有实现包成 adapter（`legacy.py`）：DuckDuckGo 搜索、Jina / InfoQuest 抓取、火山 openspeech TTS——seed 出来的无密钥绑定走它们；openspeech 包裹用的仍是静态目录那一个客户端（它自己写账本，桥不再记一遍）。
+- **智搜的响应信封官方没给 schema**：解析器容错地找「第一条像搜索结果的列表」；找不到结果列表、或条目里没有链接字段时按失败处理（502、可换下一条绑定）——不把「结构不认识」当成「没有结果」。实测后回填。
+
+**能力分发**（`dispatch.py`、`materialize.py` 的分发段）
+
+- 名册快照带能力分发段：启用的工具类绑定折成按优先级排好的 `DispatchTarget`（凭据是解密后的，不进 `repr`）；TTS 绑定的音色 id 在这一段就带出来。
+- `dispatch.run(capability, call)`：同能力内最多试 2 条；`429` / `5xx` / 超时换下一条，其余 4xx 直接抛；每次尝试各写一行 `external_api_calls`（成功与失败都记，`method` 是字面量，量随能力记：搜索条数 / 页数 / 时长）；没有价目键的绑定不进账本。降级另发一条 `capability_fallback` run 事件（不在 run 上下文里时静默跳过）。
+- **TTS 不走分发**：音色属于渠道，选了音色即选了渠道——合成在 `tts_bridge` 里只打那一条绑定，重试用尽即失败。
+
+**探活**（`adapters/probing.py`、`probe.py`）
+
+- 工具类协议族没有「不出钱的只读端点」可打：只登记「真实调用」一档，用绑定自己的凭据发一次最小调用（搜索 1 条、读一页、合成 1 个字、识别送一段 200ms 静音）。结论只进审计表与日志，**不写** `external_api_calls`；`connect` 档与渠道级（不带绑定）的探活显式拒绝（`probe_unsupported` / `tier_needs_binding`），不拿「连通 / 鉴权」的名义发计费请求。
+- `openspeech_tts` 不登记探针：它包裹的火山客户端自己会写账本，探活不该在成本页留一行。
+- 识别探针遇到 `EmptyResult`（信封完整、没识别出东西）算通过；估算花费按绑定的价目与这次最小调用的用量算，绑定不进账本就是 None（不猜）。
+- 前端：保存后探活对非 LLM 能力固定走真实调用档并提示「会产生少量费用」，不再给「连通」按钮。
+
+**工具挂载**（`model_config/tools.py`、`registry_overlay.py` 的 `registry_tools` 钩子、`deerflow/tools/tools.py`）
+
+- 只有分发目标存在时才挂（即名册取自库且有启用的绑定）：yaml 模式（回滚）、名册 degraded、时钟没起，`tools:` 段照旧——搜索 / 抓取回到 DuckDuckGo + Jina，识别工具不挂载。
+- 搜索 / 抓取沿用 yaml 时代那两个工具的名字与说明（提示词里的工具说明不变）；`tools:` 段里同名的工具在加载前让位，别的照常。「web 组却没有任何 web 工具」的兜底把名册供上的也算数。
+- `transcribe_audio` / `ocr_document` 是内置工具（不随组过滤），只读工作区 / 上传 / 产物目录下的文件（先过目录清单，再过沙箱路径校验，然后查格式与大小），字节交给 adapter；每次调用经分发记一行账本。
+
+**音色**（`orchestration/voices.py`、`_shared/voice_catalog.py`、`tts_bridge.py` 与消费方）
+
+- 静态 `CURATED_VOICES` 仍是 4 条内置豆包音色（条数与键集合由既有用例钉着，**库音色不并进去**）；新增 `list_voices()` 给五键合并视图（`id` / `name` / `locale` / `gender` / `provider`），渠道音色的 `provider` 是 id 的前缀。
+- 六个函数一起改：`visible_doubao_voice_ids()`（仍只管豆包那一段——`DOUBAO_TTS_ENABLED_SPEAKERS` / `DOUBAO_TTS_DEFAULT_SPEAKER` 不约束渠道音色）、`resolve_default_voice()`（豆包优先；豆包没配 key 且调用方带了开关时落到该语种优先级最高的上架渠道音色）、`ensure_voice_id_supported()`（渠道音色要绑定启用且上架；形状像渠道音色却查不到 = 绑定被停用，当场报清楚；完全陌生的 id 照旧不拦）、`get_catalog_voice()`、`_tts_concurrency()`（按绑定的 `concurrency` 参数，留空 3）、`list_voices()`。
+- `edge` 与 `preset:` 保持停用，`ensure_voice_id_supported` 照旧抛 `RETIRED_VOICE_ERROR`。
+- `tts_bridge.synthesize` 与 `orchestration.tts.synthesize` 同签名、同结果类型：渠道音色按音色 id 找到绑定的 adapter 发一次合成（429 / 5xx / 超时最多试 3 次，每次各记一行 `synthesize_sse`，provider 是绑定的价目键）；豆包与克隆原样转发。视频链三处合成入口由 `orchestration.tts` 换成桥。
+- 计价归因（`routers/video_gen.py` `_cost_resolve_prices`）按绑定解析：渠道音色用它那条绑定的价目键与音色的上游 id，内置豆包是 `doubao_tts`，其余显式 unpriced——不再兜底进 `edge`。
+- **ViMax 本期不支持渠道音色**（它的旁白合成 `narration_generator.py` 不在 allow、只认 `doubao:` / `clone:`）：试听、新建、改盘面、生成音频四个入口与 service 的两处门在付费前拒绝；`dialogue.py` 的音色池仍只取豆包，`/voices/default` 的 ViMax 分支不变。
+- 音色工坊：`/preset-voices` 列出上架的渠道音色（与 `CatalogVoice` 同形：性别小写、标签为空），合成与试听走桥。
+
+**媒体类型**
+
+- `METHOD_TO_MEDIA_TYPE` 加 `web_search` → `search`、`web_fetch` → `fetch`、`recognize` → `ocr`、`transcribe` → `asr`；`media_pricing.py` 的 `VALID_UNITS` 补 `per_page` / `per_request`、`VALID_MEDIA_TYPES` 补四种类型；`media_pricing_resolver` 补两个单位分支；`test_media_constants.py` 的严格相等断言改新集合，AST 守卫从「按前缀挑」改成「按调用点收集」。
+- 前端：三个成本面板的类型显示名收拢到 `core/console/media-types.ts`，外部调用面板补四个页签。单位在前端原样显示（没有单位标签表），不需要加 key。
+
+**兑现 PR #106 第 4 轮「随批次 2 修」的五条**（`39d85a66`、`48de97be`）：绑定参数里的 `api_base` 与 `base_url` 同等对待；`RegistryBuildError` 不再链 pydantic 的 `ValidationError`（消息里只有字段名与原因）；回退先判工具形态兼容再构建、回退模型不挂 tracing；去掉没人读的 `RegistrySnapshot.media_restart_pending`；`_carries_output` 对「用量只在首尾帧」的假设写进注释。
+
+提交：`1044ec3c`（快照能力分发段）、`856cd20a`（360 四个 adapter）、`741e2761`（分发 + 媒体类型）、`43e588ad` / `4cac65fe`（探活与前端探活档位）、`39d85a66` / `48de97be`（兑现第 4 轮五条）、`daef6ea7`（工具挂载）、`affce186` / `e526828b`（音色目录 / 桥 / 消费方）、`1a89ad9a` / `b4a8b287`（前端选择器）、`1c88ace6`（成本页媒体类型）、`60107cb7`（TTS 红线）、`ff1bb624`（识别工具守卫用例）、`21f784e8` / `a0c7d578`（全量门禁抓到的缺陷及其用例）。
+
+### 计划未覆盖的实现决定
+
+46. **`upstream_model` 在工具类绑定上是「档位 / 音色 id」，不是模型名**：智搜的档位、TTS 的音色都写在这一列上，同一个账号可以按档位各建一条绑定、按档位建模型级的价。
+47. **既有实现没有计量的组合不进账本**：seed 出来的 DuckDuckGo / Reader 绑定价目键为 None——它们的工具不回报用量，按次估一个数就是编的。
+48. **渠道音色的 id 前缀 = 预设名**（渠道没填预设时用 `channel-<id 前 8 位>`）：与静态目录的 `doubao:` 前缀分开，看到前缀就知道音色属于哪条渠道；`provider` 字段允许非 doubao 值，但 `voice_catalog.py` 的 `VoiceProvider` Literal 不扩。
+49. **`DispatchTarget` 不进 `repr` 的只有凭据**：其余字段照常，排障时能打印目标。
+50. **探活只有「真实调用」一档，渠道级与 `connect` 档显式拒绝**：没有免费端点时不拿「连通 / 鉴权」的名义发计费请求；`openspeech_tts` 不登记探针。
+51. **工具挂载规则**：分发目标只存在于取自库的快照里，所以「挂不挂」只看有没有目标——不另查 `registry_source()`；同名配置工具在加载前让位。
+52. **豆包没配 key 时默认音色可以落到上架的渠道音色，但要调用方带开关**：`resolve_default_voice(lang, include_channel_voices=True)`——ViMax 那条路不带开关，它的旁白合成还不认渠道音色。
+53. **形状像渠道音色却查不到的 id 在准入处就报**（`tts_bridge.looks_like_channel_voice`）：前缀是某个预设名或 `channel-`、又不是内置 / 克隆 / 退役的那几种 = 绑定被停用了，不等到了合成才报「不支持的音色」；完全陌生的 id 与原来一致。
+54. **渠道音色的重试与记账在桥里，不叠原有的重试层**（`production_service._synthesize_with_retry`）：叠起来会把一次 429 放大成更多请求。
+55. **成本页类型页签固定七个**（不按数据里出现过的类型动态出）：与原来的四个页签同一口径，只多不少。
+
+### 与计划的偏差
+
+- 计划写「四处消费方改为取合并视图」：`orchestration/voices.py` 的 `CURATED_VOICES` 本身就是 `list_voices()` 的数据来源，保持不动；`routers/voice_twin.py` 的 `/preset-voices` 内置那一段读的是静态目录（经白名单过滤），也保持不动——两处需要「看见库音色」的都是各自新增的渠道段。
+- 计划把「音色端到端：新增渠道 + 上架音色后，用户侧选择器可见、可作默认音色、合成走通（`RUN_LIVE=1`，最小 1 帧）」列为付费 live：**没有执行**（本机没有 360 凭据）；同一路径的行为由进程内桩 adapter 的用例守住（真实管理端写库、真实名册时钟周期、真实路由与 service 分支），见「验收记录」。
+- 计划的「2 个新单位标签」在前端没有落点：成本页对单位是原样显示 `per_*`（`per_request` / `per_page` 自然显示），没有单位标签表，故 i18n 只加了 4 个类型页签的 key。
+- **「vimax 侧只列豆包音色」在前端没有做全**：后端的拒绝已经齐了，但 `video-gen-create-dialog.tsx` / `video-gen-detail-audio-settings.tsx` 调 `filterSupportedVoices` 时不带任务类型，这两个文件不在 allow 里——ViMax 任务的下拉里仍会列出渠道音色，选中后在试听 / 提交时被后端 422 拒绝并说明原因。已报给计划侧、待补 allow；登记 `findings-backlog`。
+
+### 全量门禁抓到的缺陷：桥转发时多带了调用方没传的参数
+
+定向合跑全绿，全量 `make test` 红了 12 条（分布在 5 个文件：单帧重生、重生模式、任务级预览守卫、画面操作冲突、路由鉴权）。根因是桥给豆包 / 克隆转发时固定带上 `section_id=None` / `emotion=None`——视频链的大量既有用例与 conftest 的 `hermetic_tts` 都用**窄签名**的桩打在 `orchestration.tts.synthesize` 上，多一个关键字参数就 `TypeError`；有的表现为「配音在途」用例超时（桩没被调到，在途状态 never 出现）。service 的调用点早就按条件 kwargs 写（「None 不传——窄签名桩零变化」），桥没有照着做。
+
+教训与 1b 那次同类：**「既有用例照常生效」这种兼容性承诺，只能靠全量来证**；按文件名筛出来的「相关套件」会漏掉所有间接打桩的用例。
+
+处置：桥改成没传的可选参数不往下传（`21f784e8`，先补一条窄签名桩的用例复现红）；另一条是鉴权用例的任务替身缺 `task_type`，替身补齐（`a0c7d578`）。
+
+### RED 清单（批次 2）
+
+- 音色：用例与实现是同批写成、同批跑绿，第一次合跑 `5 failed, 21 passed`——其中 1 条是产品缺口（桥没有把 `section_id` / `emotion` 透传给 adapter，视频链按节并发的键就丢了），改完转绿；4 条是用例自己的问题（优先级 0 不合法、替身没把 payload 的音色传下去、停用后的断言写成了「准入抛错」而实现当时对查不到的 id 不拦）。最后那条断言反过来推着实现收紧：形状像渠道音色却查不到的 id 现在在准入处就报。
+- 探活：`connect` 档的用例先红在 `probe_unsupported`（渠道级探活被拒）——设计就是如此，用例改成「渠道级拒绝 + 单元级真实调用档要绑定」。
+- 工具挂载：变异核查有两处存活（挂载条件里多查了一次 `registry_source()`、停机用例没把 `capability_targets` 打桩）——去掉冗余判断、加强用例。
+- 识别工具的两道前置守卫（目录清单、大小上限）：变异存活后补的用例——撤回任一处都转红。
+- 桥转发多带参数：补的窄签名桩用例先红在 `TypeError: …narrow() got an unexpected keyword argument 'section_id'`，改完转绿；那 5 个文件 97 条合跑全过。
+
 ## 验收记录
 
 定向套件（`cd backend && CI=true PYTHONPATH=. uv run --no-sync pytest <文件> -q -p no:cacheprovider`）：
@@ -456,11 +570,27 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 - 第 3 轮新增的用例先红（把两处实现临时撤回到上一轮的版本后复跑）：只有 role 的首帧那条红在 `RuntimeError: up-primary unavailable`（主模型出错后没被切换，`tests/test_registry_overlay.py:108`）；基线重试那条红在 `AssertionError: 基线变了就该重试`（`assert False is True`，`tests/test_model_config_registry_clock.py:265`）。合跑结果 `2 failed, 3 passed`——那 3 条是「首帧已经带了东西」的参数化用例，旧实现把每一片都算已输出，它们在旧实现下本来就绿：守的是新规则不被放宽，靠下面的变异检查验证
 - 变异检查（改一处 → 跑 overlay + clock 两套 → 还原）：`_carries_output` 改回「出了任何分片就算」→ `test_a_role_only_first_chunk_does_not_count_as_output - RuntimeError: up-primary unavailable`；去掉用量判定 → `…counts_as_output[usage] - Failed: DID NOT RAISE <class 'RuntimeError'>`；`refresh_if_stale` 不再比较基线 → `test_fixing_the_yaml_baseline_retries_a_data_related_build_failure - AssertionError: 基线变了就该重试`。三处还原后两套合跑 `41 passed`
 - 后端定向 registry_overlay + registry_clock + router + 端到端 + materialize 五套合跑 → `142 passed, 1 warning in 9.82s`（registry_overlay 25 = 21 + 2 个测试函数、其一参数化为 3 例；registry_clock 16 = 15 + 1）
-- 本轮没有前端改动：`make check` 里的 eslint / tsc / prettier / knip / i18n 原样过；推送时 pre-push 钩子再跑一遍前端测试 + typecheck
+- 本轮没有前端改动：`make check` 里的 eslint / tsc / prettier / knip / i18n 原样过。推送时 pre-push 的前端测试 + typecheck 一段**被跳过**（没有前端文件，钩子输出 `Skipped`）——本条此前写成「再跑一遍」，不实，2026-12-09 更正
 - 后端全量 `cd backend && make test` → `11557 passed, 106 skipped, 634 warnings in 84.82s (0:01:24)`，退出码 0
 - 根 `make check` → 退出码 0：eslint `✖ 120 problems (0 errors, 120 warnings)`（warning 数不变）、`All matched files use Prettier code style!`、knip 无未用导出、`i18n key 存活检测通过：932 个叶子全活。`、`OK 仓库治理约定全过`
 
-付费调用 → 0 笔（1a、1b 都是）
+**批次 2**（分支 `model-config-2-adapters`，基于 main `6ee147d2`，2026-12-09）
+
+- 后端定向逐文件（`cd backend && CI=true PYTHONPATH=. uv run --no-sync pytest tests/<文件> -q -p no:cacheprovider`）→ `test_model_config_adapters_360.py` `51 passed`、`test_model_config_dispatch.py` `21 passed`、`test_model_config_probing.py` `33 passed`、`test_model_config_media_types.py` `7 passed`、`test_model_config_tools.py` `19 passed`、`test_model_config_voices.py` `27 passed`、`test_media_constants.py` `7 passed`、`test_model_config_materialize.py` `26 passed`、`test_registry_overlay.py` `28 passed`
+- 后端相关 44 个文件合跑（model-config 全部 + 媒体计价 / 音色 / TTS / ViMax 音色策略 / 成本估算 / 音色工坊）→ `927 passed, 1 skipped in 30.75s`（skipped = opt-in 的 live 用例）
+- 变异核查（改一处 → 只跑对应用例 → 还原；脚本一次性，结果逐条留档）：音色 33 处全部被杀（合并视图 4、准入与查目录 3、并发与价目键 2、桥 9、路由 8、音色工坊 4、ViMax 音色池 1 等），其余切片 27 处里 25 处首跑被杀、2 处存活（识别工具的目录清单守卫、大小上限守卫）——补用例后复跑被杀；合计 `60 / 60`
+- 首跑存活的证据：`SURVIVED T4 workspace root check dropped (18 passed)`、`SURVIVED T5 file size cap dropped (18 passed)`；补 `ff1bb624` 后 `KILLED … <- ['test_recognition_tools_refuse_outside_paths_and_oversized_files_before_reading']` × 2
+- 前端定向 `tests/unit/core` + `tests/unit/components/workspace/console` + `tests/unit/components/workspace/voice-twin` → `Test Files 170 passed (170)` / `Tests 1681 passed (1681)`
+- 路径审计（`git diff --name-only 6ee147d2...HEAD`）→ 代码 61 个文件 + 文档 3 个，全部落在计划的 allow 内；ban 清单、vendored 区与 allow 外的相关文件（`orchestration/tts.py`、`narration_generator.py`、`voice-selector.tsx`、`core/threads/hooks.ts` 等）零触碰；限定范围的文件逐个核过（i18n 三文件 0 行删除、`media_pricing_resolver.py` 只多两个单位分支、`backend/AGENTS.md` 只动一行）
+- **全量门禁第一次** `cd backend && make test` → `12 failed, 11728 passed, 106 skipped, 634 warnings in 80.79s`，退出码 2——即「全量门禁抓到的缺陷」一节的出处；相关 44 个文件的定向合跑在这之前是绿的（那 5 个文件不在筛选模式里）
+- 修复之后重跑 `cd backend && make test` → `11741 passed, 106 skipped, 634 warnings in 79.70s (0:01:19)`，退出码 0，`FAILED / ERROR` 行数 0（比第一次多 1 条 passed = 新增的窄签名桩用例）
+- `cd frontend && pnpm check` → `✖ 120 problems (0 errors, 120 warnings)`（warning 数与 1b 相同）+ `All matched files use Prettier code style!`
+- 前端全量 `cd frontend && pnpm exec vitest run` → `Test Files 337 passed (337)` / `Tests 2847 passed (2847)`
+- 根 `make check` → 退出码 0：`All checks passed!` + `1434 files already formatted`、eslint `✖ 120 problems (0 errors, 120 warnings)`、prettier clean、knip 无未用导出（只有既有的 1 条 `.css knip.json` 配置提示）、`i18n key 存活检测通过：937 个叶子全活。`（+5：`mcProbeFirstPaid`、`externalCallsTabSearch` / `Fetch` / `Ocr` / `Asr`）、`OK 仓库治理约定全过`
+- 文档三件提交前 `pre-commit run --files <三件>` → `gitleaks (secret scan) … Passed`、`docs convention check … Passed`
+- 顺序相关的一条失败（与本批无关）：100 个相关文件合跑时 `tests/test_aio_sandbox_local_backend.py::test_empty_environment_does_not_warn` 失败 1 次（`1 failed, 1905 passed, 3 skipped`）——Apple Container 探测的 warning 懒触发、落进了那条用例的 caplog 窗口；单跑 36 条全过，main `6ee147d2` 上单跑同样全过。记 backlog
+
+付费调用 → 0 笔（1a、1b、2 都是）
 
 ## 未验证 / 待部署验证
 
@@ -486,11 +616,22 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 - **运行时名册切换的迁移前后对比**（风险项「静默换模型」）：只在临时 SQLite 上用样例名册验过「seed 的名册物化回来同序同键」；真实部署的名册快照对比是部署侧生效验证。
 - **前端新增的四个状态提示只过了 happy-dom 断言**，没有做浏览器端手工验收。
 
+**批次 2**
+
+- **360 的四个接口都没打过真实上游**：请求构造与响应解析只在 `httpx.MockTransport` 上按文档与样例响应验过。智搜的响应信封官方没给 schema，解析器是按常见形态写的，**实测后要回填**；录音识别的本地文件输入（`data:` URL）文档未写，待实测。
+- **探活没有真发过**：识别探针送的是 200ms 静音，真实上游对静音回「空结果」还是「报错」未实测——回报错的话探活会把一条好绑定判成未通过。
+- **网页分析（browser 工具）的「有损」没在真实页面上量过**：读不到正文时按失败交给下一条绑定，这一条分支只在桩上验过。
+- **渠道音色没有真实出过声**：合成 → 落盘 → 时长 / 字级时间戳 → SRT 的链路用的是桩 adapter 给的音频与时间戳；360 流式合成真实回报的时间戳单位与对齐未实测。
+- **ViMax 任务的前端选择器仍会列出渠道音色**（后端在试听 / 提交时拒绝并说明原因），见「与计划的偏差」。
+- **「音色端到端」的付费 live 未执行**（计划验证清单行为级第 5 条）：进程内桩守住了同一条路径，真实合成待有凭据后补——用例形态同 `test_model_config_live.py`，本批没有另写 opt-in 文件。
+
 ## 付费调用记录
 
 批次 1a：0 笔（探针全部走 MockTransport）。
 
 批次 1b：0 笔。live 用例未执行——原因与补跑命令见「未验证 / 待部署验证」；端到端用例的上游是进程内的假服务，不出钱。
+
+批次 2：0 笔。四个 360 adapter 与探活全部走 `httpx.MockTransport`；本机没有任何 360 凭据。
 
 ## 部署注意项
 
@@ -506,3 +647,12 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 - `CREDENTIAL_ENCRYPTION_KEY` 换过或缺失：加密凭据解不出来——普通对话模型绑定不进名册（管理页有提醒），系统默认解不出来则整份名册不换（沿用上一份或降级）。
 - 生图 / 生视频的渠道与模型改完**要重启网关**才生效，管理页会提示「待重启」。
 - 冷却与名册时钟都是进程内的：只支持单 worker 网关（`GATEWAY_WORKERS>1` 本就不受支持）。
+
+**批次 2**
+
+- 库里没有任何工具类绑定时行为与原来一致。管理员加了绑定并启用后：名册取自库时 agent 的搜索 / 抓取改走名册（约 3 秒生效），`config.yaml` 的 `tools:` 段里同名的 DDG / Jina 让位；回滚用 `MODEL_REGISTRY_SOURCE=yaml` + 重启，搜索 / 抓取回到 `tools:` 段。
+- 工具类协议的探活是**一次最小的真实调用**（会出钱、有 10 秒冷却与每日上限），管理台的保存后探活会提示；结论不进成本页。
+- 上架 TTS 绑定后渠道音色进视频与音色工坊的选择器；要先给它配价（360 是 `qihu_tts`，按字；火山 openspeech 走 `doubao_tts`），否则成本页标 unpriced。渠道音色的并发默认 3，可在绑定参数 `concurrency` 里调。
+- ViMax 任务不支持渠道音色：试听 / 新建 / 改盘面 / 生成音频都报「ViMax 视频暂不支持渠道音色，请改选豆包音色或克隆音色」；ViMax 的默认音色仍是豆包。
+- 豆包没配 `VOLCENGINE_VOICE_ACCESS_KEY` 时，标准视频链的默认音色会落到该语种优先级最高的上架渠道音色（此前是直接失败）。
+- 成本页「素材生成调用」面板现在含搜索 / 抓取 / 识别的调用（标题文案未改）。
