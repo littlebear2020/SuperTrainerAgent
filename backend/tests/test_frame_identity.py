@@ -129,6 +129,23 @@ def test_write_storyboard_file_keeps_ids_across_rewrites(tmp_path: Path):
     assert second == first, f"同一对象二次落盘 id 漂移：{first} → {second}"
 
 
+def test_write_storyboard_file_resyncs_duplicate_memory_ids(tmp_path: Path):
+    """内存对象带着重复 id（从脏数据读入）时，以盘上那份为准无条件回填——只回填空 id 的话，
+    重复帧每次写盘都会被重新分配，两次落盘的 id 不同（PR #99 AI 评审第 1 轮）。"""
+    raw = _legacy_sb(2)
+    raw["frames"][0]["id"] = "a"
+    raw["frames"][1]["id"] = "a"
+    sb = Storyboard.from_dict(raw)
+    path = tmp_path / "storyboard.json"
+    write_storyboard_file(path, sb)
+    first = [f["id"] for f in json.loads(path.read_text(encoding="utf-8"))["frames"]]
+    write_storyboard_file(path, sb)
+    second = [f["id"] for f in json.loads(path.read_text(encoding="utf-8"))["frames"]]
+    assert first[0] == "a" and len(set(first)) == 2, first
+    assert second == first, f"重复 id 的内存对象二次落盘 id 漂移：{first} → {second}"
+    assert [f.id for f in sb.frames] == first
+
+
 @pytest.mark.asyncio
 async def test_update_storyboard_migrates_ids_before_updater(tmp_path):
     """updater 内部读到的每帧都已有 id（存量旧分镜的第一次写入即补齐）。"""
