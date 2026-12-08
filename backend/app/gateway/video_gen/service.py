@@ -46,6 +46,7 @@ from .audio_flow import (
 from .config import StallBudgetScalars, VideoGenConfig
 from .degradations import KIND_FRAME_SPLIT, KIND_MODEL_ROSTER_MISS, KIND_SUBTITLE_LLM_FALLBACK, KIND_SUBTITLE_LOCKED_SPLIT, KIND_VOICE_FALLBACK, record_degradation
 from .frame_ops import frames_to_regenerate, remap_shot_table_after_delete, remap_shot_table_after_insert
+from .frame_rounds import RUNNING_STATE_STALE_SECONDS, RoundStart, _frame_state_is_stale, begin_round, owns_round  # noqa: F401  (re-export: RUNNING_STATE_STALE_SECONDS / _frame_state_is_stale 的既有引用点在 service 上)
 from .orchestration.visual_routing import _OFF_VALUES  # C5: off 值口径单一来源（勿统一旧开关 == "1" 形态）
 from .pipeline_result import PipelineCompleted, PipelineDraft, PipelineGatewayDone
 from .providers.registry import I2I_CAPABLE_IMAGE_PROVIDERS, ProviderRegistry
@@ -522,22 +523,6 @@ def _required_index(frame: dict, frame_id: str) -> int:
     if idx is None:
         raise FrameGoneError(f"frame {frame_id} has no index")
     return idx
-
-
-def _terminal_write_allowed(frame: dict, channel: str, op_id: str) -> bool:
-    """终态写入守卫②（帧身份计划 §3.4 / D5）：帧上记着**别的**轮的 ``<ch>_op_id``，且那一轮仍在途（状态 running、
-    未过 10 分钟折算线）→ 不写（被更新的一轮取代）。其余一律继续：
-
-    - 帧上 op_id **缺失 → 继续**：整文件写盘会抹掉这些原始键（D17），按「不符」处理会让付费结果被静默丢弃；
-    - 帧上残留**已结束**的旧轮 op_id → 继续（PR #100 评审第 1 轮修正）：单帧预览失败 / 本地化失败都会把那一轮的
-      op_id 留在帧上，而批量预览不写 running、不在帧上占位——重试这类帧时本轮 op_id 与帧上不同是常态，
-      按「不符即不写」会让付费结果被丢弃、连错误都不写，这一帧永远出不了图。崩溃滞留的 running 同理：
-      过了折算线就不算在途。
-    """
-    current = frame.get(f"{channel}_op_id")
-    if current is None or current == op_id:
-        return True
-    return not (frame.get(f"{channel}_state") == "running" and not _frame_state_is_stale(frame, f"{channel}_state", f"{channel}_state_at"))
 
 
 def validate_frame_previewable(task_dir: Path, frame_index: int, frame_id: str | None = None) -> None:
@@ -1632,28 +1617,14 @@ def _delete_unreferenced_ai_visual(task_dir: Path, local_rel: str | None) -> boo
     return True
 
 
-# 条目 35（2026-09-12 缺陷批）：preview_state/regen_state="running" 崩溃滞留无 TTL
-# → storyboard.json 永久脏数据 + 崩溃后需手动重点。失效阈值 10min = 最长 provider
-# 超时（240-300s，seedream/gpt_image2 read_timeout）×2 余量，不误杀合法在途。
+# 条目 35（2026-09-12 缺陷批）：preview_state/regen_state="running" 崩溃滞留无 TTL → storyboard.json 永久脏数据
+# + 崩溃后需手动重点。失效阈值 10min 与判定（RUNNING_STATE_STALE_SECONDS / _frame_state_is_stale）定义在
+# frame_rounds（终态守卫要知道「帧上那一轮」是否仍在途），本模块 re-export 给既有引用点。
 # 实现位（二轮核实收窄）：POST 入口落盘重置（_expire_stale_running_state）；
 # GET storyboard 高频轮询路径只读出折算（fold_stale_running_states）**不落盘**。
 # 无 *_at 时间戳的旧数据不触发（向后兼容）。
-RUNNING_STATE_STALE_SECONDS = 600
 STALE_PREVIEW_RESET_MESSAGE = "预览中断，请重试"
 STALE_REGEN_RESET_MESSAGE = "重新生成中断，请重试"
-
-
-def _frame_state_is_stale(frame: dict, state_key: str, at_key: str) -> bool:
-    """帧的 running 态是否超过失效阈值（非 running / 缺时间戳 → False）。"""
-    if not isinstance(frame, dict) or frame.get(state_key) != "running":
-        return False
-    try:
-        ts = datetime.fromisoformat(str(frame.get(at_key)))
-    except (TypeError, ValueError):
-        return False
-    if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=UTC)
-    return (datetime.now(UTC) - ts).total_seconds() > RUNNING_STATE_STALE_SECONDS
 
 
 def _relax_committed_visual_stage(frame: dict) -> None:
@@ -2328,7 +2299,7 @@ class VideoGenService(BaseTaskService):
                     # 帧表被入口快照之外的写入整表替换过（worker 侧重写）：兜底开一轮并留痕，不让整批配音在这里 KeyError
                     _op = uuid.uuid4().hex
                     logger.warning("regenerate-audio: frame %s (%s) not in the entry op-id snapshot; generated a new op id (task %s)", frame.index, _fid, task_id)
-                await self._set_regen_state(task_dir, _fid, "running", op_id=_op)
+                await self._set_regen_state(task_dir, _fid, "running", op_id=_op, mode="audio_only")
                 try:
                     await _synth_frame_cas(ctx, frame)
                 except Exception as e:
@@ -4829,14 +4800,16 @@ class VideoGenService(BaseTaskService):
             raise FrameGoneError(f"frame {frame_id} not found in storyboard")
         return _required_index(frame, frame_id)
 
-    async def _generate_frame_preview(self, task_id: str, frame_id: str, user_id: str, *, op_id: str) -> str | None:
+    async def _generate_frame_preview(self, task_id: str, frame_id: str, user_id: str, *, op_id: str, open_round_on_terminal: bool = False) -> str | None:
         """生成单帧预览图（draft 阶段视觉感知）。调 ai_image provider 用 image_prompt 生图，
         把 visual_url 写进 storyboard.json 的对应 frame，返回 url。
 
         帧稳定身份（2026-12-08 帧身份计划 D4）：全程按帧 id 定位——排队期间前面的帧被删，重读仍找得到
         原帧（index 取盘面现值，只用于文件名 / sidecar / dirty）；帧已被删则不调 Provider、不写任何状态。
-        ``op_id`` 是本轮身份：写 running 时落在帧上（``preview_op_id``），终态写入前复核「帧上 op_id 缺失或
-        等于本轮」。提交点指纹复核（D16）保留，职责从「定位哪一帧」收窄为「这一帧在生成期间被改过」。
+        ``op_id`` 是本轮身份：单帧预览在写 running 时开轮（``preview_op_id`` / ``preview_round`` 已在帧上），
+        终态写入前复核「本轮是否仍拥有这一帧」（``owns_round``）。批量预览不写 running——``open_round_on_terminal=True``
+        时在终态写入的同一次落盘里开轮。提交点指纹复核（D16）保留，职责从「定位哪一帧」收窄为「这一帧在生成
+        期间被改过」。
 
         I: 与 _regenerate_frame 对齐——补 reference_image_paths（角色一致性）+ size（比例），
         使预览图与最终重生图一致。正式渲染时 AIImageVisualSource.render 仍无条件覆盖 visual_url。
@@ -4974,14 +4947,21 @@ class VideoGenService(BaseTaskService):
         _old_local: list[str | None] = [None]
         _applied_index: list[int | None] = [None]  # 提交时该帧在盘上的 index（标 dirty 用）
 
+        def _stamp_round(disk: dict) -> None:
+            # 单帧预览：轮已在写 running 时开过，终态只记本轮 op_id；批量（open_round_on_terminal）：此刻才开轮。
+            if open_round_on_terminal:
+                begin_round(disk, "preview", op_id)
+            else:
+                disk["preview_op_id"] = op_id
+
         def _updater(data: dict) -> None:
             # 终态写入守卫（帧身份计划 §3.4）：① 按 id 找不到该帧 → 不写（修前按 index 会写到挪过来的邻帧上）；
-            # ② 帧上 preview_op_id 存在且不等于本轮 → 不写（被更新的一轮取代），缺失 → 继续；③ 提交点指纹复核。
+            # ② 本轮已不拥有这一帧（帧上记着仍在途的别的轮）→ 不写，op_id 缺失 → 继续；③ 提交点指纹复核。
             disk = find_frame_by_id(data, frame_id)
             if disk is None:
                 superseded[0] = "gone"
                 return
-            if not _terminal_write_allowed(disk, "preview", op_id):
+            if not owns_round(disk, "preview", op_id):
                 superseded[0] = "op"
                 return
             now = _preview_commit_fingerprint(disk)
@@ -4994,7 +4974,7 @@ class VideoGenService(BaseTaskService):
                 disk["preview_state"] = "error"
                 disk["preview_error"] = "预览图已生成但保存到本地失败，请重试"
                 disk["preview_state_at"] = datetime.now(UTC).isoformat()
-                disk["preview_op_id"] = op_id
+                _stamp_round(disk)
                 return
             _old_local[0] = disk.get("local_visual_path")
             disk["visual_url"] = _url
@@ -5007,7 +4987,7 @@ class VideoGenService(BaseTaskService):
             # 的终态，不刷新的话上一轮的时间戳会让本轮终态被判成上一轮。
             disk["preview_state"] = "done"
             disk["preview_state_at"] = datetime.now(UTC).isoformat()
-            disk["preview_op_id"] = op_id
+            _stamp_round(disk)
             _applied_index[0] = _disk_index(disk, None)
 
         def _unlink_localized() -> None:
@@ -5057,11 +5037,12 @@ class VideoGenService(BaseTaskService):
             await self.repo.add_dirty_frame(task_id, _applied_index[0])
         return url
 
-    async def _write_preview_error(self, task_id: str, frame_id: str, user_id: str, exc: Exception, *, op_id: str) -> None:
+    async def _write_preview_error(self, task_id: str, frame_id: str, user_id: str, exc: Exception, *, op_id: str, open_round_on_terminal: bool = False) -> None:
         """预览失败把错误写进 storyboard.json 对应帧（前端轮询展示；下次生成成功时清除）。
 
         GET storyboard 返回磁盘原始 dict，额外键 preview_error 对前端可见。
         按帧 id 写回：帧已被删不写（修前按 index 写到挪过来的邻帧上）；帧上 op_id 属于更新的一轮也不写。
+        ``open_round_on_terminal``（批量预览传 True）：终态写入的同一次落盘里开轮。
         """
         task_dir = (Path(self._storage_dir) / user_id / "tasks" / task_id).resolve()
         # PreviewSupersededError（提交点复核让位）的文案本身就是完整的用户可读句子，前端原样展示
@@ -5074,7 +5055,7 @@ class VideoGenService(BaseTaskService):
             if f is None:
                 logger.info("preview error not written: frame %s deleted (task %s)", frame_id, task_id)
                 return
-            if not _terminal_write_allowed(f, "preview", op_id):
+            if not owns_round(f, "preview", op_id):
                 logger.info("preview error not written: frame %s belongs to a newer round (task %s)", frame_id, task_id)
                 return
             f["preview_error"] = msg
@@ -5082,7 +5063,10 @@ class VideoGenService(BaseTaskService):
             # 2026-12-04（D2）：终态同时刷新 preview_state_at（前端按 ≥ 本轮 started_at 判代）。
             f["preview_state"] = "error"
             f["preview_state_at"] = _now
-            f["preview_op_id"] = op_id
+            if open_round_on_terminal:
+                begin_round(f, "preview", op_id)  # 批量不写 running：终态（含跳过落的 error）写入时才开轮
+            else:
+                f["preview_op_id"] = op_id
 
         await self._update_storyboard(task_dir, _updater)
 
@@ -5180,7 +5164,7 @@ class VideoGenService(BaseTaskService):
             raise SubtitleUpgradeError(f"字幕生成失败，未重新合成：字幕重切失败（{type(e).__name__}）") from e
         await self._mark_subtitle_policy(task_dir, storyboard)
 
-    async def _set_preview_state(self, task_id: str, frame_id: str, user_id: str, state: str, error: str | None = None, *, op_id: str) -> str:
+    async def _set_preview_state(self, task_id: str, frame_id: str, user_id: str, state: str, error: str | None = None, *, op_id: str) -> RoundStart:
         """单帧预览状态写 storyboard.json（2026-09-07 preview_state 状态机，对齐 _set_regen_state）。
 
         state: "running" | "done" | "error"。running/done 清掉旧 preview_error（新一次尝试
@@ -5188,29 +5172,34 @@ class VideoGenService(BaseTaskService):
         额外键 preview_state/preview_error 对前端可见。调用点（router 层 preview_frame_visual）
         手里没有 task_dir（不同于 regen 路由），故按 _write_preview_error 模式内部自行解析。
         条目 35（2026-09-12）：同时写 preview_state_at（失效判定的时间戳依据）。
-        返回写入的 preview_state_at（2026-12-04 D2：路由以它作 202 的 started_at，前端按轮次判终态）。
-        按帧 id 写（帧身份计划 D4）；``op_id`` 随状态一起落在帧上（``preview_op_id``）——受理与写入之间
-        帧被删则不写，后台任务随后按「帧已删」收口。
+        返回 ``RoundStart``：``started_at`` 是写入的 preview_state_at（2026-12-04 D2：路由以它作 202 的
+        started_at，旧前端按它判终态）；``round`` 是本轮序号——state 为 running 时开轮（帧身份计划 D5：
+        ``preview_round = 旧值 + 1``、``preview_op_id = op_id``，与状态同一次落盘）。
+        按帧 id 写（帧身份计划 D4）——受理与写入之间帧被删则不写（``round == 0``），后台任务随后按「帧已删」收口。
         """
         task_dir = (Path(self._storage_dir) / user_id / "tasks" / task_id).resolve()
         _now = datetime.now(UTC).isoformat()
+        opened: list[int] = [0]
 
         def _updater(data: dict) -> None:
             f = find_frame_by_id(data, frame_id)
             if f is None:
                 return
-            if state != "running" and not _terminal_write_allowed(f, "preview", op_id):
+            if state != "running" and not owns_round(f, "preview", op_id):
                 return
             f["preview_state"] = state
             f["preview_state_at"] = _now
-            f["preview_op_id"] = op_id
+            if state == "running":
+                opened[0] = begin_round(f, "preview", op_id)
+            else:
+                f["preview_op_id"] = op_id  # 轮已在写 running 时开过：终态沿用本轮的 round
             if state == "error":
                 f["preview_error"] = (error or "")[:200]
             else:
                 f.pop("preview_error", None)
 
         await self._update_storyboard(task_dir, _updater)
-        return _now
+        return RoundStart(_now, opened[0])
 
     async def _expire_stale_running_state(self, task_id: str, frame_id: str, user_id: str, *, state_key: str, error_key: str, message: str) -> None:
         """条目 35：预览/重生 POST 入口的失效重置——>10min 的 running 落盘置 error。
@@ -5242,32 +5231,41 @@ class VideoGenService(BaseTaskService):
         except Exception:  # noqa: BLE001
             logger.warning("expire stale %s failed (task %s frame %s)", state_key, task_id, frame_id, exc_info=True)
 
-    async def _set_regen_state(self, task_dir: Path, frame_id: str, state: str, error: str | None = None, *, stage: str | None = None, visual_committed: bool | None = None, op_id: str) -> str:
+    async def _set_regen_state(self, task_dir: Path, frame_id: str, state: str, error: str | None = None, *, stage: str | None = None, visual_committed: bool | None = None, op_id: str, mode: str | None = None) -> RoundStart:
         """单帧重生状态写 storyboard.json（前端轮询释放 pending；与 _write_preview_error 同机制）。
 
         state: "running" | "done" | "error"。状态模型（2026-11-29 单镜重生计划 §5 Task 2）：
           - running：写 state + regen_state_at，**不清** regen_error/regen_failed_stage——覆盖操作
             运行期间未解决错误原样保留（recompose 守卫与前端分流据此继续生效）；
             画面模式入口同次传 visual_committed=False（新画面提交前的起点）。
+            同次开轮（帧身份计划 D5）：``regen_round = 旧值 + 1``、``regen_op_id = op_id``；带了 ``mode``
+            就一并记 ``regen_mode``（all / audio_only / visual_only）。
           - error：附截断 200 字消息 + regen_failed_stage（visual/tts/srt）。入口规则保证只有
             覆盖该 stage 的操作能走到这里，覆盖旧值是对的（all 重试过了画面段才可能落到 tts）。
           - done：清 error/stage——只有覆盖该 stage 的成功或显式放弃才清除。
         GET storyboard 返回磁盘原始 dict，额外键 regen_state/regen_error 对前端可见。
         条目 35（2026-09-12）：同时写 regen_state_at（失效判定的时间戳依据）。
         按帧 id 写（帧身份计划 D4）；``op_id`` 随状态落在帧上（``regen_op_id``），终态写入前复核
-        「帧上 op_id 缺失或等于本轮」。
+        「本轮是否仍拥有这一帧」（``owns_round``）。返回 ``RoundStart``（``started_at`` = 写入的
+        regen_state_at；running 开轮时 ``round`` = 新序号，帧已不在盘上则 ``round == 0``）。
         """
         _now = datetime.now(UTC).isoformat()
+        opened: list[int] = [0]
 
         def _updater(data: dict) -> None:
             f = find_frame_by_id(data, frame_id)
             if f is None:
                 return
-            if state != "running" and not _terminal_write_allowed(f, "regen", op_id):
+            if state != "running" and not owns_round(f, "regen", op_id):
                 return
             f["regen_state"] = state
             f["regen_state_at"] = _now
-            f["regen_op_id"] = op_id
+            if state == "running":
+                opened[0] = begin_round(f, "regen", op_id)
+                if mode is not None:
+                    f["regen_mode"] = mode
+            else:
+                f["regen_op_id"] = op_id  # 轮已在写 running 时开过：终态沿用本轮的 round / mode
             if state == "error":
                 f["regen_error"] = (error or "")[:200]
                 if stage:
@@ -5279,9 +5277,9 @@ class VideoGenService(BaseTaskService):
                 f["visual_committed"] = False
 
         await self._update_storyboard(task_dir, _updater)
-        return _now
+        return RoundStart(_now, opened[0])
 
-    async def _regen_op_tag(self, task_dir: Path, frame_id: str, *, covers_visual: bool, op_id: str) -> str:
+    async def _regen_op_tag(self, task_dir: Path, frame_id: str, *, covers_visual: bool, op_id: str, mode: str | None = None) -> str:
         """本次单镜重生操作标记 = 写 running 时的 regen_state_at 毫秒（与 202 的 started_at 同源）。
 
         路由在派发前同步写 running，这里只读不刷新（刷新会让 started_at ≠ 帧 regen_state_at）；
@@ -5296,7 +5294,8 @@ class VideoGenService(BaseTaskService):
         except (OSError, json.JSONDecodeError):
             at = None
         if not at:
-            at = await self._set_regen_state(task_dir, frame_id, "running", visual_committed=False if covers_visual else None, op_id=op_id)
+            started = await self._set_regen_state(task_dir, frame_id, "running", visual_committed=False if covers_visual else None, op_id=op_id, mode=mode)
+            at = started.started_at
         try:
             return str(int(datetime.fromisoformat(str(at)).timestamp() * 1000)) if at else ""
         except (TypeError, ValueError):

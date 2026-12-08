@@ -11,7 +11,7 @@ import unicodedata
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
@@ -25,6 +25,7 @@ from app.gateway._shared.safe_download import safe_download
 from app.gateway._shared.task_framework.error_messages import to_user_message
 from app.gateway._shared.task_framework.schemas import DRAFT, TERMINAL_STATUSES, TaskBrief, TaskDeliveryMetadata, TaskDetail
 from app.gateway.video_gen.degradations import KIND_MODEL_ROSTER_MISS, record_degradation
+from app.gateway.video_gen.frame_rounds import RoundStart, parse_idempotency_key
 from app.gateway.video_gen.schemas import (
     CreateVideoRequest,
     ReorderRequest,
@@ -64,13 +65,21 @@ class InflightOp:
     """在途单帧操作（预览 / 重生共用，帧身份计划 D4）。登记键 ``(task_id, frame_id)``——在途期间增删帧，
     按 index 记的键会指向别的帧。``frame_index`` 只是受理时的镜号（409 文案 / 日志用，增删帧后会过期）。
     ``starting``：受理中（还没写 running）的占位，派发后置 None；``task``：派发后的后台任务，bg 的 finally
-    按身份比对摘登记（摘不掉并发请求重新登记的条目）。"""
+    按身份比对摘登记（摘不掉并发请求重新登记的条目）。
+
+    轮次协议（帧身份计划 D5–D8）：``op_id`` 是这一轮的身份（客户端的 ``Idempotency-Key``，缺省时服务端生成）；
+    ``round`` 是这一轮的序号——批量预览 / 批量配音登记时还没开轮，为 ``None``（D8）；``aliases`` 是加入这一轮的
+    请求带来的 key（它们的响应丢失后重发命中 ``replayed``，D7）——只在内存里、随条目摘除丢弃；``mode`` 是重生
+    的模式（``already_running`` / ``replayed`` 响应带回，批量配音记 ``audio_only``）。"""
 
     frame_id: str
     frame_index: int
     op_id: str
     starting: _RegenStarting | None = None
     task: asyncio.Task | None = None
+    round: int | None = None
+    aliases: set[str] = field(default_factory=set)
+    mode: str | None = None
 
 
 # 在途单帧预览（(task_id, frame_id) → InflightOp）。双重职责：
@@ -107,9 +116,10 @@ _REGEN_STAGE_LABELS = {"visual": "画面重生失败", "tts": "配音失败", "s
 
 
 class _RegenStarting(asyncio.Future):
-    """inflight 占位：先到的 /regenerate 请求正在写 running（还没派发 bg）。result = started_at；
-    并发请求 await 它拿真实时间戳，而不是拿写 running 之前的空值。asyncio.Task 也是 Future 子类，
-    判占位必须用本类型而非 isinstance(asyncio.Future)。"""
+    """inflight 占位：先到的 /regenerate 请求正在写 running（还没派发 bg）。result = ``RoundStart``（本轮的
+    started_at 与 round；帧身份计划 D5），先到的请求写失败撤掉登记时以 ``None`` 落定；并发请求 await 它拿真实的
+    轮次身份，而不是拿写 running 之前的空值。asyncio.Task 也是 Future 子类，判占位必须用本类型而非
+    isinstance(asyncio.Future)。"""
 
 
 # 单帧预览的同款占位（2026-12-04 预览按轮次结案计划 D2）：先到的 /preview 请求正在写 running。
@@ -176,27 +186,53 @@ async def _write_entry_snapshot(svc, sb_path: Path, busy_detail: str) -> dict | 
         return None
 
 
-async def _join_inflight(entry: InflightOp) -> tuple[InflightOp | None, str | None]:
-    """并发请求遇到在途条目：占位未落定 → 等它拿真实 started_at；占位以 ``None`` 落定（先到的请求写 running
-    失败并撤掉了登记）→ 当作没有条目。返回 ``(条目 | None, started_at | None)``。"""
+async def _join_inflight(entry: InflightOp) -> tuple[InflightOp | None, RoundStart | None]:
+    """并发请求遇到在途条目：占位未落定 → 等它拿先到那一轮的 ``RoundStart``；占位以 ``None`` 落定（先到的请求写
+    running 失败并撤掉了登记）→ 当作没有条目。返回 ``(条目 | None, RoundStart | None)``。"""
     starting = entry.starting
     if starting is None:
         return entry, None
     if not starting.done():
-        started_at = None
+        joined: RoundStart | None = None
         try:
-            started_at = await starting
+            joined = await starting
         except asyncio.CancelledError:
             # 本请求自己被取消时，await 也会把占位 Future 置为 cancelled——两者要分开：
             # 只有"占位被别的等待方取消、本请求没有待处理取消"才按未拿到处理，否则照常上抛。
             if starting.cancelled() and not asyncio.current_task().cancelling():
-                started_at = None
+                joined = None
             else:
                 raise
-        if started_at is None:
+        if joined is None:
             return None, None
-        return entry, started_at
+        return entry, joined
     return entry, None
+
+
+def _running_started_at(frame: dict, state_key: str) -> str | None:
+    """帧处于 running 时的 ``<通道>_state_at``；非 running → ``None``（重放响应的 ``started_at``，旧前端用）。"""
+    return frame.get(f"{state_key}_at") if frame.get(state_key) == "running" else None
+
+
+def _op_response(status: str, op_id: str, rnd: int | None, started_at: str | None, *, mode: str | None = None) -> dict:
+    """§3.3 的 202 响应（``already_running`` / ``replayed``）：带这一轮的 op_id / round（尚未开轮的批量轮次为
+    ``None``，D8）；``started_at`` 留给旧前端；重生的 ``mode`` 读得到才带。"""
+    resp: dict = {"status": status, "op_id": op_id, "round": rnd, "started_at": started_at}
+    if mode is not None:
+        resp["mode"] = mode
+    return resp
+
+
+def _join_or_replay(entry: InflightOp, joined: RoundStart | None, disk_started_at: str | None, op_key: str | None, *, mode: str | None) -> dict:
+    """§3.4 第 4 步：请求遇上了在途条目。同一个 key（等于条目的 op_id，或曾加入过这一轮）→ ``replayed``，不开新轮、
+    不派发（D7）；别的 key → 记进条目的 ``aliases`` 并返回 ``already_running``（D8），客户端改盯这一轮的 op_id。
+    ``started_at``：等占位拿到的本轮 RoundStart，否则按盘面现值（开头的快照可能早于在途请求写 running）。"""
+    started_at = (joined.started_at if joined is not None else None) or disk_started_at
+    if op_key is not None and (op_key == entry.op_id or op_key in entry.aliases):
+        return _op_response("replayed", entry.op_id, entry.round, started_at, mode=mode)
+    if op_key is not None:
+        entry.aliases.add(op_key)
+    return _op_response("already_running", entry.op_id, entry.round, started_at, mode=mode)
 
 
 def _regen_error_text(frame_index: int, stage: str | None, exc: BaseException | str) -> str:
@@ -2800,6 +2836,7 @@ async def preview_frame_visual(
     task_id: str,
     frame_index: int,
     x_frame_id: Annotated[str | None, Header(alias="X-Frame-Id")] = None,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ):
     """生成单帧预览图（draft 阶段）——异步：202 立即返回，后台生成写 storyboard.json。
 
@@ -2811,6 +2848,11 @@ async def preview_frame_visual(
     帧稳定身份（2026-12-08 帧身份计划 D3 / D4）：带 ``X-Frame-Id`` 按 id 定位（找不到 409），不带头按路径
     index（旧客户端）；受理之后一律按帧 id——在途登记的键、后台写回、过期重置都跟着帧走，在途期间增删帧
     不再把结果写到邻帧。
+
+    轮次协议（同计划 D5–D8、§3.3 / §3.4）：``Idempotency-Key`` 是本轮 op_id（缺省由服务端生成，旧客户端不受影响），
+    写 running 的同一次落盘里给帧开一轮（``preview_op_id`` / ``preview_round``）；202 带 ``op_id`` / ``round``。
+    同一个 key 重发 → ``replayed``（不开新轮、不调 Provider）；别的 key 撞上在途轮次 → ``already_running`` 并
+    拿到那一轮的 op_id / round。前端据此只把「帧上 op_id 等于本轮」的终态当结案。
     """
     svc = _get_service(request)
     user_id = get_effective_user_id()
@@ -2821,6 +2863,10 @@ async def preview_frame_visual(
     # reaper 杀任务不删盘 → failed 后仍可继续生预览图/补帧）。composing/running 仍 409。
     if task.status not in (DRAFT, "ready", "failed"):
         raise HTTPException(status_code=409, detail="Preview only available for draft, ready, or failed tasks")
+    try:
+        op_key = parse_idempotency_key(idempotency_key)  # §3.4 第 1 步：不合法的 key 不读盘、不登记
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid Idempotency-Key") from None
     task_dir = Path(svc._storage_dir) / user_id / "tasks" / task_id
     try:
         # 旧分镜（无帧 id）在这里补齐——在途登记按帧 id 键（文件缺失时 validate 抛既有的 400；补齐被任务级
@@ -2845,14 +2891,16 @@ async def preview_frame_visual(
     frame_id = frame["id"]
     key = (task_id, frame_id)
     entry = _preview_inflight.get(key)
+    joined: RoundStart | None = None
     if entry is not None:
-        # 他标签页/刷新场景：返回该帧当前 running 的 preview_state_at 作为 started_at，供前端按轮次判终态。
-        # entry 若是受理中的占位，说明先到的请求还在写 running——等它写完拿真实 started_at；它写失败会撤掉
-        # 登记，本请求改走正常路径（沿用重生入口 _RegenStarting 的形态与取消处理）。
-        entry, started_at = await _join_inflight(entry)
+        # 他标签页 / 刷新场景。entry 若是受理中的占位，说明先到的请求还在写 running——等它写完拿本轮的
+        # RoundStart；它写失败会撤掉登记，本请求改走正常路径（沿用重生入口 _RegenStarting 的形态与取消处理）。
+        entry, joined = await _join_inflight(entry)
         if entry is not None:
-            # 开头的 storyboard 快照可能早于在途请求写 running：started_at 按盘面现值
-            return {"status": "already_running", "started_at": started_at or _preview_started_at(task_dir / "storyboard.json", frame_id)}
+            return _join_or_replay(entry, joined, _preview_started_at(task_dir / "storyboard.json", frame_id), op_key, mode=None)
+    if entry is None and op_key is not None and frame.get("preview_op_id") == op_key:
+        # §3.4 第 5 步：没有在途条目，但帧上记着这个 key——那一轮已经受理过（多半已结束），重发不重跑。
+        return _op_response("replayed", op_key, frame.get("preview_round"), _running_started_at(frame, "preview_state"))
 
     # D4：同帧画面重生在途 → 409（检查与登记之间不得有 await）。只认画面在途集合：audio_only /
     # 批量配音在途不拦。被拒的请求不登记——前端同步 409 即时释放 pending（onSyncError）。
@@ -2867,7 +2915,7 @@ async def preview_frame_visual(
     # 会各自写一次 running（preview_state_at 被覆盖、started_at 与帧不符）并派发两个 bg（重复计费）。
     # setdefault 原子完成「检查 + 登记」。
     placeholder = _PreviewStarting()
-    op_id = uuid.uuid4().hex
+    op_id = op_key or uuid.uuid4().hex  # 缺省（旧客户端）由服务端生成本轮 op_id
     mine = InflightOp(frame_id=frame_id, frame_index=frame_index, op_id=op_id, starting=placeholder)
     if _preview_inflight.setdefault(key, mine) is not mine:
         raise HTTPException(status_code=409, detail="该镜正在生成预览图，请稍候再试")
@@ -2876,9 +2924,10 @@ async def preview_frame_visual(
         # （GET 轮询只折算不落盘；无时间戳旧数据不触发）。在途帧不经过这里（上方 already_running 已返回）。
         await svc._expire_stale_running_state(task_id, frame_id, user_id, state_key="preview_state", error_key="preview_error", message=STALE_PREVIEW_RESET_MESSAGE)
         # D2（2026-12-04 预览按轮次结案）：派发前同步写 running（含 preview_state_at、清旧 preview_error），该时间戳
-        # 即本次预览的身份（started_at）——前端只认 preview_state_at ≥ 它的终态，上一轮的 done/error 不再提前结案；
-        # POST 响应丢失时也有 running 可供受理确认。bg 内不再写 running。
-        started_at = await svc._set_preview_state(task_id, frame_id, user_id, "running", op_id=op_id)
+        # 即本次预览的 started_at——旧前端只认 preview_state_at ≥ 它的终态；POST 响应丢失时也有 running 可供受理确认。
+        # 帧身份计划 D5：同一次落盘里开轮（preview_op_id = op_id、preview_round = 旧值 + 1），这是新前端判「是否本轮」
+        # 的依据。bg 内不再写 running。
+        started = await svc._set_preview_state(task_id, frame_id, user_id, "running", op_id=op_id)
     except BaseException:
         # 只会在写 running 之前/之中走到这里（含请求被取消：取消只能在写盘之前的等锁处送达——_update_storyboard
         # 持锁后的读改写没有让出点）→ 盘面没有本轮 running：摘占位、不派发、上抛。
@@ -2889,11 +2938,12 @@ async def preview_frame_visual(
         raise
     # running 已落盘：到这里到派发之间没有 await，派发放在 try 之外——不存在「盘面有本轮 running 却没有后台任务
     # 跟进」的窗口（OCR R1 #3）。
+    mine.round = started.round or None  # 0 = 帧在受理快照之后被删、running 没落盘：按「未开轮」回 null
     if not placeholder.done():  # 等待方被取消会把占位置为 cancelled，此时 set_result 会抛 InvalidStateError
-        placeholder.set_result(started_at)
+        placeholder.set_result(started)
     mine.starting = None
     mine.task = asyncio.create_task(_preview_frame_bg(svc, task_id, frame_id, user_id, op_id))
-    return {"status": "started", "started_at": started_at}
+    return {"status": "started", "op_id": op_id, "round": mine.round, "started_at": started.started_at}
 
 
 def _preview_started_at(sb_path: Path, frame_id: str) -> str | None:
@@ -2911,7 +2961,8 @@ def _preview_started_at(sb_path: Path, frame_id: str) -> str | None:
 
 async def _preview_frame_bg(svc, task_id: str, frame_id: str, user_id: str, op_id: str | None = None) -> None:
     """后台单帧预览：成功由 _generate_frame_preview 写 visual_url；失败写 preview_error；
-    无论如何清理在途登记。running 由路由在派发前同步写（D2），这里不再写。"""
+    无论如何清理在途登记。running 与本轮的 op / round 由路由在派发前同步写（D2 / 帧身份计划 D5），这里不再写，
+    终态只沿用帧上已开的这一轮。"""
     # 2026-09-01 计费修复：端点直建的后台任务不经 _wrap_pipeline（唯一 ctx 设置点），
     # 付费生图成无主行（task_id IS NULL）。在此补记账上下文——create_task 的
     # context 副本私有，task 结束自动隔离，无需 reset。
@@ -3013,7 +3064,9 @@ async def _preview_all_bg(svc, task_id: str, frame_ids: list[str], user_id: str)
 
     帧稳定身份（2026-12-08 帧身份计划 D4）：全程按帧 id——``frame_ids`` 是路由入口的待生成帧 id 快照；
     排队期间前面的帧被删，轮到某帧时它按 id 仍找得到（修前按 index 重读会改去处理挪过来的邻帧：
-    已有图的帧被重新生成、重复扣费）。每帧的 op id 由服务端生成，随终态写在帧上。
+    已有图的帧被重新生成、重复扣费）。每帧的 op id 由服务端生成：批量不写 running，在终态写入的同一次落盘里
+    开轮（``preview_op_id`` / ``preview_round``，帧身份计划 D5）——登记时还没开轮，此时点这一帧得到
+    ``already_running`` 且 ``round`` 为 ``None``（D8）。
     """
     # 2026-09-01 计费修复：同 _preview_frame_bg——端点直建后台任务补记账上下文，
     # 批量生图不再是无主行。
@@ -3109,19 +3162,19 @@ async def _preview_all_bg(svc, task_id: str, frame_ids: list[str], user_id: str)
             if _missing is not None:
                 logger.info("preview-all frame %s skipped: no image_prompt (task %s)", fid, task_id)
                 try:
-                    await svc._write_preview_error(task_id, fid, user_id, RuntimeError(_missing), op_id=uuid.uuid4().hex)
+                    await svc._write_preview_error(task_id, fid, user_id, RuntimeError(_missing), op_id=uuid.uuid4().hex, open_round_on_terminal=True)
                 except Exception:
                     pass
                 return
             op_id = uuid.uuid4().hex
             mine = InflightOp(frame_id=fid, frame_index=_disk_index(frame, 0), op_id=op_id, task=asyncio.current_task())
-            _preview_inflight[key] = mine
+            _preview_inflight[key] = mine  # round 尚未开：终态写入时才开轮（见函数 docstring）
             try:
-                await svc._generate_frame_preview(task_id, fid, user_id, op_id=op_id)
+                await svc._generate_frame_preview(task_id, fid, user_id, op_id=op_id, open_round_on_terminal=True)
             except Exception as e:
                 logger.warning("preview-all frame %s failed (task %s): %s", fid, task_id, e)
                 try:
-                    await svc._write_preview_error(task_id, fid, user_id, e, op_id=op_id)
+                    await svc._write_preview_error(task_id, fid, user_id, e, op_id=op_id, open_round_on_terminal=True)
                 except Exception:
                     pass
             finally:
@@ -3284,6 +3337,7 @@ async def regenerate_frame(
     frame_index: int,
     body: RegenerateFrameRequest | None = None,
     x_frame_id: Annotated[str | None, Header(alias="X-Frame-Id")] = None,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ):
     """重新生成单帧视觉——异步：202 立即返回，后台生成写 storyboard.json（regen_state/regen_error）。
 
@@ -3296,6 +3350,11 @@ async def regenerate_frame(
     index（旧客户端）；受理之后在途登记、状态写回、错误写回都按帧 id。重生后台的内部逻辑（音频拼接、
     ``pending_regen_frames``、``dirty_frames``、文件名）仍按 index——增删 / 重排只在 draft、重生只在 ready / failed，
     且结构编辑另有「重生在途 → 409」加固，帧表在重生期间不变。
+
+    轮次协议（同计划 D5–D8、§3.3 / §3.4，与预览入口同构）：``Idempotency-Key`` 是本轮 op_id，写 running 的同一次
+    落盘里开轮并记 ``regen_mode``；202 带 ``op_id`` / ``round`` / ``mode``。同一个 key 重发 → ``replayed``；别的 key
+    撞上在途轮次（含批量配音：返回那一帧的批量 op_id，``round`` 为 ``None``，``mode`` 为 ``audio_only``）→
+    ``already_running``。入口的 stage 覆盖检查与视觉互斥照旧，排在重放判定之前。
     """
     svc = _get_service(request)
     user_id = get_effective_user_id()
@@ -3306,6 +3365,10 @@ async def regenerate_frame(
     # 放开：failed 任务也可重生单帧（黑帧修复路径），仅 ready/failed 可（composing/pending 仍 409）
     if task.status not in ("ready", "failed"):
         raise HTTPException(status_code=409, detail="Task must be ready or failed to regenerate a frame")
+    try:
+        op_key = parse_idempotency_key(idempotency_key)  # §3.4 第 1 步：不合法的 key 不读盘、不登记
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid Idempotency-Key") from None
     # M7: 类型门（segments-type only）——vimax 走 /vimax redo、remotion 无逐镜重做；
     # 修复前 vimax 会走到 service 抛误导性 "engine_arch misconfiguration"。
     if task.task_type not in _RECOMPOSE_ALLOWED_TYPES:
@@ -3353,6 +3416,7 @@ async def regenerate_frame(
 
     key = (task_id, frame_id)
     entry = _regen_inflight.get(key)
+    joined: RoundStart | None = None
     if entry is not None:
         # 在途帧不做过期重置：合法的长生视频重生最坏约 13.5min > 10min 阈值，第二次点击不得把在途
         # running 折成 error（否则 already_running 的 started_at 变成折算时间、前端判代失配）。
@@ -3363,17 +3427,20 @@ async def regenerate_frame(
         # 他标签页/刷新场景：返回该帧当前 regen_state_at 作为 started_at，供前端按代际判终态。
         # entry 若是受理中的占位，说明先到的请求还在写 running——等它写完拿真实 started_at；
         # 它写失败会撤掉登记，本请求改走正常路径。
-        entry, started_at = await _join_inflight(entry)
+        entry, joined = await _join_inflight(entry)
         if entry is not None:
             # 开头的 storyboard 快照可能早于在途请求写 running：started_at 按盘面现值
-            return {"status": "already_running", "started_at": started_at or _regen_started_at(sb_path, frame_id)}
+            return _join_or_replay(entry, joined, _regen_started_at(sb_path, frame_id), op_key, mode=entry.mode)
+    if entry is None and op_key is not None and _frame.get("regen_op_id") == op_key:
+        # §3.4 第 5 步：没有在途条目，但帧上记着这个 key——那一轮已经受理过（多半已结束），重发不重跑。
+        return _op_response("replayed", op_key, _frame.get("regen_round"), _running_started_at(_frame, "regen_state"), mode=_frame.get("regen_mode"))
 
     # 占位登记必须先于任何 await（失效重置/重读盘面）：否则检查与登记之间有让出点，两个并发请求
     # 会各自写一次 running（regen_state_at 被覆盖、started_at 与帧不符）并派发两个 bg（重复计费）。
     # setdefault 原子完成「检查 + 登记」。
     placeholder = _RegenStarting()
-    op_id = uuid.uuid4().hex
-    mine = InflightOp(frame_id=frame_id, frame_index=frame_index, op_id=op_id, starting=placeholder)
+    op_id = op_key or uuid.uuid4().hex  # 缺省（旧客户端）由服务端生成本轮 op_id
+    mine = InflightOp(frame_id=frame_id, frame_index=frame_index, op_id=op_id, starting=placeholder, mode=mode)
     if _regen_inflight.setdefault(key, mine) is not mine:
         raise HTTPException(status_code=409, detail="该镜正在重新生成，请等待完成后再操作")
     # D4（2026-12-03 分镜画面隔离）：画面模式与同帧画面预览互斥——占位登记成功后的同一同步段内检查并
@@ -3403,11 +3470,13 @@ async def regenerate_frame(
             raise HTTPException(status_code=409, detail=_regen_entry_block_message(frame_index, _unresolved))
 
         # 派发前同步写 running（含 regen_state_at；画面模式同次写 visual_committed=False），该时间戳即
-        # 本次操作身份（started_at / 本地化文件 op 标记）；bg 内不再重复刷新。
+        # 本次操作的 started_at（也是本地化文件 op 标记）；同一次落盘里开轮并记 regen_mode（帧身份计划 D5）。
+        # bg 内不再重复刷新。
         _visual_start = False if mode in ("all", "visual_only") else None
-        started_at = await svc._set_regen_state(task_dir, frame_id, "running", visual_committed=_visual_start, op_id=op_id)
+        started = await svc._set_regen_state(task_dir, frame_id, "running", visual_committed=_visual_start, op_id=op_id, mode=mode)
+        mine.round = started.round or None  # 0 = 帧在受理快照之后被删、running 没落盘：按「未开轮」回 null
         if not placeholder.done():  # 等待方被取消会把占位置为 cancelled，此时 set_result 会抛 InvalidStateError
-            placeholder.set_result(started_at)
+            placeholder.set_result(started)
         mine.starting = None
         mine.task = asyncio.create_task(_regenerate_frame_bg(svc, task_id, frame_id, frame_index, user_id, mode, op_id))
     except BaseException:
@@ -3417,7 +3486,7 @@ async def regenerate_frame(
         if not placeholder.done():
             placeholder.set_result(None)
         raise
-    return {"status": "started", "mode": mode, "started_at": started_at}
+    return {"status": "started", "op_id": op_id, "round": mine.round, "started_at": started.started_at, "mode": mode}
 
 
 def _regen_started_at(sb_path: Path, frame_id: str) -> str | None:
@@ -3542,7 +3611,7 @@ async def _regenerate_frame_bg(svc, task_id: str, frame_id: str, frame_index: in
     key = (task_id, frame_id)
     try:
         # 本次操作标记（= 路由同步写 running 的 regen_state_at 毫秒；直接调用时补写 running）
-        op = await svc._regen_op_tag(task_dir, frame_id, covers_visual=mode in ("all", "visual_only"), op_id=op_id)
+        op = await svc._regen_op_tag(task_dir, frame_id, covers_visual=mode in ("all", "visual_only"), op_id=op_id, mode=mode)
         # final-review finding 1: 记录起始时刻旁白。_regenerate_frame 在锁内起始读快照，
         # TTS 用快照旧文本——若 regen 途中用户 PUT 改了旁白，本次产出的音频属上一代。
         # 读盘失败/帧缺失退化为 None：保持现状无条件清除，不引入新阻塞。
@@ -3960,7 +4029,9 @@ async def regenerate_all_audio(request: Request, task_id: str):
     （逐帧置/清，白得 fold_stale_running_states 的 10min 滞留兜底）。
     前端弹层文案须明示「将按新配音重排字幕，手动修改的字幕文本将被覆盖」。
 
-    帧稳定身份（2026-12-08 帧身份计划 D4）：登记键与逐帧状态写回按帧 id；每帧的 op id 由服务端生成。
+    帧稳定身份（2026-12-08 帧身份计划 D4）：登记键与逐帧状态写回按帧 id；每帧的 op id 由服务端生成，
+    逐帧写 running 时开轮并记 ``regen_mode = "audio_only"``（D5）。登记时还没开轮：批量进行中点某一帧重生得到
+    ``already_running``、该帧的批量 op_id、``round`` 为 ``None``（D8）。
     """
     svc = _get_service(request)
     user_id = get_effective_user_id()
@@ -4009,7 +4080,7 @@ async def regenerate_all_audio(request: Request, task_id: str):
     frame_ids = [f["id"] for f in _frames]
     bg = asyncio.create_task(_regenerate_all_audio_bg(svc, task_id, user_id, frame_ids, op_ids))
     for f in _frames:
-        _regen_inflight[(task_id, f["id"])] = InflightOp(frame_id=f["id"], frame_index=f["index"], op_id=op_ids[f["id"]], task=bg)
+        _regen_inflight[(task_id, f["id"])] = InflightOp(frame_id=f["id"], frame_index=f["index"], op_id=op_ids[f["id"]], task=bg, mode="audio_only")
     return {"status": "started", "frames": frame_indices}
 
 

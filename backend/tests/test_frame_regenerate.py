@@ -694,7 +694,7 @@ async def test_regenerate_route_202_and_dedupe(tmp_path):
         assert r1["status"] == "started" and r1["mode"] == "all"  # mode 缺省 all（2026-07-27 模式分离）
         assert r1["started_at"] == json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))["frames"][0]["regen_state_at"]
         r2 = await regenerate_frame(_make_route_request(svc), "vg_rt", 0)
-        assert r2 == {"status": "already_running", "started_at": r1["started_at"]}
+        assert r2 == {"status": "already_running", "op_id": r1["op_id"], "round": 1, "started_at": r1["started_at"], "mode": "all"}  # 轮次协议 PR2：带在途那一轮的 op_id / round / mode
         entry = _regen_inflight.get(("vg_rt", frame_id(task_dir, 0)))  # 登记键 = (task_id, frame_id)
         pending = getattr(entry, "task", None)
         if pending is not None and pending is not asyncio.current_task():

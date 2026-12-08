@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi import HTTPException
 
+from app.gateway.video_gen.frame_rounds import RoundStart
 from app.gateway.video_gen.service import VideoGenService
 from app.gateway.video_gen.storyboard import ensure_frame_ids
 
@@ -20,8 +21,8 @@ def _svc_with_task(status: str, task_type: str = "ai_image") -> MagicMock:
     svc.get_task = AsyncMock(return_value=MagicMock(status=status, task_type=task_type))
     # 条目 35：预览/重生 POST 入口新增失效重置调用（await 依赖须为 AsyncMock）
     svc._expire_stale_running_state = AsyncMock()
-    svc._set_regen_state = AsyncMock(return_value="2026-11-29T00:00:00+00:00")  # 路由派发前同步写 running（2026-11-29）
-    svc._set_preview_state = AsyncMock(return_value="2026-12-04T00:00:00+00:00")  # 预览路由派发前同步写 running（2026-12-04 D2）
+    svc._set_regen_state = AsyncMock(return_value=RoundStart("2026-11-29T00:00:00+00:00", 1))  # 路由派发前同步写 running 并开轮（2026-11-29 / 帧身份计划 D5）
+    svc._set_preview_state = AsyncMock(return_value=RoundStart("2026-12-04T00:00:00+00:00", 1))  # 预览路由派发前同步写 running 并开轮（2026-12-04 D2 / 帧身份计划 D5）
 
     # 帧身份计划 PR1b：入口先读出帧 id 快照——夹具落盘即带 id，用真实现（已齐 → 只读盘、不取写锁）
     async def _frame_ids_ready(task_dir, *, guard=None):
@@ -56,7 +57,8 @@ async def test_preview_allowed_on_ready(monkeypatch, tmp_path):
     monkeypatch.setattr(router_mod, "_preview_frame_bg", _no_bg)
     router_mod._preview_inflight.clear()
     resp = await router_mod.preview_frame_visual(MagicMock(), "t1", 0)
-    assert resp == {"status": "started", "started_at": "2026-12-04T00:00:00+00:00"}
+    # 轮次协议 PR2：202 带本轮 op_id / round；op_id = 写 running 时传给 service 的那个
+    assert resp == {"status": "started", "op_id": svc._set_preview_state.await_args.kwargs["op_id"], "round": 1, "started_at": "2026-12-04T00:00:00+00:00"}
     router_mod._preview_inflight.clear()
 
 

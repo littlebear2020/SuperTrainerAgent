@@ -6,6 +6,7 @@ preview_state_at），already_running 也带——本文件的 _Svc 桩同样落
 
 import asyncio
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +14,7 @@ import pytest
 from _regen_helpers import frame_id
 from fastapi import HTTPException
 
+from app.gateway.video_gen.frame_rounds import RoundStart
 from app.gateway.video_gen.service import VideoGenService
 from app.gateway.video_gen.storyboard import ensure_frame_ids
 
@@ -20,7 +22,7 @@ _PREVIEW_TS = "2026-12-04T00:00:00.000000+00:00"
 
 
 def _write_preview_state(storage_dir, task_id, fid, state):
-    """桩版 _set_preview_state：落盘 preview_state/preview_state_at 并返回时间戳（与真实现同契约；按帧 id 定位）。"""
+    """桩版 _set_preview_state：落盘 preview_state/preview_state_at 并返回 RoundStart（与真实现同契约；按帧 id 定位）。"""
     p = Path(storage_dir) / "test-user-autouse" / "tasks" / task_id / "storyboard.json"
     data = json.loads(p.read_text(encoding="utf-8"))
     for f in data["frames"]:
@@ -28,7 +30,7 @@ def _write_preview_state(storage_dir, task_id, fid, state):
             f["preview_state"] = state
             f["preview_state_at"] = _PREVIEW_TS
     p.write_text(json.dumps(data), encoding="utf-8")
-    return _PREVIEW_TS
+    return RoundStart(_PREVIEW_TS, 1)
 
 
 def _make_request(svc):
@@ -97,7 +99,8 @@ async def test_preview_returns_started_immediately(tmp_path, monkeypatch):
 
     monkeypatch.setattr(vg, "_preview_frame_bg", _noop_bg)
     result = await vg.preview_frame_visual(_make_request(_Svc()), "vg_ok", 0)
-    assert result == {"status": "started", "started_at": _PREVIEW_TS}
+    assert {k: v for k, v in result.items() if k != "op_id"} == {"status": "started", "round": 1, "started_at": _PREVIEW_TS}  # 轮次协议 PR2：202 带 op_id / round
+    assert re.fullmatch(r"[0-9a-f]{32}", result["op_id"]), "缺省 key 由服务端生成"
     await asyncio.sleep(0)  # 让调度的后台任务跑完
     assert spawned["n"] == 1
 
@@ -158,8 +161,8 @@ async def test_preview_inflight_dedup(tmp_path, monkeypatch):
     req = _make_request(_Svc())
     r1 = await vg.preview_frame_visual(req, "vg_dup", 0)
     r2 = await vg.preview_frame_visual(req, "vg_dup", 0)
-    assert r1 == {"status": "started", "started_at": _PREVIEW_TS}
-    assert r2 == {"status": "already_running", "started_at": _PREVIEW_TS}, "already_running 带该帧 running 的 started_at"
+    assert r1["status"] == "started" and r1["round"] == 1 and r1["started_at"] == _PREVIEW_TS
+    assert r2 == {"status": "already_running", "op_id": r1["op_id"], "round": 1, "started_at": _PREVIEW_TS}, "already_running 带在途那一轮的 op_id / round 与该帧 running 的 started_at"
     gate.set()
 
 
