@@ -19,7 +19,7 @@ from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 from langchain.chat_models import BaseChatModel
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import AIMessageChunk, BaseMessage
 from langchain_core.outputs import ChatResult
 
 if TYPE_CHECKING:
@@ -224,6 +224,22 @@ class FallbackChatModel(BaseChatModel):
     def get_num_tokens(self, text: str) -> int:
         return self.primary.get_num_tokens(text)
 
+    @staticmethod
+    def _carries_output(chunk: AIMessageChunk) -> bool:
+        """这一片里有没有「交出去就收不回」的东西：正文、工具调用片段、推理内容、用量。
+
+        OpenAI 兼容接口的首帧往往只有 role、没有正文——用户什么都没看到，主模型在这之后出错照样可以换
+        回退模型。用量也算输出：Anthropic 系的首帧就带输入 token，切过去会把两边的用量并进同一条消息、
+        多算一遍。
+        """
+        try:
+            if chunk.content or chunk.usage_metadata or getattr(chunk, "tool_call_chunks", None):
+                return True
+            return bool(chunk.additional_kwargs.get("reasoning_content"))
+        except Exception:
+            # 判不了就按「已经输出」处理：调用点在 try 里，这里抛出去会被当成主模型出错而触发切换
+            return True
+
     def _switched(self, exc: Exception, path: str) -> None:
         logger.warning("model-config: 模型 %s 在产生输出前出错（%s，%s），已切换到回退模型 %s", self.primary_name, type(exc).__name__, path, self.fallback_name)
 
@@ -245,7 +261,8 @@ class FallbackChatModel(BaseChatModel):
         emitted = False
         try:
             for chunk in self.primary._stream(messages, stop=stop, run_manager=run_manager, **kwargs):
-                emitted = True
+                if self._carries_output(chunk.message):
+                    emitted = True
                 yield chunk
             return
         except Exception as exc:
@@ -259,7 +276,8 @@ class FallbackChatModel(BaseChatModel):
         emitted = False
         try:
             async for chunk in self.primary._astream(messages, stop=stop, run_manager=run_manager, **kwargs):
-                emitted = True
+                if self._carries_output(chunk.message):
+                    emitted = True
                 yield chunk
             return
         except Exception as exc:

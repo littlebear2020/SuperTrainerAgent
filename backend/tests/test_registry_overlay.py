@@ -21,7 +21,7 @@ import pytest
 import yaml
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, ToolCallChunk
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langchain_openai import ChatOpenAI
 from pydantic import Field
@@ -54,6 +54,8 @@ class ScriptedChatModel(BaseChatModel):
     fail: bool = False
     # 调用方经 create_chat_model 传下来的按次覆盖参数（用它看回退模型拿到了什么）
     reasoning_effort: str | None = None
+    # 正文之前先交出去的首帧：role = 只有 role 没有正文；usage / tool_call / reasoning = 没有正文但带着别的东西
+    first_chunk: str = ""
     after: int = 0
     calls: list[str] = Field(default_factory=list)
     seen: list[dict[str, Any]] = Field(default_factory=list)
@@ -69,6 +71,20 @@ class ScriptedChatModel(BaseChatModel):
 
     def _answer(self) -> ChatResult:
         return ChatResult(generations=[ChatGeneration(message=AIMessage(content=self.replies[0], response_metadata={"model_name": self.model}))])
+
+    def _lead(self) -> list[AIMessageChunk]:
+        if self.first_chunk == "role":
+            return [AIMessageChunk(content="")]  # OpenAI 兼容接口的首帧：只有 role、没有正文
+        if self.first_chunk == "usage":
+            return [AIMessageChunk(content="", usage_metadata={"input_tokens": 3, "output_tokens": 0, "total_tokens": 3})]  # Anthropic 系的首帧：带输入 token 用量
+        if self.first_chunk == "tool_call":
+            return [AIMessageChunk(content="", tool_call_chunks=[ToolCallChunk(name="f", args="", id="call-1", index=0)])]
+        if self.first_chunk == "reasoning":
+            return [AIMessageChunk(content="", additional_kwargs={"reasoning_content": "让我想想"})]
+        return []
+
+    def _chunks(self) -> list[AIMessageChunk]:
+        return [*self._lead(), *(AIMessageChunk(content=part) for part in self._parts())]
 
     def _generate(self, messages: list[BaseMessage], stop: list[str] | None = None, run_manager: Any = None, **kwargs: Any) -> ChatResult:
         self.calls.append("generate")
@@ -87,18 +103,18 @@ class ScriptedChatModel(BaseChatModel):
     def _stream(self, messages: list[BaseMessage], stop: list[str] | None = None, run_manager: Any = None, **kwargs: Any):
         self.calls.append("stream")
         self.seen.append(kwargs)
-        for index, part in enumerate(self._parts()):
+        for index, chunk in enumerate(self._chunks()):
             if self.fail and index >= self.after:
                 raise RuntimeError(f"{self.model} unavailable")
-            yield ChatGenerationChunk(message=AIMessageChunk(content=part))
+            yield ChatGenerationChunk(message=chunk)
 
     async def _astream(self, messages: list[BaseMessage], stop: list[str] | None = None, run_manager: Any = None, **kwargs: Any):
         self.calls.append("astream")
         self.seen.append(kwargs)
-        for index, part in enumerate(self._parts()):
+        for index, chunk in enumerate(self._chunks()):
             if self.fail and index >= self.after:
                 raise RuntimeError(f"{self.model} unavailable")
-            yield ChatGenerationChunk(message=AIMessageChunk(content=part))
+            yield ChatGenerationChunk(message=chunk)
 
     def bind_tools(self, tools: Any, *, tool_choice: str | None = None, **kwargs: Any):
         # 真实 provider 会把工具转成线上形态；这里只需把入参原样带进调用
@@ -262,6 +278,33 @@ async def test_stream_does_not_switch_once_output_has_started(scripted_model_mod
     assert model.fallback.calls == [], "已经出字了就不切换：用户看到的是截断，不是换人接着说"
 
     with pytest.raises(RuntimeError):
+        list(model.stream("hi"))
+    assert model.fallback.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_role_only_first_chunk_does_not_count_as_output(scripted_model_module, clean_overlay) -> None:
+    """OpenAI 兼容接口的首帧往往只有 role、没有正文：主模型在这之后才出错，用户什么都没看到，回退照常切换。"""
+    ro.set_fallback_resolver(lambda name: {"primary": "backup"}.get(name))
+    config = _config(_model("primary", fail=True, after=1, first_chunk="role", replies=["主模型的回答"]), _model("backup", replies=["备用"]))
+    model = create_chat_model("primary", app_config=config)
+
+    assert "".join(chunk.content for chunk in model.stream("hi")).strip() == "备用"
+    streamed = "".join([chunk.content async for chunk in model.astream("hi")])
+    assert streamed.strip() == "备用", "异步流式路径同一个判据"
+
+
+@pytest.mark.parametrize("lead", ["usage", "tool_call", "reasoning"])
+def test_a_first_chunk_that_already_carries_something_counts_as_output(scripted_model_module, clean_overlay, lead: str) -> None:
+    """首帧虽然没正文，但带着用量 / 工具调用片段 / 推理内容：交出去就收不回，之后出错不切换。
+
+    用量那一条是账：切过去会把两边的用量并进同一条消息，多算一遍。
+    """
+    ro.set_fallback_resolver(lambda name: {"primary": "backup"}.get(name))
+    config = _config(_model("primary", fail=True, after=1, first_chunk=lead, replies=["主模型的回答"]), _model("backup", replies=["备用"]))
+    model = create_chat_model("primary", app_config=config)
+
+    with pytest.raises(RuntimeError, match="up-primary unavailable"):
         list(model.stream("hi"))
     assert model.fallback.calls == []
 
