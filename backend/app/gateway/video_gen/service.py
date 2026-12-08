@@ -49,7 +49,7 @@ from .frame_ops import frames_to_regenerate, remap_shot_table_after_delete, rema
 from .orchestration.visual_routing import _OFF_VALUES  # C5: off 值口径单一来源（勿统一旧开关 == "1" 形态）
 from .pipeline_result import PipelineCompleted, PipelineDraft, PipelineGatewayDone
 from .providers.registry import I2I_CAPABLE_IMAGE_PROVIDERS, ProviderRegistry
-from .storyboard import Storyboard, remap_scene_groups_after_delete, remap_scene_groups_after_insert
+from .storyboard import Storyboard, ensure_frame_ids, remap_scene_groups_after_delete, remap_scene_groups_after_insert, write_storyboard_file
 from .style_presets import STYLE_PREFIXES, resolve_style_key, style_prefix_for  # noqa: F401  (re-export: 风格查表单一来源)
 from .subtitle_filter import should_burn_subtitles  # noqa: F401  (re-export: ViMax 烧录决策入口)
 from .visual_availability import frame_unresolved_regen_stage
@@ -1999,7 +1999,12 @@ class VideoGenService(BaseTaskService):
             return False
         async with self._sb_write_lock:
             data = json.loads(sb_path.read_text(encoding="utf-8"))
+            # 帧稳定 id（2026-12-08 帧身份计划 D1）：updater 前后各补一次。前一次 = 存量旧分镜的
+            # 懒迁移；后一次 = 两个整表替换帧表的 updater（拆帧 _persist / 课程重解析）写出
+            # ``id: null``，只补前面会让单帧操作全部退化成「分镜正在更新」。
+            ensure_frame_ids(data)
             updater(data)
+            ensure_frame_ids(data)
             tmp_path = sb_path.with_suffix(".json.tmp")
             tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp_path.replace(sb_path)
@@ -2409,7 +2414,7 @@ class VideoGenService(BaseTaskService):
                         f.visual_url = None
                         f.visual_type = None
                         f.local_visual_path = None
-                sb_path.write_text(json.dumps(sb.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+                write_storyboard_file(sb_path, sb)
             record_degradation(
                 task_dir,
                 kind="qc_repair_degraded",
@@ -2454,7 +2459,7 @@ class VideoGenService(BaseTaskService):
                     f.visual_url = None
                     f.visual_type = None
                     f.local_visual_path = None
-            sb_path.write_text(json.dumps(sb.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+            write_storyboard_file(sb_path, sb)
         payload.pop("recompose_only", None)
         payload["auto_render"] = True
         # T-A2（R2/R12）：同降级路径——CAS 置 running，composing 翻转交给 pipeline
@@ -3431,10 +3436,7 @@ class VideoGenService(BaseTaskService):
                 n_assigned = assign_deterministic_layouts(storyboard)
                 if n_assigned:
                     logger.info("remotion_course: assigned %d deterministic layouts at draft", n_assigned)
-            early_sb_path.write_text(
-                json.dumps(storyboard.to_dict(), ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
+            write_storyboard_file(early_sb_path, storyboard)
 
         frame_concurrency = self._config.effective_frame_concurrency(len(storyboard.frames))
         # remotion_course（2026-09-10 独立管线计划 P5a）：绕过 _has_mixed_sources 判定
@@ -3495,11 +3497,7 @@ class VideoGenService(BaseTaskService):
             )
             await progress(progress=90)
 
-            storyboard_path = task_dir / "storyboard.json"
-            storyboard_path.write_text(
-                json.dumps(storyboard.to_dict(), ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
+            write_storyboard_file(task_dir / "storyboard.json", storyboard)
 
         from .worker_probe import decide_pipeline_version, probe_worker_capabilities
 
@@ -4203,8 +4201,6 @@ class VideoGenService(BaseTaskService):
         task_id: str | None = None,
     ) -> dict:
         """Phase 1: generate storyboard draft (LLM only, ~5s, zero TTS/visual cost)."""
-        import json
-
         from .orchestration import script as script_mod
         from .orchestration import storyboard_planner as planner_mod
         from .storyboard import StoryboardConfig, StoryboardFrame
@@ -4397,11 +4393,7 @@ class VideoGenService(BaseTaskService):
             await progress(progress=90)
 
         # 3. Persist storyboard.json
-        storyboard_path = task_dir / "storyboard.json"
-        storyboard_path.write_text(
-            json.dumps(storyboard.to_dict(), ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        write_storyboard_file(task_dir / "storyboard.json", storyboard)
 
         return PipelineDraft(storyboard=storyboard.to_dict())
 
@@ -5914,10 +5906,7 @@ class VideoGenService(BaseTaskService):
         # engine so script2video still resolves the global budget and batches.
         if task_type == "vimax" and payload.get("pipeline") != "idea2video" and storyboard.total_duration and storyboard.total_duration > 0:
             payload.setdefault("total_duration", storyboard.total_duration)
-        sb_path.write_text(
-            json.dumps(storyboard.to_dict(), ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        write_storyboard_file(sb_path, storyboard)
 
         # P1-9: /api/video/create 路径 vimax+generate 无 script 键（只有 agent 工具路径
         # plan_storyboard_for_tool 冻结）——engine 入口会抛错且 task_framework 重试白烧
