@@ -146,7 +146,6 @@ def wrap_with_fallback(
     *,
     thinking_enabled: bool,
     app_config: AppConfig,
-    attach_tracing: bool,
     kwargs: dict[str, Any],
 ) -> BaseChatModel:
     """``create_chat_model`` 末尾的唯一钩子：这条绑定配了回退才包，否则原样返回。

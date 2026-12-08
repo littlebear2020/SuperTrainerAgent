@@ -231,4 +231,4 @@ def create_chat_model(name: str | None = None, thinking_enabled: bool = False, *
             existing_callbacks = model_instance.callbacks or []
             model_instance.callbacks = [*existing_callbacks, *callbacks]
             logger.debug(f"Tracing attached to model '{name}' with providers={len(callbacks)}")
-    return wrap_with_fallback(model_instance, name, thinking_enabled=thinking_enabled, app_config=config, attach_tracing=attach_tracing, kwargs=original_kwargs)
+    return wrap_with_fallback(model_instance, name, thinking_enabled=thinking_enabled, app_config=config, kwargs=original_kwargs)
