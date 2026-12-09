@@ -492,7 +492,7 @@ export function ConsolePricingPanel({
           <div className="text-muted-foreground rounded-xl border p-4 text-xs">
             {c.loading}
           </div>
-        ) : Boolean(pricingQuery.error) ? (
+        ) : Boolean(pricingQuery.error) && !editing ? (
           <div
             data-testid="model-pricing-error"
             className="flex items-center justify-center gap-2 rounded-xl border p-4 text-xs"
@@ -526,6 +526,24 @@ export function ConsolePricingPanel({
                     {c.retry}
                   </Button>
                 )}
+              </div>
+            )}
+            {/* 后台重读失败时 react-query 保留旧 data：表格与未保存的修改都留着，但失败要说出来，
+                整表保存也停掉——否则一次瞬时失败之后，管理员会拿旧数据整表覆盖别人刚改的价目 */}
+            {Boolean(pricingQuery.error) && (
+              <div
+                data-testid="model-pricing-refetch-error"
+                className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
+              >
+                <span>{c.pricingRefetchError}</span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-6 text-[11px]"
+                  onClick={() => pricingQuery.refetch()}
+                >
+                  {c.retry}
+                </Button>
               </div>
             )}
             <div className="bg-card/60 overflow-hidden rounded-xl border">
@@ -656,7 +674,9 @@ export function ConsolePricingPanel({
                 <Button
                   size="sm"
                   className="h-7 text-xs"
-                  disabled={updateMutation.isPending}
+                  disabled={
+                    updateMutation.isPending || Boolean(pricingQuery.error)
+                  }
                   onClick={handleSave}
                   data-testid="pricing-save"
                 >
@@ -685,7 +705,7 @@ export function ConsolePricingPanel({
           <div className="text-muted-foreground rounded-xl border p-4 text-xs">
             {c.loading}
           </div>
-        ) : Boolean(mediaPricingQuery.error) ? (
+        ) : Boolean(mediaPricingQuery.error) && !mediaPricingQuery.data ? (
           <div
             data-testid="media-pricing-error"
             className="flex items-center justify-center gap-2 rounded-xl border p-4 text-xs"
@@ -710,6 +730,23 @@ export function ConsolePricingPanel({
           </div>
         ) : (
           <>
+            {/* 与模型定价同一口径：重读失败但还有旧数据时保留表格、提示出来，整表保存停用 */}
+            {Boolean(mediaPricingQuery.error) && (
+              <div
+                data-testid="media-pricing-refetch-error"
+                className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
+              >
+                <span>{c.pricingRefetchError}</span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-6 text-[11px]"
+                  onClick={() => mediaPricingQuery.refetch()}
+                >
+                  {c.retry}
+                </Button>
+              </div>
+            )}
             <div className="bg-card/60 overflow-hidden rounded-xl border">
               <div className="overflow-x-auto">
                 <table className="w-full text-xs">
@@ -840,7 +877,10 @@ export function ConsolePricingPanel({
               <Button
                 size="sm"
                 className="h-7 text-xs"
-                disabled={mediaUpdateMutation.isPending}
+                disabled={
+                  mediaUpdateMutation.isPending ||
+                  Boolean(mediaPricingQuery.error)
+                }
                 onClick={handleMediaSave}
                 data-testid="media-pricing-save"
               >

@@ -1013,11 +1013,21 @@ describe("A3 console-pricing-panel", () => {
     ).not.toBeNull();
   });
 
-  it("定价重读失败时显示错误，而不是继续渲染旧价目表（整表保存会拿旧数据覆盖）", async () => {
+  it("定价重读失败但已有数据时保留表格与未保存的修改，显示行内提示并停用整表保存", async () => {
     await renderPanel(true);
-    expect(
-      container.querySelector('[data-testid="pricing-row-model-a"]'),
-    ).not.toBeNull();
+    // 管理员先改了一个价、还没保存
+    // eslint-disable-next-line @typescript-eslint/unbound-method
+    const nativeSetter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!;
+    const inputs = container.querySelectorAll<HTMLInputElement>(
+      '[data-testid="pricing-row-model-a"] input[type="number"]',
+    );
+    await act(async () => {
+      nativeSetter.call(inputs[0], "9.99");
+      inputs[0]!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
 
     // 后台重读失败：react-query 保留旧 data，同时置 error
     mockFetchModelPricing.mockRejectedValueOnce(new Error("model boom"));
@@ -1028,19 +1038,37 @@ describe("A3 console-pricing-panel", () => {
       await new Promise((r) => setTimeout(r, 10));
     });
 
-    expect(
-      container.querySelector('[data-testid="model-pricing-error"]'),
-    ).not.toBeNull();
+    // 表格与未保存的修改都还在：一次瞬时失败不能把编辑中的表单整个换掉
     expect(
       container.querySelector('[data-testid="pricing-row-model-a"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector<HTMLInputElement>(
+        '[data-testid="pricing-row-model-a"] input[type="number"]',
+      )!.value,
+    ).toBe("9.99");
+    // 失败要看得见：行内提示 + 重试，而不是静默用旧数据
+    expect(
+      container.querySelector('[data-testid="model-pricing-refetch-error"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="model-pricing-error"]'),
     ).toBeNull();
-    expect(container.querySelector('[data-testid="pricing-save"]')).toBeNull();
+    // 整表保存会拿旧数据覆盖别人的修改：错误没消掉之前不让点
+    const save = container.querySelector<HTMLButtonElement>(
+      '[data-testid="pricing-save"]',
+    )!;
+    expect(save.disabled).toBe(true);
+    await act(async () => {
+      save.click();
+    });
+    expect(mockPutModelPricing).not.toHaveBeenCalled();
 
-    // 重试成功后表格回来
+    // 重试成功后提示消失、保存恢复
     await act(async () => {
       container
         .querySelector<HTMLElement>(
-          '[data-testid="model-pricing-error"] button',
+          '[data-testid="model-pricing-refetch-error"] button',
         )!
         .click();
     });
@@ -1048,14 +1076,16 @@ describe("A3 console-pricing-panel", () => {
       await new Promise((r) => setTimeout(r, 10));
     });
     expect(
-      container.querySelector('[data-testid="model-pricing-error"]'),
+      container.querySelector('[data-testid="model-pricing-refetch-error"]'),
     ).toBeNull();
     expect(
-      container.querySelector('[data-testid="pricing-row-model-a"]'),
-    ).not.toBeNull();
+      container.querySelector<HTMLButtonElement>(
+        '[data-testid="pricing-save"]',
+      )!.disabled,
+    ).toBe(false);
   });
 
-  it("媒体价目重读失败时显示错误，而不是继续渲染旧价目表", async () => {
+  it("媒体价目重读失败但已有数据时保留表格，显示行内提示并停用整表保存", async () => {
     await renderPanel(true);
     expect(
       container.querySelector(
@@ -1070,6 +1100,51 @@ describe("A3 console-pricing-panel", () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 10));
     });
+
+    expect(
+      container.querySelector(
+        '[data-testid="media-pricing-row-seedream:image"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="media-pricing-refetch-error"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="media-pricing-error"]'),
+    ).toBeNull();
+    const save = container.querySelector<HTMLButtonElement>(
+      '[data-testid="media-pricing-save"]',
+    )!;
+    expect(save.disabled).toBe(true);
+    await act(async () => {
+      save.click();
+    });
+    expect(mockPutMediaPricing).not.toHaveBeenCalled();
+
+    // 重试成功后提示消失、保存恢复
+    await act(async () => {
+      container
+        .querySelector<HTMLElement>(
+          '[data-testid="media-pricing-refetch-error"] button',
+        )!
+        .click();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(
+      container.querySelector('[data-testid="media-pricing-refetch-error"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector<HTMLButtonElement>(
+        '[data-testid="media-pricing-save"]',
+      )!.disabled,
+    ).toBe(false);
+  });
+
+  it("媒体价目第一次读取就失败（没有数据可显示）时显示错误面板", async () => {
+    mockFetchMediaPricing.mockRejectedValueOnce(new Error("media boom"));
+    await renderPanel(true);
 
     expect(
       container.querySelector('[data-testid="media-pricing-error"]'),

@@ -441,6 +441,8 @@ export const zhCN: Translations = {
     pricingSaveError: "保存失败",
     pricingNoDatabase: "定价需要 SQL 数据库后端",
     pricingModelsRosterError: "模型名册加载失败，未定价模型可能未显示",
+    pricingRefetchError:
+      "价目刷新失败：当前显示的是上次读取的数据，整表保存已停用，请重试",
     mediaPricingEmpty: "暂无媒体价目配置",
     // LLM usage panel (C2)
     llmUsageTitle: "非对话 LLM 调用",
