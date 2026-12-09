@@ -399,6 +399,25 @@ async def test_binding_cannot_be_enabled_under_a_disabled_channel(store: ModelCo
 
 
 @pytest.mark.asyncio
+async def test_binding_under_a_disabled_channel_cannot_become_system_default(store: ModelConfigStore) -> None:
+    """停用渠道下的绑定不进运行时名册：设为系统默认只会把旧默认摘掉、物化时整份拒绝。"""
+    park = await _park_default(store)  # 默认位在别的渠道，否则先撞「系统默认不能停用」
+    channel = await _channel(store, "ark")
+    under = await _llm(store, channel, "under", "up-under")
+    await store.update_channel(channel["id"], version=channel["version"], patch={"enabled": False}, config=_config())
+
+    with pytest.raises(InvalidInput) as rejected:
+        await store.update_binding(under["id"], version=under["version"], patch={"is_system_default": True}, config=_config())
+    assert rejected.value.code == "channel_disabled"
+    assert (await store.get_binding(park["id"]))["is_system_default"] is True, "旧默认不能被摘掉"
+
+    # 渠道恢复后照常可以设为默认
+    on = await store.update_channel(channel["id"], version=(await store.get_channel(channel["id"]))["version"], patch={"enabled": True}, config=_config())
+    made = await store.update_binding(under["id"], version=under["version"], patch={"is_system_default": True}, config=_config())
+    assert made["is_system_default"] is True and on["enabled"] is True
+
+
+@pytest.mark.asyncio
 async def test_fallback_must_be_same_capability_and_not_self(store: ModelConfigStore) -> None:
     channel = await _channel(store)
     a = await _llm(store, channel, "a", "up-a")
@@ -422,6 +441,25 @@ async def test_image_video_slot_is_exclusive_across_channels(store: ModelConfigS
     # 同一渠道内换槽位不受影响；视频的 seedance 与生图是不同能力，各算各的
     await store.create_binding(channel_id=openai["id"], capability="image", name="gw seed", upstream_model="x", params={"provider": "seedream"})
     await store.create_binding(channel_id=qihu["id"], capability="video", name="360 seedance", upstream_model="bytedance/seedance-2-0", params={"provider": "seedance"})
+
+
+@pytest.mark.asyncio
+async def test_disabled_channel_frees_the_provider_slot(store: ModelConfigStore) -> None:
+    """渠道停用 = 其下绑定不生效（物化时跳过），所以不再占 provider 槽位：健康渠道可以接手同一槽位。"""
+    qihu = await _channel(store, "360", protocol_family="qihu_unified", preset="qihu")
+    openai = await _channel(store, "gateway", protocol_family="openai_compatible_image")
+    old = await store.create_binding(channel_id=qihu["id"], capability="image", name="360 gpt", upstream_model="google/gemini-3.1-flash-image-preview", params={"provider": "gpt-image-2"})
+    off = await store.update_channel(qihu["id"], version=qihu["version"], patch={"enabled": False})
+
+    new = await store.create_binding(channel_id=openai["id"], capability="image", name="gw gpt", upstream_model="openai/gpt-image-2", params={"provider": "gpt-image-2"})
+    assert new["enabled"] is True
+    assert (await store.get_binding(old["id"]))["enabled"] is True, "派生语义：不动旧绑定的 enabled 位"
+
+    # 渠道恢复后旧绑定又生效了：同一槽位两条启用绑定，再建第三条仍被拒
+    await store.update_channel(qihu["id"], version=off["version"], patch={"enabled": True})
+    with pytest.raises(Conflict) as exc:
+        await store.create_binding(channel_id=openai["id"], capability="image", name="gw gpt 2", upstream_model="openai/gpt-image-2-2", params={"provider": "gpt-image-2"})
+    assert exc.value.code == "slot_taken"
 
 
 @pytest.mark.asyncio
@@ -712,6 +750,22 @@ async def test_disabling_fallback_target_needs_confirmation(store: ModelConfigSt
     done = await store.update_binding(b["id"], version=b["version"], patch={"enabled": False}, config=_config(), confirm_fallback=True)
     assert done["enabled"] is False
     assert (await store.get_binding(a["id"]))["fallback_binding_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_fallback_referrer_under_a_disabled_channel_does_not_block(store: ModelConfigStore) -> None:
+    """回退引用者按「是否生效」算：渠道已停用的那条不生效，不该把目标绑定的停用拦成 409。"""
+    await _park_default(store)
+    dead = await _channel(store, "dead")
+    a = await _llm(store, dead, "a", "up-a")
+    await store.update_channel(dead["id"], version=dead["version"], patch={"enabled": False}, config=_config())
+    healthy = await _channel(store, "healthy")
+    b = await _llm(store, healthy, "b", "up-b")
+    await store.update_binding(a["id"], version=a["version"], patch={"fallback_binding_id": b["id"]}, config=_config())
+
+    done = await store.update_binding(b["id"], version=b["version"], patch={"enabled": False}, config=_config())
+    assert done["enabled"] is False
+    assert (await store.get_binding(a["id"]))["fallback_binding_id"] == b["id"], "不生效的引用者不该被清掉回退设置"
 
 
 @pytest.mark.asyncio

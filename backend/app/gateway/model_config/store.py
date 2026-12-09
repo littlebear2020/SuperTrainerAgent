@@ -491,7 +491,7 @@ class ModelConfigStore:
             return after
 
     async def _guard_channel_disable(self, session: AsyncSession, channel: ModelChannelRow, *, bindings: list[CapabilityBindingRow], config: AppConfig | None, confirm_fallback: bool) -> None:
-        """停用渠道 = 停用其下全部绑定，所以逐条过绑定级的停用守卫。"""
+        """停用渠道 = 其下全部绑定不再生效（绑定行保持启用，物化时跳过），所以逐条过绑定级的停用守卫。"""
         refs: list[ModelReference] = []
         for binding in bindings:
             if not binding.enabled:
@@ -676,10 +676,12 @@ class ModelConfigStore:
                 if other.upstream_model == clean_model and clean_model != previous_model:
                     raise Conflict("model_taken", f"provider model {clean_model!r} 已被绑定 {other.name!r} 使用；同一 model 不能挂两个注册名。")
         if enabled and capability in ("image", "video"):
-            # 每个 provider 槽位只挂一个账号（启动快照里一个槽位只有一组端点 / 密钥 / 模型字段）
+            # 每个 provider 槽位只挂一个账号（启动快照里一个槽位只有一组端点 / 密钥 / 模型字段）。
+            # 渠道已停用的绑定不生效（物化时跳过、不写 video_gen），所以不占槽位：健康渠道可以接手同一槽位
+            live_channels = set((await session.execute(sa.select(ModelChannelRow.id).where(ModelChannelRow.enabled.is_(True)))).scalars().all())
             slot = clean_params.get("provider")
             for other in siblings:
-                if other.id != exclude_id and other.enabled and other.capability == capability and (other.params_json or {}).get("provider") == slot:
+                if other.id != exclude_id and other.enabled and other.channel_id in live_channels and other.capability == capability and (other.params_json or {}).get("provider") == slot:
                     raise Conflict("slot_taken", f"provider 槽位 {slot!r} 已被绑定 {other.name!r} 占用；每个 provider 槽位只能挂一个账号。")
         if fallback_binding_id:
             target = await session.get(CapabilityBindingRow, fallback_binding_id)
@@ -799,6 +801,9 @@ class ModelConfigStore:
             if "enabled" in patch and enabled and not row.enabled and not channel.enabled:
                 # 只拦「重新启用」这一下：渠道停用前就启用的绑定不受牵连，改名之类的无关编辑照常放行
                 raise InvalidInput("channel_disabled", "渠道已停用：请先重新启用渠道，再启用其下的绑定。")
+            if bool(patch.get("is_system_default", row.is_system_default)) and not row.is_system_default and not channel.enabled:
+                # 停用渠道下的绑定不进运行时名册：设为默认只会把旧默认摘掉，物化时整份拒绝（system_default_unusable）
+                raise InvalidInput("channel_disabled", "渠道已停用：其下的绑定不会进运行时名册，不能设为系统默认。请先启用渠道。")
             merged = {
                 "name": patch.get("name", row.name),
                 "upstream_model": patch.get("upstream_model", row.upstream_model),
@@ -848,8 +853,21 @@ class ModelConfigStore:
             return after
 
     async def _clear_or_block_fallback(self, session: AsyncSession, row: CapabilityBindingRow, *, confirm: bool) -> None:
-        """被别的启用绑定当作回退目标时：未确认 → 409；确认 → 清掉对方的回退设置并留审计。"""
-        referrers = (await session.execute(sa.select(CapabilityBindingRow).where(CapabilityBindingRow.fallback_binding_id == row.id, CapabilityBindingRow.id != row.id, CapabilityBindingRow.enabled.is_(True)))).scalars().all()
+        """被别的生效绑定当作回退目标时：未确认 → 409；确认 → 清掉对方的回退设置并留审计。
+
+        「生效」= 启用且所属渠道也启用：渠道已停用的引用者不进运行时名册，它的回退设置本来就不起作用，
+        不该把目标绑定的停用拦成 409，也不该被顺手清掉（渠道恢复后原样可用）。"""
+        referrers = (
+            (
+                await session.execute(
+                    sa.select(CapabilityBindingRow)
+                    .join(ModelChannelRow, ModelChannelRow.id == CapabilityBindingRow.channel_id)
+                    .where(CapabilityBindingRow.fallback_binding_id == row.id, CapabilityBindingRow.id != row.id, CapabilityBindingRow.enabled.is_(True), ModelChannelRow.enabled.is_(True))
+                )
+            )
+            .scalars()
+            .all()
+        )
         if not referrers:
             return
         if not confirm:
