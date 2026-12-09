@@ -465,6 +465,9 @@ export interface Translations {
     providerDeepseekOcr: string;
     providerDeepseekAsr: string;
     providerDeepseekTts: string;
+    providerDoubaoSearch: string;
+    providerDoubaoFetch: string;
+    providerDoubaoAsr: string;
     providerVolcengine: string;
     providerAiImage: string;
     providerAiVideo: string;

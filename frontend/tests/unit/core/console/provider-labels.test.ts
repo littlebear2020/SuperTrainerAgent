@@ -14,6 +14,9 @@ const ROSTER_TOOL_KEYS = [
   "deepseek_ocr",
   "deepseek_asr",
   "deepseek_tts",
+  "doubao_search",
+  "doubao_fetch",
+  "doubao_asr",
 ];
 
 describe("providerLabel", () => {
