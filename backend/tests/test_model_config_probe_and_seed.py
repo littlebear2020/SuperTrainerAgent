@@ -1,6 +1,6 @@
 """model-config：探针限频与记录、首启 seed（含 baseline 快照）。
 
-计划：docs/plans/pending/2026-12-08-model-config-plan.md 批次 1a。对应验证清单
+计划：docs/plans/2026-12-08-model-config-plan.md 批次 1a。对应验证清单
 「探针：10 秒冷却生效；日上限按审计表计数；探针**不产生** external_api_calls 行」。
 seed 的运行时物化在批次 1b；这里只断言落库形态。
 

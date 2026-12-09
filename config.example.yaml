@@ -165,7 +165,7 @@ token_usage:
 # - 生图 / 生视频的渠道与模型例外：只在启动时读一次，改完要重启网关（管理台提示「待重启」）。
 # - 段里直接写明文 key 的模型不建凭据，需在管理台补一条；渠道一条凭据都没有时才回落到这里的 key。
 # - mode_defaults 留在本文件，由加载期校验；库里的系统默认即 models[0] 的显式来源。
-# 不改 schema，故不递增 config_version。计划：docs/plans/pending/2026-12-08-model-config-plan.md。
+# 不改 schema，故不递增 config_version。计划：docs/plans/2026-12-08-model-config-plan.md。
 
 models:
   # ── 生产在用的模型清单（2026-10-12 调整）：360 网关 7 条——Ark 直连聊天已撤册

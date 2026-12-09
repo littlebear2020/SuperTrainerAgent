@@ -1,6 +1,6 @@
 """管理员加一条对话模型 → 实际 run 走通（批次 1b 行为级；上游换成进程内的假服务）。
 
-计划：docs/plans/pending/2026-12-08-model-config-plan.md 验证清单「管理员加一条 LLM → 实际 run 走通」。
+计划：docs/plans/2026-12-08-model-config-plan.md 验证清单「管理员加一条 LLM → 实际 run 走通」。
 那条清单的付费真调版本是 ``test_model_config_live.py``（opt-in）。这里只把**上游**换成假的，
 其余全是真的：管理端 HTTP 写入口（含 CSRF）→ 审计 → 名册时钟（真实的 3 秒周期，不改 POLL_SECONDS）
 → overlay → run 路径上的模型解析（``make_lead_agent``）→ 真实 provider 客户端的真实 HTTP 调用

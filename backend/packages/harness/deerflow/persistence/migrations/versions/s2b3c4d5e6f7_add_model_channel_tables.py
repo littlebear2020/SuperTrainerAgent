@@ -1,6 +1,6 @@
 """add model channel tables（管理员端八能力多渠道模型配置，批次 1a）
 
-计划：docs/plans/pending/2026-12-08-model-config-plan.md。
+计划：docs/plans/2026-12-08-model-config-plan.md。
 
 六张表：``model_channels`` / ``model_channel_credentials`` / ``capability_bindings`` 三张业务表，
 加 ``model_config_audit``（审计 + 探针记录）、``model_registry_baseline``（seed 时的 yaml 名册快照）、

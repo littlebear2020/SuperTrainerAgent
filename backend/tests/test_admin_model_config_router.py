@@ -1,6 +1,6 @@
 """admin 模型配置路由（批次 1a）：渠道 / 凭据 / 绑定的 HTTP 形态、reorder、探针与审计。
 
-计划：docs/plans/pending/2026-12-08-model-config-plan.md「接口与页面」。对应验证清单
+计划：docs/plans/2026-12-08-model-config-plan.md「接口与页面」。对应验证清单
 「422 只回 type/loc/msg；日志与审计行不含明文或密文」「/reorder 在唯一约束下不冲突」
 「探针：10 秒冷却生效；日上限按审计表计数；探针**不产生** external_api_calls 行」
 「两个管理员并发保存 → 第二个 409」「停用被引用的模型 → 拒绝并给出引用点」的 HTTP 层。

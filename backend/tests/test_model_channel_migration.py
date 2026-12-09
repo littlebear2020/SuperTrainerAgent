@@ -1,6 +1,6 @@
 """模型渠道三表 + 审计 / baseline / meta 表的迁移、幂等与约束。
 
-计划：docs/plans/pending/2026-12-08-model-config-plan.md 批次 1a（验证清单「迁移幂等」与
+计划：docs/plans/2026-12-08-model-config-plan.md 批次 1a（验证清单「迁移幂等」与
 「store：…同能力 priority 唯一、凭据 active 唯一、系统默认唯一」的库层那一半）。
 
 SQLAlchemy 的 SQLite 反射会跳过部分索引的 where 子句语义，所以约束一律用**真写入**来断言，

@@ -1,6 +1,6 @@
 """管理员加一条对话模型 → 实际 run 走通：真实付费上游（opt-in）。
 
-计划：docs/plans/pending/2026-12-08-model-config-plan.md 验证清单「管理员加一条 LLM → 实际 run 走通
+计划：docs/plans/2026-12-08-model-config-plan.md 验证清单「管理员加一条 LLM → 实际 run 走通
 （RUN_LIVE=1，live marker）」。与 ``test_model_config_run_e2e.py`` 是同一条路径，只把上游换成真的：
 管理员在管理端加的模型，经名册时钟物化后，由真实 provider 客户端带着库里的凭据真调一次上游。
 
