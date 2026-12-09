@@ -12,14 +12,15 @@ from typing import Any
 import pytest
 
 from app.gateway.model_config import adapters, dispatch
-from app.gateway.model_config.adapters.base import Adapter, AdapterError, DocumentInput, FetchResult, OcrResult, SearchResult, Speech, Transcript
+from app.gateway.model_config.adapters.base import Adapter, AdapterError, DocumentInput, EmptyResult, FetchResult, OcrResult, SearchItem, SearchResult, Speech, Transcript
 from app.gateway.model_config.materialize import DispatchTarget
 
 
 class _Fake(Adapter):
-    """按剧本回放：``fail`` 是 (状态, 可否降级)，否则回一个该能力的空结果。每次调用记进 ``calls``。"""
+    """按剧本回放：``fail`` 是 (状态, 可否降级)，``empty`` 是「调通了、没有内容」，否则回一个该能力的结果。每次调用记进 ``calls``。"""
 
     fail: tuple[int, bool] | None = None
+    empty: EmptyResult | None = None
     calls: list[tuple[str, str]] = []
 
     async def search(self, query: str, *, max_results: int = 5) -> SearchResult:
@@ -42,6 +43,8 @@ class _Fake(Adapter):
         if _Fake.fail is not None:
             status, retryable = _Fake.fail
             raise AdapterError(f"upstream {status}", status_code=status, retryable=retryable)
+        if _Fake.empty is not None:
+            raise _Fake.empty
         return ok
 
 
@@ -49,8 +52,17 @@ class _Backup(Adapter):
     """第二条绑定：总是成功。"""
 
     async def search(self, query: str, *, max_results: int = 5) -> SearchResult:
-        _Fake.calls.append((self.target.name, "search"))
-        return SearchResult(query=query)
+        return await self._ok("search", SearchResult(query=query, items=(SearchItem(title="t", url="https://a.example", content="c"),)))
+
+    async def fetch(self, url: str) -> FetchResult:
+        return await self._ok("fetch", FetchResult(text="正文"))
+
+    async def transcribe(self, audio) -> Transcript:
+        return await self._ok("transcribe", Transcript(text="转写", duration_ms=4200))
+
+    async def _ok(self, method: str, value: Any) -> Any:
+        _Fake.calls.append((self.target.name, method))
+        return value
 
 
 def _target(name: str, *, family: str = "json_search", pricing_provider: str | None = "qihu_search", capability: str = "search") -> DispatchTarget:
@@ -83,6 +95,7 @@ def targets(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setitem(adapters.ADAPTERS, ("ddg_search", "ddg"), _Backup)
     _Fake.calls = []
     _Fake.fail = None
+    _Fake.empty = None
     return install
 
 
@@ -228,6 +241,46 @@ async def test_every_capability_writes_its_own_ledger_method_and_quantity(target
     assert (row["provider"], row["method"], row["status"]) == ("qihu_search", method, "success")
     if quantity is not None:
         assert row["extra"][quantity[0]] == quantity[1]
+
+
+@pytest.mark.parametrize(
+    ("capability", "family", "call", "empty", "method", "quantity"),
+    [
+        ("asr", "json_asr", lambda adapter: adapter.transcribe(DocumentInput(data=b"x")), EmptyResult("没有识别出任何内容。", duration_ms=3000), "transcribe", {"duration": 3.0}),
+        ("fetch", "chat_browser", lambda adapter: adapter.fetch("https://a.example"), EmptyResult("网页分析没有读到正文。", pages=1), "web_fetch", {"page": 1}),
+        ("search", "json_search", lambda adapter: adapter.search("q"), EmptyResult("没有找到任何结果。"), "web_search", {}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_empty_result_is_a_successful_billed_call_not_an_upstream_error(targets, ledger, events, monkeypatch: pytest.MonkeyPatch, capability: str, family: str, call, empty: EmptyResult, method: str, quantity: dict) -> None:
+    """静音识别、没读到正文的网页分析、没有结果的搜索：上游调用是成功的、也计费，只是没有内容。账本记一行成功并标上
+    ``empty``、用量照记（成本估算只认成功行），不挂错误文案；再换下一条绑定，降级事件照发。"""
+    monkeypatch.setitem(adapters.ADAPTERS, (family, "qihu"), _Fake)
+    targets(_target("绑定-甲", family=family, pricing_provider=f"qihu_{capability}", capability=capability), _target("绑定-乙", family="ddg_search", pricing_provider=None, capability=capability), capability=capability)
+    _Fake.empty = empty
+
+    await dispatch.run(capability, call)
+
+    assert [name for name, _ in _Fake.calls] == ["绑定-甲", "绑定-乙"], "空结果值得换下一条绑定再试"
+    (row,) = ledger
+    assert (row["provider"], row["method"], row["status"]) == (f"qihu_{capability}", method, "success"), "记成成功：成本页不该出现一条并不存在的「上游错误」，这次调用的花费也要算进去"
+    extra = row["extra"]
+    assert extra["empty"] is True and "error" not in extra and "status_code" not in extra
+    assert {key: extra[key] for key in quantity} == quantity, "计费用量照记"
+    assert [(event["type"], event["capability"], event["failed_binding"], event["next_binding"]) for event in events] == [("capability_fallback", capability, "绑定-甲", "绑定-乙")], "降级事件照发：换过绑定要看得见"
+
+
+@pytest.mark.asyncio
+async def test_when_the_only_binding_comes_back_empty_the_failures_say_it_was_empty(targets, ledger) -> None:
+    """工具层据此回「没有结果」而不是「服务不可用」：failures 里带着 EmptyResult 本身。"""
+    targets(_target("绑定-甲"))
+    _Fake.empty = EmptyResult("没有找到任何结果。")
+
+    with pytest.raises(dispatch.CapabilityUnavailable) as unavailable:
+        await dispatch.run("search", lambda adapter: adapter.search("q"))
+
+    assert [(name, type(error)) for name, error in unavailable.value.failures] == [("绑定-甲", EmptyResult)]
+    assert [(row["status"], row["extra"]["empty"]) for row in ledger] == [("success", True)]
 
 
 def test_the_ledger_methods_are_the_ones_the_media_types_know() -> None:

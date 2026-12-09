@@ -76,12 +76,12 @@ class ASR360Adapter(Adapter):
         result = extra.get("result") if isinstance(extra.get("result"), dict) else {}
         text = str(result.get("text") or "")
         utterances = tuple(_utterance(item) for item in result.get("utterances") or [] if isinstance(item, dict))
+        audio_info = extra.get("audio_info") if isinstance(extra.get("audio_info"), dict) else {}
         if not text and not utterances:
             if not isinstance(data, dict) or not extra:
                 raise AdapterError("语音识别的响应里没有转写结果（响应结构与文档不符）。", status_code=502, retryable=True)
-            # 信封是完整的（data 与 extra_data 都解析出来了），只是没识别到东西
-            raise EmptyResult("没有识别出任何内容。")
-        audio_info = extra.get("audio_info") if isinstance(extra.get("audio_info"), dict) else {}
+            # 信封是完整的（data 与 extra_data 都解析出来了），只是没识别到东西。静音照样计费：信封里带时长就按它记账
+            raise EmptyResult("没有识别出任何内容。", duration_ms=_int(audio_info.get("duration")) or None)
         duration = audio_info.get("duration")
         return Transcript(text=text, utterances=utterances, duration_ms=_int(duration, 0) or None)
 

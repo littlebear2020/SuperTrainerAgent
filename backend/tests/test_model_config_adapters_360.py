@@ -275,6 +275,7 @@ async def test_a_page_the_browser_could_not_read_degrades_to_the_next_binding(co
         await adapter.fetch("https://a.example")
 
     assert (exc.value.retryable, exc.value.status_code) == (True, None), "上游调用是成功的、只是没有正文：交给下一条绑定，但别在账本里记一个并不存在的 502"
+    assert exc.value.pages == 1, "这一页确实分析过了：按一页记账，与读到正文时同一个用量"
 
 
 @pytest.mark.asyncio
@@ -374,6 +375,19 @@ async def test_transcribe_tells_silence_apart_from_a_broken_envelope() -> None:
         await adapter.transcribe(AudioInput(data=b"x"))
 
     assert recognized_nothing.value.retryable is True, "交给下一条绑定再试"
+    assert recognized_nothing.value.duration_ms == 200, "静音照样计费：信封里的时长带出去，账本按它估花费"
+
+
+@pytest.mark.asyncio
+async def test_an_empty_transcript_without_a_duration_in_the_envelope_carries_no_usage() -> None:
+    """信封里没有 audio_info 也不猜：用量留空，账本那一行只标 empty。"""
+    extra = json.dumps({"result": {"text": "", "utterances": []}})
+    adapter = asr_360.ASR360Adapter(_target("json_asr", capability="asr", upstream_model="volcengine/asr-turbo"), transport=_client(lambda request: httpx.Response(200, json={"data": {"id": "x", "status": "", "extra_data": extra}})))
+
+    with pytest.raises(EmptyResult) as recognized_nothing:
+        await adapter.transcribe(AudioInput(data=b"x"))
+
+    assert recognized_nothing.value.duration_ms is None
 
 
 def test_the_data_url_mime_type_does_not_depend_on_the_platform(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -598,12 +612,32 @@ async def test_duckduckgo_is_invoked_through_its_existing_tool(monkeypatch: pyte
 
 
 @pytest.mark.asyncio
-async def test_duckduckgos_error_output_becomes_a_degradable_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("reply", [json.dumps({"error": "No results found", "query": "q"}), json.dumps({"error": " No results found "})])
+async def test_duckduckgos_no_results_line_is_an_empty_result_not_a_failure(monkeypatch: pytest.MonkeyPatch, reply: str) -> None:
+    """「No results found」是既有工具的正常空结果形态。它把网络失败（DDG 直连不通是常态）也吞成同一句话，分不开——
+    所以照样交给下一条绑定；但它是「调通了、没有内容」，不是上游故障：账本不记错误、试过的都空时工具回「没有结果」。"""
     import deerflow.community.ddg_search.tools as ddg
 
     class _Tool:
         async def ainvoke(self, args: dict):
-            return json.dumps({"error": "No results found", "query": "q"})
+            return reply
+
+    monkeypatch.setattr(ddg, "web_search_tool", _Tool())
+    adapter = legacy.DuckDuckGoSearchAdapter(_target("ddg_search", capability="search", upstream_model="DuckDuckGo", preset="ddg", base_url=None))
+
+    with pytest.raises(EmptyResult) as exc:
+        await adapter.search("q")
+
+    assert (exc.value.retryable, exc.value.status_code) == (True, None), "换下一条绑定，但不是一个并不存在的 502"
+
+
+@pytest.mark.asyncio
+async def test_any_other_duckduckgo_error_output_is_a_degradable_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    import deerflow.community.ddg_search.tools as ddg
+
+    class _Tool:
+        async def ainvoke(self, args: dict):
+            return json.dumps({"error": "backend returned status 500"})
 
     monkeypatch.setattr(ddg, "web_search_tool", _Tool())
     adapter = legacy.DuckDuckGoSearchAdapter(_target("ddg_search", capability="search", upstream_model="DuckDuckGo", preset="ddg", base_url=None))
@@ -611,7 +645,7 @@ async def test_duckduckgos_error_output_becomes_a_degradable_failure(monkeypatch
     with pytest.raises(AdapterError) as exc:
         await adapter.search("q")
 
-    assert exc.value.retryable is True, "它把网络失败与「确实没有结果」都回成同一句话：分不开，交给下一条绑定"
+    assert (exc.value.retryable, exc.value.status_code) == (True, 502) and not isinstance(exc.value, EmptyResult)
 
 
 @pytest.mark.asyncio
