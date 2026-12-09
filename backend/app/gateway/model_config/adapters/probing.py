@@ -81,12 +81,15 @@ PROBED_FAMILIES: frozenset[str] = frozenset({JSON_SEARCH, DDG_SEARCH, CHAT_BROWS
 
 def _dispatch_target(target: probe.ProbeTarget) -> DispatchTarget:
     """字段口径与 ``materialize._build_capabilities`` 相同；凭据是探活这一刻解析出来的那一把。"""
-    from app.gateway.model_config.materialize import DispatchTarget, _binding_endpoint, channel_voice_id, resolve_pricing_provider, voice_namespace
+    from app.gateway.model_config.materialize import _ENDPOINT_KEYS, DispatchTarget, _binding_endpoint, channel_voice_id, resolve_pricing_provider, voice_namespace
 
     channel, binding = target.channel, target.binding or {}
     family, preset = channel["protocol_family"], channel.get("preset")
     capability = binding.get("capability") or ""
     params = dict(binding.get("params") or {})
+    endpoint = _binding_endpoint(params) or channel.get("base_url")
+    for key in _ENDPOINT_KEYS:  # 端点键只落在 base_url 上，不留在参数里（与物化同一个口径）
+        params.pop(key, None)
     return DispatchTarget(
         binding_id=binding.get("id") or "",
         name=binding.get("name") or "",
@@ -95,7 +98,7 @@ def _dispatch_target(target: probe.ProbeTarget) -> DispatchTarget:
         channel_name=channel.get("name") or "",
         protocol_family=family,
         preset=preset,
-        base_url=_binding_endpoint(params) or channel.get("base_url"),
+        base_url=endpoint,
         api_key=target.secret.value if target.secret else None,
         upstream_model=binding.get("upstream_model") or "",
         params=params,
