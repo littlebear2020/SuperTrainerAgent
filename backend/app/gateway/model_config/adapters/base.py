@@ -9,6 +9,7 @@ adapter 只依赖协议（搜索 / 抓取 / 识别 / 合成），不依赖具体
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import mimetypes
@@ -27,6 +28,10 @@ _transport: httpx.AsyncBaseTransport | None = None
 
 #: 整段流式响应体的上限。上游单会话最长 30 分钟的 24 kHz、16 位、单声道音频约 86 MB，再大的响应不是正常音频
 MAX_STREAM_BYTES = 100 * 1024 * 1024
+
+#: 整段流式响应的墙钟预算（秒）。httpx 的 ``timeout`` 是「两次读之间的间隔」而不是总时长：上游稳稳地滴水就能把
+#: 连接、worker 与内存一直占着。上游单会话最长 30 分钟音频（与 ``tts_deepseek.WS_TIMEOUT_SECONDS`` 同一口径）。
+MAX_STREAM_SECONDS = 1800.0
 
 
 class AdapterError(Exception):
@@ -249,6 +254,14 @@ class Adapter:
     async def _stream_bytes(self, url: str, *, headers: Mapping[str, str], json_body: Any, timeout: float) -> tuple[bytes, str]:
         """POST 一个 JSON、把响应体整段读回（上游边生成边流的音频）；返回 (字节, 响应的 content-type)。"""
         try:
+            async with asyncio.timeout(MAX_STREAM_SECONDS):
+                return await self._read_bytes(url, headers=headers, json_body=json_body, timeout=timeout)
+        except TimeoutError as exc:
+            # 走到这里的只有整体预算超时：单次读的超时在 _read_bytes 里已经归一成 AdapterError
+            raise AdapterError(f"上游的流式响应超过 {MAX_STREAM_SECONDS / 60:.0f} 分钟仍未结束：已中止读取。", status_code=504, retryable=True) from exc
+
+    async def _read_bytes(self, url: str, *, headers: Mapping[str, str], json_body: Any, timeout: float) -> tuple[bytes, str]:
+        try:
             async with httpx.AsyncClient(transport=self._transport or _transport, timeout=timeout) as client:
                 async with client.stream("POST", url, headers=headers, json=json_body) as response:
                     if response.is_error:
@@ -281,12 +294,32 @@ class Adapter:
     ) -> None:
         """POST 一个 JSON、逐条读回 SSE（``data: {…}``）；每条交给 ``on_event``。"""
         try:
+            async with asyncio.timeout(MAX_STREAM_SECONDS):
+                await self._read_sse(url, headers=headers, json_body=json_body, on_event=on_event, timeout=timeout)
+        except TimeoutError as exc:
+            raise AdapterError(f"上游的 SSE 响应超过 {MAX_STREAM_SECONDS / 60:.0f} 分钟仍未结束：已中止读取。", status_code=504, retryable=True) from exc
+
+    async def _read_sse(
+        self,
+        url: str,
+        *,
+        headers: Mapping[str, str],
+        json_body: Any,
+        on_event: Callable[[dict[str, Any]], Awaitable[None]],
+        timeout: float,
+    ) -> None:
+        try:
             async with httpx.AsyncClient(transport=self._transport or _transport, timeout=timeout) as client:
                 async with client.stream("POST", url, headers=headers, json=json_body) as response:
                     if response.is_error:
                         await response.aread()
                         raise self._http_error(response)
+                    received = 0
                     async for line in response.aiter_lines():
+                        # 累计量按字节算（解码后的文本再编码回去）：上游异常（停不下来的事件流）不能一段段堆进内存
+                        received += len(line.encode("utf-8", "ignore"))
+                        if received > MAX_STREAM_BYTES:
+                            raise AdapterError(f"上游的 SSE 响应累计超过 {MAX_STREAM_BYTES // 1024 // 1024} MB，不是正常的音频：已中止读取。", status_code=502, retryable=True)
                         if not line.startswith("data:"):
                             continue
                         payload = line[len("data:") :].strip()

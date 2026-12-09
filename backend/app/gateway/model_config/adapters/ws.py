@@ -8,18 +8,35 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
-from app.gateway.model_config.adapters.base import AdapterError, retryable_status
+from app.gateway.model_config.adapters.base import MAX_STREAM_BYTES, AdapterError, retryable_status
 
 MISSING_WEBSOCKETS = "网关里没有安装 websockets，无法使用 WebSocket 传输。"
+
+#: 单条 WebSocket 消息的上限。``max_size=None`` 是「多大都收」，而库要先收齐一整条才交出来：上游异常时一条帧
+#: 就能把内存吃光。累计量由 ``frames`` 管（与 HTTP 流式响应同一个上限）。
+MAX_WS_MESSAGE_BYTES = 16 * 1024 * 1024
 
 
 def connect(url: str, headers: dict[str, str]):
     from websockets.asyncio.client import connect as open_socket
 
-    return open_socket(url, additional_headers=headers, open_timeout=20.0, close_timeout=5.0, max_size=None)
+    return open_socket(url, additional_headers=headers, open_timeout=20.0, close_timeout=5.0, max_size=MAX_WS_MESSAGE_BYTES)
+
+
+async def frames(socket: Any, *, what: str) -> AsyncIterator[Any]:
+    """按帧收 WebSocket 消息；累计收下的字节超过 ``MAX_STREAM_BYTES`` 就中止，不让上游一直往内存里堆。
+
+    单条消息的上限由 ``connect`` 的 ``max_size`` 管；这里管累计量——一条条小帧同样能堆出几个 GB。
+    """
+    received = 0
+    async for message in socket:
+        received += len(message)
+        if received > MAX_STREAM_BYTES:
+            raise AdapterError(f"{what}的 WebSocket 累计收下超过 {MAX_STREAM_BYTES // 1024 // 1024} MB，不是正常的响应：已中止读取。", status_code=502, retryable=True)
+        yield message
 
 
 def ws_url(root: str, path: str) -> str:
@@ -70,4 +87,4 @@ def ws_failure(exc: BaseException, what: str, excerpt: Callable[[str], str]) -> 
     return AdapterError(f"{what}的 WebSocket 会话失败：{type(exc).__name__}: {excerpt(str(exc))}", status_code=502, retryable=True)
 
 
-__all__ = ["MISSING_WEBSOCKETS", "connect", "json_object", "ws_failure", "ws_url"]
+__all__ = ["MAX_WS_MESSAGE_BYTES", "MISSING_WEBSOCKETS", "connect", "frames", "json_object", "ws_failure", "ws_url"]

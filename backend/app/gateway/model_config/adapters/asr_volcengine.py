@@ -27,7 +27,7 @@ from typing import Any
 from app.gateway.model_config.adapters import media
 from app.gateway.model_config.adapters.base import Adapter, AdapterError, AudioInput, EmptyResult, Transcript, Utterance, Word
 from app.gateway.model_config.adapters.registry import register
-from app.gateway.model_config.adapters.ws import connect, json_object, ws_failure, ws_url
+from app.gateway.model_config.adapters.ws import connect, frames, json_object, ws_failure, ws_url
 from app.gateway.model_config.schemas import WS_ASR
 
 PATH = "/api/v3/speech-to-text/realtime"
@@ -221,7 +221,7 @@ class ASRVolcengineAdapter(Adapter):
         raise AdapterError(f"上游在{when}就结束了会话：转写不完整。", status_code=502, retryable=True)
 
     async def _listen(self, socket, state: _Session, closing: asyncio.Event) -> None:
-        async for message in socket:
+        async for message in frames(socket, what="语音识别"):
             event = json_object(message)
             if event is None:
                 # 上游这一路只发 JSON 文本事件：二进制帧、解析不了的帧都不能当没看见
