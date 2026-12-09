@@ -100,7 +100,11 @@ class Search360Adapter(Adapter):
         lists = _candidate_lists(payload)
         if not lists:
             raise AdapterError("搜索响应里找不到结果列表（响应结构与文档不符）。", status_code=502, retryable=True)
-        entries = [entry for entries in lists for entry in entries if isinstance(entry, dict)]
+        candidates = [entry for entries in lists for entry in entries]
+        entries = [entry for entry in candidates if isinstance(entry, dict)]
+        if candidates and not entries:
+            # 列表里有东西、却一条都不是对象：结构与文档不符，不能当成「没搜到」交出去（只有空列表才是空结果）
+            raise AdapterError("搜索结果列表里的条目不是对象（响应结构与文档不符）。", status_code=502, retryable=True)
         if entries and not any(_first(entry, _URL_KEYS) for entry in entries):
             raise AdapterError("搜索结果条目里没有链接字段（响应结构与文档不符）。", status_code=502, retryable=True)
         items = tuple(SearchItem(title=_plain(_first(entry, _TITLE_KEYS)), url=_first(entry, _URL_KEYS), content=_plain(_first(entry, _CONTENT_KEYS))) for entry in entries if _first(entry, _URL_KEYS))
