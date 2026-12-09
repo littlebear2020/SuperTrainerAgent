@@ -26,7 +26,7 @@ from websockets.http11 import Response
 from app.gateway.model_config import adapters
 from app.gateway.model_config.adapters import asr_deepseek, fetch_deepseek, media, ocr_deepseek, search_deepseek, tts_deepseek, ws
 from app.gateway.model_config.adapters import base as adapter_base
-from app.gateway.model_config.adapters.base import AdapterError, AudioInput, DocumentInput, EmptyResult, FetchResult, OcrResult, SearchItem, SearchResult, Speech, Transcript
+from app.gateway.model_config.adapters.base import Adapter, AdapterError, AudioInput, DocumentInput, EmptyResult, FetchResult, OcrResult, SearchItem, SearchResult, Speech, Transcript
 from app.gateway.model_config.materialize import DispatchTarget
 
 KEY = "sk-deepseek-" + pysecrets.token_hex(8)
@@ -290,6 +290,74 @@ async def test_a_transient_error_inside_a_200_reply_is_left_to_the_next_binding(
         await adapter.search("q")
 
     assert exc.value.retryable is retryable
+
+
+#: 四个「HTTP 200 的 body 里回错误对象」的 adapter：同一份口径要在这四家都成立
+_BODY_ERROR_CALLS = [
+    ("json_search", "search", lambda adapter: adapter.search("q")),
+    ("json_fetch", "fetch", lambda adapter: adapter.fetch("https://a.example")),
+    ("multipart_ocr", "ocr", lambda adapter: adapter.recognize(DocumentInput(data=b"x", suffix=".pdf"))),
+    ("multipart_asr", "asr", lambda adapter: adapter.transcribe(AudioInput(data=_wav(0.5), suffix=".wav"))),
+]
+_BODY_ERROR_IDS = ["search", "fetch", "ocr", "asr"]
+
+
+def _body_error_adapter(family: str, capability: str, code: str) -> Adapter:
+    adapter = adapters.lookup(family, "deepseek")
+    assert adapter is not None
+    return adapter(_target(family, capability=capability, upstream_model="x"), transport=_client(lambda request: httpx.Response(200, json={"error": {"code": code, "message": "slow down"}})))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["rate_limit_exceeded", "429", "quota_exceeded", "insufficient_quota", "too_many_requests", "RateLimitError"])
+@pytest.mark.parametrize(("family", "capability", "call"), _BODY_ERROR_CALLS, ids=_BODY_ERROR_IDS)
+async def test_a_rate_limit_inside_a_200_reply_is_left_to_the_next_binding(family: str, capability: str, call, code: str) -> None:
+    """限流走 HTTP 429 时是降级的（``retryable_status``）；上游把同一个限流塞进 200 的 body 时不能反过来当成
+    「换一条绑定也不会好」——换一条绑定（另一个渠道、另一把 key）很可能就没被限。"""
+    adapter = _body_error_adapter(family, capability, code)
+
+    with pytest.raises(AdapterError, match=code) as exc:
+        await call(adapter)
+
+    assert exc.value.retryable is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["invalid_request_error", "content_filter", "invalid_authentication", "permission_denied"])
+@pytest.mark.parametrize(("family", "capability", "call"), _BODY_ERROR_CALLS, ids=_BODY_ERROR_IDS)
+async def test_a_config_error_inside_a_200_reply_still_stops_right_there(family: str, capability: str, call, code: str) -> None:
+    """收敛成一份口径不能顺手放行：请求本身不合法、鉴权、内容审核的问题换一条绑定也不会好。"""
+    adapter = _body_error_adapter(family, capability, code)
+
+    with pytest.raises(AdapterError, match=code) as exc:
+        await call(adapter)
+
+    assert exc.value.retryable is False
+
+
+@pytest.mark.parametrize(
+    ("codes", "retryable"),
+    [
+        (("gateway_timeout_error",), True),
+        (("server_error",), True),
+        (("service_unavailable",), True),
+        (("temporarily_unavailable",), True),
+        (("rate_limit_exceeded",), True),
+        (("429",), True),
+        (("insufficient_quota",), True),
+        (("TOO_MANY_REQUESTS",), True),
+        (("throttled",), True),
+        (("internal_error", "server_error"), True),
+        (("invalid_request_error",), False),
+        (("invalid_request_error", "invalid_session"), False),
+        (("invalid_authentication",), False),
+        (("content_filter",), False),
+        (("", None), False),
+    ],
+)
+def test_one_shared_set_decides_which_error_codes_degrade(codes: tuple, retryable: bool) -> None:
+    """口径只有一份（``base.TRANSIENT_ERROR_MARKERS``）：超时、服务端临时故障、限流与额度降级，其余不降级。"""
+    assert adapter_base.transient_error_code(*codes) is retryable
 
 
 # ---------------------------------------------------------------------------

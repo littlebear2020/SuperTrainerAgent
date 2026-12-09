@@ -43,8 +43,6 @@ _MIME: dict[str, str] = {
 #: 版面模式的标记（``｜`` 是全角竖线；也认半角形态）：``<｜ref｜>文字<｜/ref｜><｜box｜>[[坐标]]<｜/box｜>``
 _REF = re.compile(r"<[｜|]ref[｜|]>(.*?)<[｜|]/ref[｜|]>", re.S)
 _BOX = re.compile(r"<[｜|]box[｜|]>\[\[.*?\]\]<[｜|]/box[｜|]>", re.S)
-#: 错误码里带这些字的是临时故障（如 ``gateway_timeout_error``）
-_TRANSIENT_CODES = ("timeout", "server_error", "unavailable", "temporar")
 _TRUNCATED_NOTE = "\n\n（本页输出达到上限，内容不完整）"
 
 
@@ -76,7 +74,7 @@ class OcrDeepSeekAdapter(DeepSeekToolsAdapter):
             raise AdapterError("文档识别的响应不是 JSON 对象。", status_code=502, retryable=True)
         error = payload.get("error")
         if isinstance(error, dict):
-            raise self._error_object("文档识别", error, transient=_TRANSIENT_CODES)
+            raise self._error_object("文档识别", error)
         pages = payload.get("pages")
         if not isinstance(pages, list):
             raise AdapterError("文档识别的响应里没有页列表（响应结构与文档不符）。", status_code=502, retryable=True)
