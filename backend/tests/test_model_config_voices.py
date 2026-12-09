@@ -17,6 +17,7 @@ adapter 用桩，上游一个请求都不发；测试里的密钥值都是现场
 from __future__ import annotations
 
 import json
+import logging
 import secrets as pysecrets
 import typing
 from pathlib import Path
@@ -316,6 +317,31 @@ async def test_concurrency_and_pricing_key_come_from_the_binding(store: ModelCon
     assert vg_service._tts_concurrency("qihu:zh_female_a") == 3
     assert vg_service._tts_concurrency("doubao:zh_female_vv_uranus_bigtts") == 3
     assert vg_service._tts_concurrency("vt_abc123") == 5
+
+
+@pytest.mark.asyncio
+async def test_concurrency_raised_above_the_default_tier_warns_but_is_not_capped(store: ModelConfigStore, seeded: AppConfig, clock_app: FastAPI, caplog: pytest.LogCaptureFixture) -> None:
+    """调高并发档位不拦（schema ``le=10``；DeepSeek 官方每账号 50 并发，拦掉会把合法档位挡在外面），但消费它的地方要留痕。
+
+    付费云 TTS 有限流：高过上游档位会持续 429，而音色属于渠道、不换第二条绑定，同一条最多试 3 次后配音直接失败。
+    默认档与往下调不告警——否则每个任务都刷一条没用的告警。
+    """
+    await _tts_binding(store, "默认档", speaker="zh_female_a")
+    await _tts_binding(store, "两并发", speaker="zh_female_b", params={"concurrency": 2}, priority=2)
+    await _tts_binding(store, "五并发", speaker="zh_female_c", params={"concurrency": 5}, priority=3)
+    await _start(seeded, clock_app)
+
+    def _warnings() -> list[str]:
+        return [record.getMessage() for record in caplog.records if record.name == "app.gateway.model_config.tts_bridge" and record.levelno >= logging.WARNING]
+
+    with caplog.at_level(logging.WARNING, logger="app.gateway.model_config.tts_bridge"):
+        assert tts_bridge.channel_voice_concurrency("qihu:zh_female_a") == 3
+        assert tts_bridge.channel_voice_concurrency("qihu:zh_female_b") == 2
+        assert _warnings() == [], "默认档与往下调不告警"
+        assert tts_bridge.channel_voice_concurrency("qihu:zh_female_c") == 5, "调高不拦：上游档位够宽时这是合法配置"
+        messages = _warnings()
+    assert len(messages) == 1, "高过默认档位要说一声"
+    assert "qihu:zh_female_c" in messages[0] and "5" in messages[0], "告警里要能认出是哪条绑定、调的多少"
 
 
 def test_cost_estimate_resolves_the_tts_price_by_binding_and_never_falls_into_a_real_channel(monkeypatch: pytest.MonkeyPatch) -> None:

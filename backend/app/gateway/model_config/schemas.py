@@ -227,19 +227,27 @@ class VideoProviderParams(ParamsModel):
     resolution: str | None = Field(default=None, description="分辨率；留空用 provider 默认", max_length=16)
 
 
+#: TTS 绑定并发档位的硬上限：两个 TTS 参数模型与 ``tts_bridge`` 的钳位共用这一个数，
+#: 免得表单能填的上限和运行时真正生效的上限各走各的。
+MAX_TTS_CONCURRENCY = 10
+#: 并发档位的说明（两个 TTS 参数模型共用）：表单里就是这一行的提示，管理员调高之前该看到后果。
+_TTS_CONCURRENCY_DESCRIPTION = "该渠道的并发上限（1–10）；留空用 3。高过上游限流档位会持续 429，而音色属于渠道、不换第二条绑定，配音会直接失败——只在确认上游档位够宽时调高"
+
+
 class TTSVoiceParams(ParamsModel):
     """TTS 绑定 = 一个音色：``upstream_model`` 是该渠道的音色 id，这里是音色的属性。
 
     ``speed_ratio`` 只是展示属性（任务上的语速才是生效的那个）。``model`` 是合成模型——音色是挂在
     模型下面的，绑定的上游模型位给了音色，模型只能放这里；留空用该预设的默认模型。
-    ``concurrency`` 是这条渠道的并发上限（限流档位）：付费云 TTS 默认按 3 并发，渠道限流更严时往下调。
+    ``concurrency`` 是这条渠道的并发上限（限流档位）：付费云 TTS 默认按 3 并发，渠道限流更严时往下调；
+    上游档位更宽时可以往上调到 ``MAX_TTS_CONCURRENCY``，调高时 ``tts_bridge`` 会告警一条。
     """
 
     locale: str = Field(default="zh-CN", description="语种区域", max_length=16)
     gender: Literal["male", "female"] = Field(description="性别")
     speed_ratio: float = Field(default=1.0, ge=0.5, le=2.0, description="语速倍率")
     model: str | None = Field(default=None, description="合成模型 id（如 volcengine/seed-tts-2.0）；留空用该预设的默认模型", max_length=128)
-    concurrency: int | None = Field(default=None, ge=1, le=10, description="该渠道的并发上限；留空用 3")
+    concurrency: int | None = Field(default=None, ge=1, le=MAX_TTS_CONCURRENCY, description=_TTS_CONCURRENCY_DESCRIPTION)
 
 
 class FreeParams(ParamsModel):
@@ -277,12 +285,12 @@ class TTSDeepSeekVoiceParams(ParamsModel):
     """DeepSeek 语音合成 = 一个音色：``upstream_model`` 是音色 id（``stella`` / ``tide``）。
 
     这条上游没有语速参数，也没有合成模型可选，所以不像 ``TTSVoiceParams`` 那样带 ``speed_ratio`` / ``model``。
-    ``concurrency`` 是这条渠道的并发上限（官方每账号 50 并发，付费云 TTS 仍按 3 起步）。
+    ``concurrency`` 是这条渠道的并发上限（官方每账号 50 并发，付费云 TTS 仍按 3 起步，上限 ``MAX_TTS_CONCURRENCY``）。
     """
 
     locale: str = Field(default="zh-CN", description="语种区域", max_length=16)
     gender: Literal["male", "female"] = Field(description="性别")
-    concurrency: int | None = Field(default=None, ge=1, le=10, description="该渠道的并发上限；留空用 3")
+    concurrency: int | None = Field(default=None, ge=1, le=MAX_TTS_CONCURRENCY, description=_TTS_CONCURRENCY_DESCRIPTION)
     transport: Literal["rest", "ws"] = Field(default="rest", description="HTTP 流式（rest，默认）/ WebSocket（ws：有显式的结束事件；经代理出网时流式响应被掐断的话换它）")
 
 
