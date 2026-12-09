@@ -1,6 +1,6 @@
 # model-config 遗留缺陷核实与修复（Trae 评审）changelog
 
-> **状态**：**已执行**——27 笔改动 commit 落在分支 `model-config-hardening-findings`（基点 `71373401` = origin/main），PR #113：Trae 评审 22 条逐条处置 21 笔（另 1 笔是 backlog 登记），AI 评审第 1 轮 4 条 3 笔，第 2 轮 7 条修 2 条 2 笔（另 5 条 low 登记 backlog），第 3 轮 5 条修 1 条 1 笔（2 条 medium 核实不成立、2 条 low 登记 backlog）。评审 brief：Trae「核实并修复 model-config 的遗留缺陷」；被评审的批次见 `changelog-2026-12-08-model-config.md` 与 `docs/plans/2026-12-08-model-config-plan.md`。**未部署**；付费调用 0 笔；live 用例仍是 `RUN_LIVE=1` opt-in，本批没有触发。
+> **状态**：**已执行**——27 笔改动 commit 落在分支 `model-config-hardening-findings`（基点 `71373401` = origin/main），PR #113：Trae 评审 22 条逐条处置 21 笔（另 1 笔是 backlog 登记），AI 评审第 1 轮 4 条 3 笔，第 2 轮 7 条修 2 条 2 笔（另 5 条 low 登记 backlog），第 3 轮 5 条修 1 条 1 笔（2 条 medium 核实不成立、2 条 low 登记 backlog），第 4 轮 8 条全 low 登记 backlog。评审 brief：Trae「核实并修复 model-config 的遗留缺陷」；被评审的批次见 `changelog-2026-12-08-model-config.md` 与 `docs/plans/2026-12-08-model-config-plan.md`。**未部署**；付费调用 0 笔；live 用例仍是 `RUN_LIVE=1` opt-in，本批没有触发。
 > **TL;DR**：
 > - 做了什么：逐条核实 22 条评审意见——18 条成立已修（P2-17 只更正文档、无行为变更）、2 条部分成立已修（P2-16 / P2-19）、2 条按用户口径不修（P1-11 触 ViMax、P2-18 触声音分身）。每条独立 commit，先写会红的用例再改实现；另按 brief §5 更正原 changelog 与计划里「并发保存 → 第二个 409」的说法，10 条范围外发现登记 `docs/findings-backlog.md`。
 > - 关键决策：乐观锁改成条件更新（原子认领版本，认领不到即 409）；渠道停用保持「其下绑定不生效」的派生语义，不逐条改 `enabled` 位；PATCH 的非空字段在 schema 层拒绝显式 null；200 body 里的限流码与 HTTP 429 共用一份大小写不敏感的标记集合；TTS 并发上限取「告警」而不压到 3；必然 422 的渠道探活按钮隐藏而非禁用；定价面板读失败时有数据就保留表格与未保存的修改、只停用整表保存（AI 评审第 1 轮改掉了最初的「错误优先」）；seed 持续失败时按 30 秒退避重试、版本戳变了立刻试（AI 评审第 2 轮）；SSE 行缓冲改成攒片段、只在新解码的那一块里找换行（AI 评审第 3 轮）。
@@ -81,6 +81,21 @@
 - **`base.py:368`**：`asyncio.timeout` 只在它自己的 `__aexit__` 里把 `CancelledError` 转成 `TimeoutError`，而那个 `async with` 在 `_stream_sse`（`:312`）/ `_stream_bytes`（`:272`）里、位于 `_read_sse` / `_read_bytes` 的 try **之外**——预算到点时在 `_read_sse` 里飞的是 `CancelledError`，内层 `except (httpx.TimeoutException, TimeoutError)` 接不到。即使此刻正卡在网络读里也一样：httpcore 的 anyio 后端把读包在 `anyio.fail_after(timeout)` 里，anyio 的 `CancelScope.__exit__` 只吞自己发起的取消（`_cancel_called` 且 `is_anyio_cancellation`），`fail_after` 也只在 `cancelled_caught and now >= deadline` 时才抛 `TimeoutError`，外来取消原样穿过。外层预算分支不是死代码，有现成用例在跑：`test_model_config_adapters_360.py:648`（SSE）与 `test_model_config_adapters_deepseek.py:825`（`_stream_bytes`）都断言消息里的「分钟」与 `(retryable, status_code) == (True, 504)`。另外本栈的传输层超时到不了内层的 `TimeoutError`（httpcore 把 anyio 的内建 `TimeoutError` 映射成 `ConnectTimeout` / `ReadTimeout` / `WriteTimeout`，httpx 再包成 `httpx.TimeoutException` 子类），所以评审建议的「内层只捕获 `httpx.TimeoutException`」在这里没有行为差异，也就没有改。
 - **`console-capabilities-panel.tsx:400`**：`draft` 是 `useState` 的值（`:169`），更新一律不可变——`setDraft((prev) => ({ ...prev, ...patch }))`（`:200-201`）或整对象替换（`:229` / `:239`）。`handleSubmit` 闭包捕获的是点击那一刻那次渲染的 `draft` 绑定，两次 `await` 之后读到的仍是同一个对象；另开表单产生的是新一次渲染里的新绑定，够不到在途这条链。所以 `:398` 的 `draft.systemDefault` 与 `:290-303` 的 `editable` 一样是提交时的快照，不存在「按另一张草稿的默认位提交」的路径。
 
+第 4 轮 8 条（全部 low：maintainability ×7、bug ×1），按 AGENTS.md「第 3 轮起仅 `high` 必修；`low` 默认不修、批量记 backlog」全部登记，不改代码。4 条是第 2、3 轮已登记项的复述（在 backlog 条目里标注了再次提出），4 条是新的：
+
+| 严重度 | 位置 | 问题 | 处置 |
+|---|---|---|---|
+| low | `tts_bridge.py:96-97` | 并发档位告警每次调用都打（第 3 轮已登记） | 不修 → backlog |
+| low | `admin_model_config.py:123-128` | `CredentialPatch` 没继承 `_PatchBody`，显式 null 不 422 而是被当成「没传」 | 不修 → backlog |
+| low | `dispatch.py:86-87` | 兜底把 `call` 自身的编程错误也翻成可降级（第 2 轮已登记；异常链已由 `exc_info=True` 留在日志里） | 不修 → backlog |
+| low | `store.py:392-394` | `_claim_version` 与 `_touch` 的隐式耦合（第 2 轮已登记；建议的 `row.version = version + 1` 会多跳一格版本） | 不修 → backlog |
+| low | `console-pricing-panel.tsx:109-111` | 名册错误横幅与 `refetchErrorBanner` 重复（第 3 轮已登记） | 不修 → backlog |
+| low | `console-channels-panel.tsx:425-437` | 凭据 `onSuccess` 在会话号不匹配时跳过清空密钥草稿（评审给的改法与现状行为等价） | 不修 → backlog |
+| low | `console-channels-panel.tsx:988-990` | 表单元数据未返回时探活按钮先消失（评审说的「读取失败时渠道照常渲染」不成立：失败时整面板走 `mc-forms-error`） | 不修 → backlog（按核实后的口径登记） |
+| low | `console-pricing-panel.tsx:104-108` | `refetchErrorBanner` 定义在两组 `useState` 之间 | 不修 → backlog |
+
+第 4 轮时 PR 侧 CI 全绿：quick-checks / perf-budgets / lint-frontend / frontend-unit-tests / backend-unit-tests（4m15s）/ e2e-tests（11m18s）/ review（9m58s）。
+
 ## 文档更正（brief §5）
 
 - 原 changelog「与计划的偏差」与计划验证清单里的「两个管理员并发保存 → 第二个 409」各加一段 2026-12-09 更正（`06a2c973`）：本批用例是先后发两次带同一份旧 `version` 的 PATCH，只对顺序保存成立；真并发当时两边都 200，已由 P0-1 修成条件更新。
@@ -101,7 +116,7 @@
 
 ## 范围外发现
 
-18 条已登记 `docs/findings-backlog.md`（`78eed845` 10 条 + AI 评审第 2 轮 5 条 low + 第 3 轮 2 条 low + 本地全量跑测暴露的 1 条测试隔离问题；第 2 轮那条 `_read_sse` O(n²) 已在第 3 轮修掉，条目标了 `[x]`），按 brief 不顺手改：ViMax 成本预估、声音分身试听缓存、`deerflow_pg_schema` 死配置、`skill_env_exports` 的界面文案与沙箱注释、探活审计行缺币种列、其余面板卸载后丢 toast 的写操作、回退目标未校验渠道启用、TTS WebSocket `finish` 限流码、密钥名守卫对 `OAuth` 这类以 auth 结尾的误伤、泛化的 `integrity_conflict`；第 2 轮：`authorization_url` 误伤、`_read_sse` 的 O(n²) 拼接（已修）、行内按钮周期性禁用、分发层兜底一律可降级、`_claim_version` 与 `_touch` 的隐式耦合；第 3 轮：并发档位告警每次合成都打、名册错误横幅 JSX 重复；测试隔离：`test_empty_environment_does_not_warn` 依赖同进程里先跑过哪些测试（`app/gateway/app.py:58` import 时 `logging.basicConfig(level=INFO)`）。
+22 条已登记 `docs/findings-backlog.md`（`78eed845` 10 条 + AI 评审第 2 轮 5 条 low + 第 3 轮 2 条 low + 第 4 轮 4 条新 low + 本地全量跑测暴露的 1 条测试隔离问题；第 2 轮那条 `_read_sse` O(n²) 已在第 3 轮修掉，条目标了 `[x]`），按 brief 不顺手改：ViMax 成本预估、声音分身试听缓存、`deerflow_pg_schema` 死配置、`skill_env_exports` 的界面文案与沙箱注释、探活审计行缺币种列、其余面板卸载后丢 toast 的写操作、回退目标未校验渠道启用、TTS WebSocket `finish` 限流码、密钥名守卫对 `OAuth` 这类以 auth 结尾的误伤、泛化的 `integrity_conflict`；第 2 轮：`authorization_url` 误伤、`_read_sse` 的 O(n²) 拼接（已修）、行内按钮周期性禁用、分发层兜底一律可降级、`_claim_version` 与 `_touch` 的隐式耦合；第 3 轮：并发档位告警每次合成都打、名册错误横幅 JSX 重复；第 4 轮：`CredentialPatch` 的显式 null、凭据 `onSuccess` 清空草稿、表单元数据未返回时探活按钮消失、helper 夹在 hook 调用之间；测试隔离：`test_empty_environment_does_not_warn` 依赖同进程里先跑过哪些测试（`app/gateway/app.py:58` import 时 `logging.basicConfig(level=INFO)`）。
 
 ## 验收记录
 
