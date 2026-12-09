@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import codecs
 import json
 import mimetypes
 import time
@@ -329,22 +330,39 @@ class Adapter:
                         await response.aread()
                         raise self._http_error(response)
                     received = 0
-                    async for line in response.aiter_lines():
-                        # 累计量按字节算（解码后的文本再编码回去）：上游异常（停不下来的事件流）不能一段段堆进内存
-                        received += len(line.encode("utf-8", "ignore"))
-                        if received > MAX_STREAM_BYTES:
-                            raise AdapterError(f"上游的 SSE 响应累计超过 {MAX_STREAM_BYTES // 1024 // 1024} MB，不是正常的音频：已中止读取。", status_code=502, retryable=True)
+
+                    async def deliver(line: str) -> None:
                         if not line.startswith("data:"):
-                            continue
+                            return
                         payload = line[len("data:") :].strip()
                         if not payload or payload == "[DONE]":
-                            continue
+                            return
                         try:
                             event = json.loads(payload)
                         except ValueError:
-                            continue
+                            return
                         if isinstance(event, dict):
                             await on_event(event)
+
+                    # 累计量按原始字节算，并且逐块检查：上游异常（停不下来的事件流）不能一段段堆进内存。按行交出的话，
+                    # 没有换行的流会一直堆在行缓冲里，计数那一步永远等不到。
+                    decoder = codecs.getincrementaldecoder(response.encoding or "utf-8")(errors="replace")
+                    pending = ""
+                    async for chunk in response.aiter_bytes():
+                        received += len(chunk)
+                        if received > MAX_STREAM_BYTES:
+                            raise AdapterError(f"上游的 SSE 响应累计超过 {MAX_STREAM_BYTES // 1024 // 1024} MB，不是正常的音频：已中止读取。", status_code=502, retryable=True)
+                        pending += decoder.decode(chunk)
+                        if "\n" not in pending and "\r" not in pending:
+                            continue
+                        # SSE 的行尾可以是 \n、\r\n 或 \r：统一成 \n 再切，切出来的空行无所谓（只有 data: 开头的行算数）
+                        lines = pending.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+                        pending = lines.pop()
+                        for line in lines:
+                            await deliver(line)
+                    if pending:
+                        # 流尾那一行可以没有换行符
+                        await deliver(pending)
         except AdapterError:
             raise
         except (httpx.TimeoutException, TimeoutError) as exc:
