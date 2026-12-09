@@ -681,6 +681,56 @@ PR 先开 draft，转正式之前请一个只读的评审方按接口契约、�
 
 **CI 上偶发的并发用例**：`tests/test_lead_agent_prompt.py::test_clear_cache_does_not_spawn_parallel_refresh_workers`（`assert 2 == 1`，其余 `11941 passed`）。它测的是 lead agent 技能缓存的刷新线程，与 model-config 没有交集；同 PR 前两个 head 与本地多次全量都过。读了一遍刷新逻辑（`deerflow/agents/lead_agent/prompt.py`）：刷新线程在缓存失效后会循环续命，上一个用例留下的线程可能和本用例撞在一起——记进 backlog。
 
+## 批次 4：豆包 adapter（网页搜索 / 网页解析 / 实时语音识别）+ 收尾
+
+> 分支 `model-config-4-volcengine`（从 main `75bddef4` 开出）。进行中。
+
+### 做法
+
+- **协议族与组合**：豆包实时识别落在能力表里已有的 `ws_asr`（WebSocket realtime 语音识别）下，预设沿用 `volcengine`（语音控制台那把 API Key，握手头 `X-Api-Key`，主机与 openspeech TTS 相同）——同一条火山渠道上既能建音色绑定也能建识别绑定。网页搜索与网页解析用新预设 `volcengine_search`（豆包搜索控制台的 Bearer Key，建议 env `VOLCENGINE_SEARCH_API_KEY`），挂在已有的 `json_search` / `json_fetch` 两个协议族下。三个组合各带价目键（`doubao_search` / `doubao_fetch` / `doubao_asr`），都是标签型（`model_is_label=True`：没有模型档位，「上游模型」一栏只是显示名）。至此能力表里声明的协议族全部登记了组合，没有「选得到却建不了」的协议族。
+- **参数 schema**：`SearchVolcengineParams`（条数上限、只要带正文的条目、内容格式、站点过滤、查询改写）、`ASRVolcengineParams`（发包节奏、延迟档、字词时间戳开关、断句静音时长）。站点过滤是一个逗号分隔的字符串而不是数组——控制台的参数表单只认标量与枚举。
+- **公共底座**：
+  - `adapters/ws.py`（新）：WebSocket 传输共用的连接（按需 import `websockets`）、拼地址、文本帧里的 JSON 对象、把库里的异常翻成 `AdapterError`。DeepSeek 语音合成的 WS 传输改用它（行为不变，少一份重复的异常归一）；拼地址处校验 scheme，PR #108 第 3 轮那条 `low` 在这里兑现。
+  - `adapters/volcengine_base.py`（新）：搜索 / 解析共用的 Bearer 头与 `ResponseMetadata.Error` 信封（业务错误走 HTTP 200）。
+  - `adapters/media.py`：`pcm16_mono`（按 WAV 头里的实际偏移取出原始 PCM 与采样率）、`to_pcm16_wav(max_seconds=…)`（归一输出的封顶跟着渠道的上限走）。
+- **三个 adapter**：
+  - `search_volcengine.py`：`POST /search_api/web_search`。`Query` 1–100 字符（超了在发请求之前拦下、交给下一条绑定——各搜索渠道的上限并不相同）；`Count` = 调用方要的条数与绑定上的上限取小、再夹进 1–50；强制 `Filter.NeedUrl`（滤掉没有落地页的卡片）；条目内容取 `Summary`（上游注明推荐给大模型场景），没有再退 `Snippet`；`content_format` 要 markdown 时取正文。回空列表是空结果、不换绑定（与 360 智搜、DeepSeek 同口径，决定 67）。
+  - `fetch_volcengine.py`：`POST /search_api/fetch`。只解析静态内容、不执行 JavaScript；正文是纯文本（不是 Markdown），标题以一级标题放在前面，4096 字符上限。三种结果分开看：接口错误（`ResponseMetadata.Error`）、目标网页异常（`Data.StatusCode` ≥ 400：404 / 429 / 5xx 交给下一条绑定，403 / 401 / 410 不换）、访问成功却没有正文（`EmptyResult`，按一页记账，交给下一条绑定）。
+  - `asr_volcengine.py`：`wss://openspeech.bytedance.com/api/v3/speech-to-text/realtime`。整段录音当成一路实时音频推给上游：建会话 → 100 毫秒一包发 base64 的原始 PCM → 关会话，收到 `session.closed` 才算完。本来就是单声道 16 位 PCM WAV（8000–48000 Hz 的七个档）的原样发，别的（mp3 / 视频 / 立体声 / 不在表里的采样率）先归一成 16 kHz。按音频时长计费（`usage.audio_duration_ms`），上游没报就按送出去那段音频的时长。时间戳默认按句（`speech_started` / `speech_stopped` 给的音频位置）。
+- **探活**：`ws_asr` 登记探针，送的也是 200 毫秒静音——会话正常收尾就算调通，按 200 毫秒估花费；审计里记的是真正连的 ws 地址。至此除了自己写账本的 `openspeech_tts`，每个 adapter 家族都有探针（有用例守着这条完整性）。
+- **沙箱宿主密钥白名单**补 `ASR_360_API_KEY`（计划「差集核对增补」的一行）：video-dl 技能声明了这个 required secret，渠道凭据可以导出成它；白名单里没有它时这项导出是死配置。
+- **前端**：成本页的 provider 显示名补三个键（豆包搜索 / 豆包网页解析 / 豆包实时识别）。表单是 schema 驱动的，新预设、新组合、新参数不用改前端代码。
+- **opt-in live 用例**：`tests/test_model_config_live_volcengine.py`（`RUN_LIVE=1` + 两把 Key 的 env 名），本机没有凭据、未执行。
+- **文档**：`backend/docs/BACKEND_MODULE_NOTES.md` 补 model_config 模块（计划清单原文写 `docs/…`，实际路径在 `backend/docs/`）。
+
+### 计划未覆盖的实现决定
+
+68. **实时识别挂在既有预设 `volcengine` 下，不另立预设**：同一类 API Key（握手头 `X-Api-Key`）、同一个主机。豆包搜索是另一个控制台、另一把 Bearer Key，另立预设 `volcengine_search`，两把 Key 不通用（渠道表单里的建议 env 名各自指向正确的那个）。
+69. **默认按音频时钟发包（`send_mode: realtime`），连发是可选项**：上游文档建议按实时节奏连续发送，官方的本地文件示例也是按音频时钟发包。代价是一段录音要等满它的全长：超过 15 分钟的录音在发请求之前按「这条渠道的上限」抛出（413，交给下一条绑定）。`fast` 受连接背压约束地连发，上限放到 60 分钟，但**连发有没有被上游完整处理没有实测过**——不设为默认。
+70. **任何 `error` 事件都让这次调用失败**：上游说 error 之后会话还能继续（官方示例也继续），但被拒的那一包音频就丢了——不带着缺口交转写。`server_error` 类可换绑定，其余（参数、额度）不换。
+71. **只有 `session.closed` 才算成功**：定稿文字到了不算——音频发完后等上游收尾（60 秒）；连接先断、上游提前关会话、出现认不出的帧（不是 JSON 对象的文本帧、二进制帧）都按「转写不完整」失败。
+72. **时间戳默认按句**：计划风险项写「未写词级时间戳」；现行文档有 `show_words_timestamps`，做成绑定参数（默认关），**没有实测过**，上游没给时回落到句级。
+73. **整个会话有一份时间预算**：建会话 30 秒 + 收尾 60 秒 + 音频时长（连发模式按四分之一）+ 10 秒余量。单次发包没有独立超时——卡死的发送只能靠这份预算兜住。
+74. **搜索 / 解析的业务错误走 HTTP 200，按错误码决定换不换绑定**：10500 内部错误、10502 抓取失败、700429 并发超限可换；参数、权限、额度、套餐类不换。目标网页自己的状态码（`Data.StatusCode`）与接口错误分开看：404 交给下一条绑定（换 Reader 可能就读得到），403 是目标站拒绝访问，不绕。
+75. **站点过滤是逗号分隔的一个字符串**：控制台的参数表单只认标量与枚举（数组只支持带枚举的多选），字符串数组只能当裸 JSON 编辑。
+76. **归一化的封顶跟着渠道的上限走**：`to_pcm16_wav` 原先固定封顶 125 秒（DeepSeek 识别的上限）；豆包连发模式是一小时，不放宽的话长录音会被悄悄截掉一截。到了封顶值的录音原样比它长——时长校验用的是「≥ 上限也拦」，正好接得住。
+
+### 与计划的偏差
+
+- 计划清单写实时识别「音频 Base64 分包 20–100ms，段级时间戳」：分包取上限 100 毫秒；时间戳默认按句，字级是绑定参数（且没有实测过）。
+- 网页解析的标题处理（以一级标题放在正文前面）计划没写——与 DeepSeek 抓取同一个形状，给模型读的时候有个标题。
+- 方舟内置联网搜索、录音文件识别异步版都没有接，按计划记 backlog。
+
+### RED 清单（批次 4）
+
+- adapter 用例首跑在收集期就红（模块尚不存在）；登记层的用例先红在 `ImportError: cannot import name 'ASRVolcengineParams'`（`-x` 停在第一个失败，其余文件的红由变异测试逐条验证）；前端先红在 `AssertionError: doubao_search: expected 'doubao_search' not to be 'doubao_search'`。
+- **测试抓到两个真缺陷**（都在 `asr_volcengine.py` 的地址拼接上）：① 管理员照文档把带路径的完整地址填成端点时，`https://…/realtime` 被原样返回、没有升成 `wss://`；② 填的是完整的 `wss://` 地址时反而被当成配置错误。改成主机与路径分开处理：带路径的先去掉路径再升 scheme，已经是 `ws://` / `wss://` 的原样用。
+- **设计变异点时抓到 5 处测试观察不到的行为**，先补断言再跑变异：分包节奏只量了总时长（逐包去掉按音频时钟的等待之后总时长不变——现在断言第 N 包在录音里第 N×100 毫秒的位置才发、最后一包的时长走完才请求收尾）；乱帧只断言了「502 可换绑定」（把不是 JSON 的帧当成空事件之后结果一样——现在断言具体原因）；接收侧提前结束时没有断言「不再往上发音频」；`pcm16_mono` 的数据偏移（真 ffmpeg 的用例只断言了长度，按固定 44 字节切长度不变——现在用一份带 `LIST` 块的样本断言取出的就是原始 PCM）；归一化的 `-t` 参数（原先只有打桩的用例——现在断言封顶值进了 ffmpeg 的参数）。
+- 写用例时自己的几处错（实现没错，改的是用例）：静音的会话没包 `EmptyResult`（三处）、strip 之后的搜索词数错了长度、把「绑定上限 500、调用方要 5 条」写成了期望 50 条（条数是两者取小）、把 `"show_words_timestamps": "yes"` 当成会被拒（pydantic 宽松模式接受）、`LIST` 块样本的声明长度写错（10，实际 14）、base64 解了两遍。
+- 陈旧断言两条：`test_forms_export_schema_and_enums` 拿 `ws_asr` 当「未登记 adapter 的协议族」的例子、`test_family_availability_follows_registered_combos` 断言 `ws_asr` 对前端不可建——批次 4 把能力表里最后一个协议族接上了，两条都改成「没有选得到却建不了的协议族」。
+- **变异测试首轮 107 处里 7 处存活**，逐条看过都是测试缺口，补了 6 条用例后复跑全杀：网页解析「正文自己以标题开头时不重复加标题」；二进制帧里装着合法 JSON 也要按「认不出的帧」处理（`json.loads` 本身收 bytes，不带类型判断就会把二进制帧当事件）；上游在建会话的确认之前就回 `session.failed`（要报上游给的原因，不是「等了 30 秒没确认」）；发包途中上游回 `error`（要当场停发，不能把整段录音的时长干等完）；`completed` 事件的 `transcript` 为空（不塞空行）；截断的 WAV 只按实际在的字节算时长；豆包抓取进成本账本。
+- 随「发包途中出错」那条用例做了一处实现调整：「接收侧是否已结束」的检查原先在等音频时钟**之前**，等完还会再多发一包——挪到每一包发出之前。
+
 ## 验收记录
 
 定向套件（`cd backend && CI=true PYTHONPATH=. uv run --no-sync pytest <文件> -q -p no:cacheprovider`）：
@@ -894,7 +944,18 @@ PR 先开 draft，转正式之前请一个只读的评审方按接口契约、�
 - 第二个 head `f4c528dd` 的 PR 侧 CI（第 2 轮处置前）→ 七项全 pass、可合并
 - 第三个 head `57a530e6` 的 PR 侧 CI（第 3 轮处置前）→ `backend-unit-tests` 第一次 `1 failed, 11941 passed, 105 skipped`：红的是 `tests/test_lead_agent_prompt.py::test_clear_cache_does_not_spawn_parallel_refresh_workers`（`assert 2 == 1`），与本次改动无关；`gh run rerun --failed` 后七项全 pass、可合并
 
-付费调用 → 0 笔（1a、1b、2、3 都是）
+**批次 4**（分支 `model-config-4-volcengine`，从 main `75bddef4` 开出，2026-12-09）
+
+- 后端定向（17 个文件合跑）→ `731 passed, 1 skipped, 1 warning`：`test_model_config_adapters_volcengine.py` 121、`test_model_config_adapters_deepseek.py` 116、`test_model_config_adapters_360.py` 91、`test_admin_model_config_router.py` 75、`test_model_config_probing.py` 59、`test_model_config_store.py` 43、`test_model_config_capabilities.py` 40、`test_model_config_schemas.py` 29、`test_model_config_voices.py` 29、`test_model_config_dispatch.py` 27、`test_model_config_materialize.py` 26、`test_model_config_tools.py` 26、`test_bash_secret_injection.py` 25、`test_model_config_registry_clock.py` 16、`test_model_config_media_types.py` 7、`test_model_config_run_e2e.py` 1；那 1 条 skipped 是 live 用例文件的模块级跳过（warning 是 langgraph 既有的弃用提示）
+- 行为级 → 真跑本机 ffmpeg 的归一化用例（`test_other_containers_are_normalised_to_16khz_pcm_first`：mp3 → 16 kHz 单声道 PCM → 分包）；探活用例经真实路由 `POST /api/admin/capability-bindings/{id}/probe`，上游是 `httpx.MockTransport`（实时识别那两条的 WebSocket 是打桩的）；发包节奏用例按真实时钟断言（0.4 秒的录音：第 N 包在录音里第 N×100 毫秒的位置才发、最后一包的时长走完才请求收尾）
+- 变异核查（`/tmp/mc-b4/mutate6.py`）→ 首轮 `100 killed, 7 survived`；7 处存活都是测试缺口，补 6 条用例并做一处实现调整后复跑（7 处 + 相邻 6 处）`13 killed, 0 survived`——合计 107 处全部被杀
+- 逐笔可二分：六个提交各自单独检出跑 model-config 相关套件——`51ed4500`（WS 公共件，用通配选当时存在的 19 个文件）`679 passed, 2 skipped`、`5dbd398b`（三个 adapter）`712 passed`、`6b785271`（登记与探活）`730 passed`、`ea0e5757`（沙箱白名单）`731 passed`、`35bc6423`（前端）`731 passed`、`690e9ae1`（live 用例）`731 passed`
+- 后端全量 `cd backend && make test` → `12081 passed, 108 skipped, 635 warnings in 85.73s (0:01:25)`，退出码 0（比批次 3 合入时多 141 条 passed、1 条 skipped）
+- 根 `make check` → 退出码 0：`All checks passed!` + `1450 files already formatted`、eslint `✖ 120 problems (0 errors, 120 warnings)`、prettier clean、knip 无未用导出（只有既有的 1 条 `.css knip.json` 配置提示）、`i18n key 存活检测通过：948 个叶子全活。`、`OK 仓库治理约定全过`
+- `cd frontend && pnpm check` → `✖ 120 problems (0 errors, 120 warnings)` + `All matched files use Prettier code style!`（tsc 无输出）
+- 前端全量 `cd frontend && pnpm exec vitest run` → `Test Files 337 passed (337)` / `Tests 2844 passed (2844)`
+
+付费调用 → 0 笔（1a、1b、2、3、4 都是）
 
 ## 未验证 / 待部署验证
 
@@ -947,6 +1008,23 @@ PR 先开 draft，转正式之前请一个只读的评审方按接口契约、�
 
   跑完把 JUnit 属性里的上游回报（识别文本、音频字节数、静音行为）回填到这一节。
 
+**批次 4**
+
+- **三个 adapter 都只在 `httpx.MockTransport` 与打桩的 WebSocket 上验过**（本机没有豆包凭据）：请求构造与响应解析是照官方文档与官方的本地文件示例写的（文档 2026-12-09 下载），文档与实现之间有出入只有真调才看得出——搜索 / 解析的信封、实时识别的事件形态都未实测。
+- **`session.create` 的嵌套是照官方示例写的**：文档的请求说明把 `transcription` / `turn_detection` 写成与 `format` 平铺，官方示例嵌在 `session.audio.input` 下面——按示例实现，**待实测**。
+- **静音时上游的行为文档没写**：探活送的 200 毫秒静音，上游回空结果并正常收尾才算调通；回报错的话探活会把一条好绑定判成未通过。
+- **三个开关都没有实测过**：字词时间戳（`show_words_timestamps`）、连发（`send_mode: fast`，音频有没有被完整处理）、长音频（十几分钟）在默认节奏下的表现。
+- **同一把 openspeech Key 能不能调实时识别取决于开通情况**：实时识别是单独计费（按音频时长）的能力，要在语音控制台开通。
+- 归一化用例真跑了本机 ffmpeg；网关镜像里的那一份见批次 3 的说明。
+- opt-in 用例已写好，补跑命令（默认三条合计约 ¥0.024）：
+
+  ```sh
+  RUN_LIVE=1 MC_LIVE_DOUBAO_SEARCH_API_KEY=<key> MC_LIVE_DOUBAO_SPEECH_API_KEY=<key> \
+    cd backend && PYTHONPATH=. uv run pytest tests/test_model_config_live_volcengine.py -q --junitxml=/tmp/doubao-live.xml
+  ```
+
+  设 `MC_LIVE_DOUBAO_EXTRA=1` 再多打两条识别（约 ¥0.002）：两秒静音、连发 + 字词时间戳。识别用例的语音样本由本机 `say` 现合成（macOS，不打付费的合成接口），没有中文语音时跳过。跑完把 JUnit 属性里的上游回报回填到这一节。
+
 ## 付费调用记录
 
 批次 1a：0 笔（探针全部走 MockTransport）。
@@ -956,6 +1034,8 @@ PR 先开 draft，转正式之前请一个只读的评审方按接口契约、�
 批次 2：0 笔。四个 360 adapter 与探活全部走 `httpx.MockTransport`；本机没有任何 360 凭据。
 
 批次 3：0 笔。五个 DeepSeek adapter 与探活全部走 `httpx.MockTransport`、ffmpeg 用的是本机安装的那一份；本机没有任何 DeepSeek 凭据。
+
+批次 4：0 笔。三个豆包 adapter 与探活全部走 `httpx.MockTransport` 与打桩的 WebSocket；本机没有任何豆包凭据（搜索与语音两个控制台的 Key 都没有）。
 
 ## 部署注意项
 
@@ -989,3 +1069,12 @@ PR 先开 draft，转正式之前请一个只读的评审方按接口契约、�
 - 语音识别单段最长 120 秒、最大 8 MiB：更长的录音要先切段，工具层没有自动切。
 - DeepSeek 的音色没有字级时间戳（字幕回落到句级）、任务语速对它不生效——管理台的绑定表单里有这些说明；默认传输是 REST，经代理出网时流式响应被掐断的话把绑定参数 `transport` 改成 `ws`。
 - `websockets` 目前只是 `uv.lock` 里的传递依赖：批次 3 的 WS 传输（默认不用）与批次 4 的豆包 realtime 识别都靠它，显式声明一事记在 backlog（`pyproject.toml` 不在本计划 allow 内）。
+
+**批次 4**
+
+- 豆包的搜索 / 网页解析用「豆包搜索」控制台的 Bearer Key（建议 env `VOLCENGINE_SEARCH_API_KEY`），搜索与解析各建一条渠道（同一个预设、不同的协议族）。实时识别用语音控制台那把 API Key（`VOLCENGINE_VOICE_ACCESS_KEY`，握手头 `X-Api-Key`），与 openspeech TTS 同在 `volcengine` 预设下——**同一条火山渠道上就能建识别绑定**，不必另建渠道。两把 Key 分属两个控制台，不通用。
+- 配价：三个都没有模型档位，用**渠道级价目行**（`model_id` 留空）。官方牌价（2026-12-09 查）：搜索 ¥0.020 / 次（每账号每月 500 次免费额度，与网页解析共用）、网页解析 ¥0.003 / 次、实时识别 ¥1 / 小时（价目表按秒填：`1 / 3600 ≈ 0.000278`）。
+- 网页解析**只有「按量后付费」的 Key 能调**：订阅套餐的 Key 调不了这个接口（绑定照常能建，调用时报接口错误、不换绑定）。
+- 实时识别默认按音频时钟发包：识别一段 5 分钟的录音就要等 5 分钟，期间这条调用一直占着；超过 15 分钟的录音不在这条渠道上识别——排了别的识别绑定就交给它，没有就报错。
+- 实时识别要在语音控制台**开通**并按音频时长计费：同一把 openspeech Key 没开通时，探活会按上游回的错误判未通过。
+- 沙箱宿主注入现在放开 `ASR_360_API_KEY`：宿主环境里配了这个变量、且当前 Agent 的白名单里有 video-dl 时，bash 工具会把它注进去（回显打码）。没配这个变量的部署行为不变。
