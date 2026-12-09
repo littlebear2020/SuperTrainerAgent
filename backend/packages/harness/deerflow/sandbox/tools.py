@@ -688,16 +688,17 @@ def _sandbox_secret_values() -> list[str]:
 # middleware 接通后即刻生效）。两者为空时，有 available_skills 走双键受限
 # 宿主注入；没有该字段才允许 AUTOBIND=1 按启用技能声明并集从网关 env 代填。
 # per-call 注入不驻留容器 env；agent 可经 echo 读到注入值，因此这不是对
-# agent 保密，但输出会打码，且默认通道只放开两个明确允许的键。
+# agent 保密，但输出会打码，且默认通道只放开白名单里的键。
 
 _AUTOBIND_ENV_FLAG = "DEER_FLOW_SKILL_SECRET_AUTOBIND"
 _DECLARED_NAMES_CACHE_TTL_SECONDS = 60.0
 _declared_names_cache: tuple[float, set[str]] | None = None
 
 # 2026-11-16：默认宿主自动注入从"全声明并集"收窄为"当前 Agent 白名单中的
-# 公共启用技能声明 ∩ 这两个允许名 ∩ 宿主已有值"。active/request secrets 的
+# 公共启用技能声明 ∩ 这三个允许名 ∩ 宿主已有值"。active/request secrets 的
 # 优先级不变；AUTOBIND 兼容通道只在没有 available_skills 时保留。
-_ALLOWED_HOST_SKILL_SECRET_NAMES = frozenset({"QIHU_API_KEY", "VOLCENGINE_VOICE_ACCESS_KEY"})
+# ``ASR_360_API_KEY``：video-dl 技能声明的 required secret；model-config 的渠道凭据可以导出成它（批次 4）
+_ALLOWED_HOST_SKILL_SECRET_NAMES = frozenset({"QIHU_API_KEY", "VOLCENGINE_VOICE_ACCESS_KEY", "ASR_360_API_KEY"})
 _restricted_declared_names_cache: dict[tuple[str, ...], tuple[float, set[str]]] = {}
 _RESTRICTED_DECLARED_NAMES_CACHE_MAX_ENTRIES = 32
 
@@ -801,7 +802,7 @@ def _restricted_declared_skill_secret_names(skill_names: list[str]) -> set[str]:
 
 
 def _restricted_host_skill_secrets(available_skills: list) -> dict[str, str] | None:
-    """默认宿主注入：白名单技能声明 ∩ 两个允许名 ∩ 宿主已有值。"""
+    """默认宿主注入：白名单技能声明 ∩ 允许名（``_ALLOWED_HOST_SKILL_SECRET_NAMES``）∩ 宿主已有值。"""
     import os as _os
 
     declared = _restricted_declared_skill_secret_names(available_skills)

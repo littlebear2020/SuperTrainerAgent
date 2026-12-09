@@ -275,6 +275,19 @@ class TestRestrictedHostSkillInjection:
         # 字段存在但为 None
         assert _resolve_injected_secrets(_runtime_with_context(None, config={"metadata": {"available_skills": None}})) == {"QIHU_API_KEY": "qihu-host-value"}
 
+    def test_the_360_asr_key_the_video_dl_skill_declares_is_injected_too(self, monkeypatch):
+        """model-config 批次 4：渠道凭据可以导出成 ``ASR_360_API_KEY``（video-dl 技能声明的 required secret）。
+        白名单里没有它时，这项导出就是死配置：技能声明了、宿主也配了，却注入不进去。"""
+        skill = _skill("video-dl", ("ASR_360_API_KEY",))
+        monkeypatch.setattr("deerflow.skills.load_skills", lambda *, enabled_only=False, strict_extensions_config=False: [skill])
+        monkeypatch.setenv("ASR_360_API_KEY", "asr360-placeholder-value")
+        tools._restricted_declared_names_cache.clear()
+
+        try:
+            assert tools._restricted_host_skill_secrets(["video-dl"]) == {"ASR_360_API_KEY": "asr360-placeholder-value"}
+        finally:
+            tools._restricted_declared_names_cache.clear()
+
 
 class TestMaskInjectedValues:
     def test_mask_covers_injected_values(self):
