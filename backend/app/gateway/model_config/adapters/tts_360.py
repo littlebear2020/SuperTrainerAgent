@@ -19,6 +19,8 @@ from app.gateway.model_config.schemas import SSE_TTS
 _PATH = "/audio/stream_speech"
 DEFAULT_MODEL = "volcengine/seed-tts-2.0"
 SAMPLE_RATE = 24000
+#: 成功码（去空白后）：缺失 / 空串 / 0；火山 V3 流末尾的 SessionFinish 是 20000000，被透传进来也是成功
+_SUCCESS_CODES = (None, "", "0", "20000000")
 
 
 class TTS360Adapter(Adapter):
@@ -42,8 +44,10 @@ class TTS360Adapter(Adapter):
         words: list[dict[str, Any]] = []
 
         async def on_event(event: dict[str, Any]) -> None:
+            # 与豆包客户端同一套归一化：360 网关会把成功的 code 下发成数字 0、字符串 "0" 或空串，按数字严格比较
+            # 会让整条绑定恒定不可用（成功事件被当成错误）
             code = event.get("code")
-            if code not in (None, 0):
+            if (None if code is None else str(code).strip()) not in _SUCCESS_CODES:
                 raise AdapterError(f"语音合成返回错误 {code}：{self._excerpt(str(event.get('message', '')))}")
             data = event.get("data")
             if isinstance(data, str) and data:
