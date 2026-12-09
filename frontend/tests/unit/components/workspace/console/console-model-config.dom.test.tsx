@@ -1581,6 +1581,56 @@ describe("model-config panels", () => {
     });
   });
 
+  it("OAuth 端点 URL 是普通参数：authorization_url 等进提交体，不再被当成密钥", async () => {
+    mocks.api.createCapabilityBinding.mockResolvedValue(
+      makeBinding("b3", { priority: 3 }),
+    );
+    await render(<ConsoleCapabilitiesPanel enabled />);
+    await click('[data-testid="mc-binding-new"]');
+    await act(async () => {
+      setValue(
+        one<HTMLTextAreaElement>(
+          container,
+          '[data-testid="mc-param-extra-input"]',
+        ),
+        '{"authorization_url": "https://idp.example/authorize", "token_url": "https://idp.example/token"}',
+      );
+    });
+    await tick();
+    expect(
+      container.querySelector('[data-testid="mc-param-extra-error"]'),
+      "OAuth 端点 URL 不该被当成密钥",
+    ).toBeNull();
+
+    await act(async () => {
+      setValue(
+        one<HTMLInputElement>(
+          container,
+          '[data-testid="mc-binding-name-input"]',
+        ),
+        "m-new",
+      );
+      setValue(
+        one<HTMLInputElement>(
+          container,
+          '[data-testid="mc-binding-model-input"]',
+        ),
+        "up-new",
+      );
+      one<HTMLInputElement>(
+        container,
+        '[data-testid="mc-binding-probe-first"]',
+      ).click();
+    });
+    await click('[data-testid="mc-binding-save"]');
+    expect(mocks.api.createCapabilityBinding.mock.calls[0]?.[0]).toMatchObject({
+      params: {
+        authorization_url: "https://idp.example/authorize",
+        token_url: "https://idp.example/token",
+      },
+    });
+  });
+
   it("「保存后探活」：先停用建出来，探活通过才启用", async () => {
     const created = makeBinding("b3", {
       priority: 3,

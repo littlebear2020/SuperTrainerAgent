@@ -347,6 +347,53 @@ describe("高级参数 JSON 区", () => {
       expect(isSecretLikeKey(key), key).toBe(false);
     }
   });
+
+  it("OAuth 端点 URL 走明确白名单放行，带密钥段的 URL 字段仍按密钥拦", () => {
+    // 白名单四个名字：下划线 / 连字符 / 驼峰 / 大写写法都归一到同一项
+    for (const key of [
+      "authorization_url",
+      "auth_url",
+      "authorize_url",
+      "token_url",
+      "Authorization-Url",
+      "authUrl",
+      "authorizeURL",
+      "TokenUrl",
+      "AUTHORIZATION_URL",
+    ]) {
+      expect(isSecretLikeKey(key), key).toBe(false);
+    }
+    // 不用「以 url 结尾就放行」这类宽规则：带密钥段的 URL 字段仍按密钥拦
+    for (const key of [
+      "secret_url",
+      "api_key_url",
+      "access_key_url",
+      "password_url",
+      "bearer_url",
+      "client_secret_url",
+      "private_key_url",
+      "credential_url",
+      "authorization_token_url",
+    ]) {
+      expect(isSecretLikeKey(key), key).toBe(true);
+    }
+    // 高级参数区：白名单字段能过，密钥字段仍被拦并点名
+    expect(
+      parseExtraJson(
+        LLM_SCHEMA,
+        '{"authorization_url": "https://x/authorize"}',
+      ),
+    ).toEqual({
+      ok: true,
+      extra: { authorization_url: "https://x/authorize" },
+    });
+    expect(
+      parseExtraJson(
+        LLM_SCHEMA,
+        '{"token_url": "https://x/token", "api_key": "fake"}',
+      ),
+    ).toEqual({ ok: false, reason: "secret", keys: ["api_key"] });
+  });
 });
 
 const FORMS: ModelConfigForms = {
