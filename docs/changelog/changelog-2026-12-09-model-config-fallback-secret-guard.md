@@ -1,6 +1,6 @@
 # model-config 回退静默失效 / 密钥字段误伤修复 changelog
 
-> **状态**：**已执行**（分支 `model-config-fallback-secret-guard`，基点 `60fd08fc` = origin/main）：4 笔修复 commit + 1 笔 backlog commit + 本 changelog；PR 与 AI 评审处置在收尾时回填。**未部署**；付费调用 0 笔；live 用例仍是 `RUN_LIVE=1` opt-in，本批没有触发。**无数据库迁移、无 `config.yaml` 改动（`config_version` 未动）**。
+> **状态**：**已执行并合入 main**（PR #114，`gh pr merge --rebase`，合入后 main = `4d493e93`；分支 `model-config-fallback-secret-guard`，基点 `60fd08fc` = origin/main）：4 笔修复 commit + 1 笔 backlog commit + 本 changelog + 本笔收尾。**未部署**；付费调用 0 笔；live 用例仍是 `RUN_LIVE=1` opt-in，本批没有触发。**无数据库迁移、无 `config.yaml` 改动（`config_version` 未动）**。
 > **TL;DR**：
 > - 做了什么：修两条已确认的遗留缺陷。①回退目标不可用时静默失效——写入口对新挂上 / 改成的回退引用校验目标是否生效（409 `fallback_target_inactive`），物化层对被丢弃的回退出声提醒，前端下拉排除不生效的绑定、当前值保留并标注。②密钥字段名识别把 `authorization_url` 误判成密钥——后端与前端各加一份明确白名单（`authorization_url` / `auth_url` / `authorize_url` / `token_url`）。
 > - 关键决策：写入口只在「新挂上 / 改成」时拦，存量脏数据不挡无关编辑；`details.reason` 区分 `binding_disabled` / `channel_disabled`；物化层对「引用者自己没进名册」不重复报；前端渠道状态用列表行自带的 `channel_enabled`，不新增接口；白名单按整键归一化比对，不用「以 url 结尾就放行」这类宽规则。
@@ -11,10 +11,10 @@
 
 | 条目 | 结论 | commit | 改动（文件:行） | 验证（先红 → 后绿） |
 |---|---|---|---|---|
-| 任务一·① 写入口不拦「回退目标不生效」 | 成立已修 | `75418408` | `store.py:695-710`（`_validate_binding` 新增守卫）、`:648`（形参 `previous_fallback_binding_id`）、`:835`（`update_binding` 传入库中现值） | 红：`DID NOT RAISE <class 'app.gateway.model_config.errors.Conflict'>`（1 failed / 1 passed）；绿：`test_model_config_store.py` 55 passed，14 个 model-config 测试文件 478 passed |
-| 任务一·② 物化层静默丢弃回退 | 成立已修 | `3a5e68e1` | `materialize.py:306-329`（按全部绑定取目标、丢弃时 append 提醒） | 红：3 failed / 3 passed，warnings 分别为 `()` / `('对话模型 m-b 未进运行时名册：所属渠道已停用。',)` / `('对话模型 m-b 未进运行时名册：环境变量 MC_UNSET_KEY 未设置。',)`；绿：`test_model_config_materialize.py` 32 passed，14 个文件 482 passed |
-| 任务一·③ 前端下拉不过滤渠道状态 | 成立已修 | `d63ef4eb` | `console-capabilities-panel.tsx:489-514`（`fallbackOptionsFor`）、`:726`（表单）、`:967`（行内）；i18n `mcFallbackTargetInactive`（`types.ts:258` / `zh-CN.ts:292` / `en-US.ts:302`） | 红：`expected [ '', 'b1', 'b2', 'b4' ] to deeply equal [ '', 'b1', 'b2' ]`（1 failed / 68 passed）；绿：DOM 套件 69 passed、console 单元 19 文件 237 passed、`check_i18n_keys.mjs` → `950 个叶子全活`、`tsc --noEmit` exit 0 |
-| 任务二 密钥字段名识别误伤 `authorization_url` | 成立已修 | `b32dc305` | `secrets.py:36-40`（`_NON_SECRET_KEYS`）、`:89-93`（`looks_like_secret_key` 先查白名单）；前端镜像 `schema-form.ts:60-70`、`:109-116` | 红：后端 4 failed / 102 passed（`authorization_url` / `Authorization-Url` / `AUTHORIZATION_URL` 仍为 True，`find_secret_keys` 报出 `oauth.authorization_url`）、前端 2 failed / 93 passed（`authorization_url: expected true to be false`；DOM 报「参数里不能出现密钥字段：authorization_url」）；绿：后端 106 passed、前端 95 passed |
+| 任务一·① 写入口不拦「回退目标不生效」 | 成立已修 | `ef8b46af` | `store.py:695-710`（`_validate_binding` 新增守卫）、`:648`（形参 `previous_fallback_binding_id`）、`:835`（`update_binding` 传入库中现值） | 红：`DID NOT RAISE <class 'app.gateway.model_config.errors.Conflict'>`（1 failed / 1 passed）；绿：`test_model_config_store.py` 55 passed，14 个 model-config 测试文件 478 passed |
+| 任务一·② 物化层静默丢弃回退 | 成立已修 | `bed09265` | `materialize.py:306-329`（按全部绑定取目标、丢弃时 append 提醒） | 红：3 failed / 3 passed，warnings 分别为 `()` / `('对话模型 m-b 未进运行时名册：所属渠道已停用。',)` / `('对话模型 m-b 未进运行时名册：环境变量 MC_UNSET_KEY 未设置。',)`；绿：`test_model_config_materialize.py` 32 passed，14 个文件 482 passed |
+| 任务一·③ 前端下拉不过滤渠道状态 | 成立已修 | `a0b21d82` | `console-capabilities-panel.tsx:489-514`（`fallbackOptionsFor`）、`:726`（表单）、`:967`（行内）；i18n `mcFallbackTargetInactive`（`types.ts:258` / `zh-CN.ts:292` / `en-US.ts:302`） | 红：`expected [ '', 'b1', 'b2', 'b4' ] to deeply equal [ '', 'b1', 'b2' ]`（1 failed / 68 passed）；绿：DOM 套件 69 passed、console 单元 19 文件 237 passed、`check_i18n_keys.mjs` → `950 个叶子全活`、`tsc --noEmit` exit 0 |
+| 任务二 密钥字段名识别误伤 `authorization_url` | 成立已修 | `e6720571` | `secrets.py:36-40`（`_NON_SECRET_KEYS`）、`:89-93`（`looks_like_secret_key` 先查白名单）；前端镜像 `schema-form.ts:60-70`、`:109-116` | 红：后端 4 failed / 102 passed（`authorization_url` / `Authorization-Url` / `AUTHORIZATION_URL` 仍为 True，`find_secret_keys` 报出 `oauth.authorization_url`）、前端 2 failed / 93 passed（`authorization_url: expected true to be false`；DOM 报「参数里不能出现密钥字段：authorization_url」）；绿：后端 106 passed、前端 95 passed |
 
 任务一的三处合起来是一条链路：写入口挡住新的空配，物化层对存量空配出声，前端不再提供会落空的选项。`_clear_or_block_fallback`（停用「正被别人当回退目标」的绑定或渠道时 409 `fallback_in_use` / 确认后清空引用）没有改动，既有回归用例 `test_disabling_fallback_target_needs_confirmation` 与 `test_fallback_referrer_under_a_disabled_channel_does_not_block` 仍绿。
 
@@ -33,6 +33,7 @@
 - 同一文件：非对话模型能力的 `fallback_binding_id` 写入口照收，物化层只遍历对话模型（`materialize.py:228` 的 `ordered`），前端也只给对话模型渲染回退下拉——通过 API 给生图等绑定挂回退会被静默接受且永不生效。本批只修对话模型这条链路。
 - 同一文件：`tests/test_video_gen_watchdog.py::test_tts_batch_pings` 在 xdist 满载时偶发失败（慢 TTS 窗口只有 `asyncio.sleep(0.12)`，watchdog tick 在窗口内只 touch 1 次）；本批两次全量里第一次失败、第二次通过，单跑 3 次均绿，与本批改动无关。
 - 同一文件：P1-7（回退目标不校验是否生效）勾掉并链接本批；AI 评审第 2 轮那条密钥守卫误伤按本批实际进度回填（白名单放行四个名字，`authorization_endpoint` 仍拦）。
+- 同一文件：AI 评审第 1 轮（PR #114）的 3 条 low 全部不修——`fallbackOptionsFor` 的嵌套三元、每行渲染全量 filter + flatMap、标签后缀硬编码全角括号；依据见「AI 评审处置」。
 
 ## 本地环境说明
 
@@ -50,7 +51,15 @@
 - `cd frontend && node scripts/check_i18n_keys.mjs` → `i18n key 存活检测通过：950 个叶子全活。`
 - 定向测试（先红后绿）→ 见「逐条结论」的验证列。
 - pre-commit（每笔 commit）→ 六项全 Passed（`ruff lint` / `ruff format` / `eslint` / `prettier` / `gitleaks` / `docs convention`）。
+- `git push -u origin model-config-fallback-secret-guard` → pre-push 九项全 Passed（上面六项 + `backend fast tests` / `frontend tests + typecheck` / `core paths no-direct-push`），退出码 0。
+- `gh pr checks 114`（PR 侧 CI）→ 7 项 `pass`：backend-unit-tests 5m34s、e2e-tests 10m16s、frontend-unit-tests 2m6s、lint-frontend 2m11s、perf-budgets 58s、quick-checks 31s、review 1m43s。
+- `gh pr merge 114 --rebase` → `state=MERGED mergedAt=2026-12-09T16:01:57Z mergeCommit=4d493e93`；分支上 6 笔 commit 一对一换成 main 上的 `ef8b46af` / `bed09265` / `a0b21d82` / `e6720571` / `86e129a9` / `4d493e93`。
 
 ## AI 评审处置
 
-（PR 创建后回填）
+- PR #114 draft → ready 一次转正（零 WIP push），AI 评审只跑了 **1 轮**：3 条发现全是 low（2 条 maintainability、1 条 performance），0 条 high / medium；都因策略路由到汇总评论，没有内联评论。
+- 三条 low 按约定不修、批量登记 `docs/findings-backlog.md`：
+  - `console-capabilities-panel.tsx:499-503` 嵌套三元——「违反项目禁止嵌套三元的约定」不成立（`AGENTS.md` / `frontend/AGENTS.md` / `backend/AGENTS.md` / `.opencodereview/rule.json` 与前端 eslint 配置里都没有这条规则，上一批 `changelog-2026-12-08-model-config.md` 对同一说法做过同样的核对）；可读性建议成立，但只有两层、每层一个条件。
+  - `:495` 每行渲染对 `bindings` 全量 filter + flatMap——绑定是管理员手工维护的十几到几十条，评审自己也写了「数据量通常很小问题不大」。
+  - `:508-510` 标签后缀硬编码全角括号、en-US 下中英混排——新代码沿用同文件 `:221` 渠道名后缀的既有写法；建议的 `c.mcNameWithSuffix` 这个 key 不存在，要改得连同 `:221` 一起加带占位的 key 并改三份语言文件，属独立小批。
+- 处置留痕：PR 评论 <https://github.com/littlebear2020/SuperTrainerAgent/pull/114#issuecomment-7557246284>。
