@@ -450,6 +450,58 @@ async def test_fallback_must_be_same_capability_and_not_self(store: ModelConfigS
 
 
 @pytest.mark.asyncio
+async def test_fallback_target_must_be_active(store: ModelConfigStore) -> None:
+    """回退目标不生效（自身停用 / 所属渠道停用）时这条回退就是空配：写入口要拒，
+    否则管理页显示「已配回退」而运行时根本不会切过去。"""
+    channel = await _channel(store)
+    a = await _llm(store, channel, "a", "up-a")
+    off = await _llm(store, channel, "off", "up-off", enabled=False)
+
+    with pytest.raises(Conflict) as rejected:
+        await _llm(store, channel, "c", "up-c", fallback_binding_id=off["id"])
+    assert rejected.value.code == "fallback_target_inactive" and rejected.value.status == 409
+    assert rejected.value.details == {"fallback_binding_id": off["id"], "reason": "binding_disabled"}
+    with pytest.raises(Conflict) as rejected:
+        await store.update_binding(a["id"], version=a["version"], patch={"fallback_binding_id": off["id"]})
+    assert rejected.value.code == "fallback_target_inactive"
+
+    dead = await _channel(store, "dead")
+    under = await _llm(store, dead, "under", "up-under")
+    await store.update_channel(dead["id"], version=dead["version"], patch={"enabled": False}, config=_config())
+    with pytest.raises(Conflict) as rejected:
+        await store.update_binding(a["id"], version=a["version"], patch={"fallback_binding_id": under["id"]})
+    assert rejected.value.code == "fallback_target_inactive"
+    assert rejected.value.details["reason"] == "channel_disabled"
+
+    # 目标恢复生效后照常可以挂上
+    revived = await store.update_channel(dead["id"], version=(await store.get_channel(dead["id"]))["version"], patch={"enabled": True}, config=_config())
+    assert revived["enabled"] is True
+    ok = await store.update_binding(a["id"], version=(await store.get_binding(a["id"]))["version"], patch={"fallback_binding_id": under["id"]})
+    assert ok["fallback_binding_id"] == under["id"]
+
+
+@pytest.mark.asyncio
+async def test_stale_fallback_does_not_block_unrelated_edits(store: ModelConfigStore) -> None:
+    """存量脏数据（引用者当时不生效、目标后来被停用）不该把无关编辑拦死：物化层会出声提醒。"""
+    await _park_default(store)
+    channel = await _channel(store)
+    a = await _llm(store, channel, "a", "up-a")
+    b = await _llm(store, channel, "b", "up-b")
+    await store.update_binding(a["id"], version=a["version"], patch={"fallback_binding_id": b["id"]})
+    # 引用者先停用：此后它不再是「生效的引用者」，目标停用时既不会 409 也不会被顺手清掉引用
+    await store.update_binding(a["id"], version=(await store.get_binding(a["id"]))["version"], patch={"enabled": False})
+    await store.update_binding(b["id"], version=(await store.get_binding(b["id"]))["version"], patch={"enabled": False}, config=_config())
+    assert (await store.get_binding(a["id"]))["fallback_binding_id"] == b["id"], "脏引用原样留着"
+
+    renamed = await store.update_binding(a["id"], version=(await store.get_binding(a["id"]))["version"], patch={"name": "a2"})
+    assert renamed["name"] == "a2" and renamed["fallback_binding_id"] == b["id"], "无关编辑照常放行"
+    same = await store.update_binding(a["id"], version=renamed["version"], patch={"fallback_binding_id": b["id"]})
+    assert same["fallback_binding_id"] == b["id"], "原样重提同一个回退目标不是「新挂上」，不拦"
+    cleared = await store.update_binding(a["id"], version=same["version"], patch={"fallback_binding_id": None})
+    assert cleared["fallback_binding_id"] is None
+
+
+@pytest.mark.asyncio
 async def test_image_video_slot_is_exclusive_across_channels(store: ModelConfigStore) -> None:
     """每个 provider 类一期只挂一个账号：同一槽位不能被两个渠道的启用绑定同时占用。"""
     qihu = await _channel(store, "360", protocol_family="qihu_unified", preset="qihu")
