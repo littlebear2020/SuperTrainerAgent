@@ -33,6 +33,11 @@ _SECRET_SEGMENTS = frozenset({"key", "apikey", "secret", "password", "passwd", "
 #: - ``auth``：``auth`` / ``x_auth`` / ``basic_auth`` / ``proxy_auth`` 这类鉴权字段是密钥；``auth_header_name``
 #:   （渠道配置里合法存在的鉴权头名，如 ``X-Api-Key``）不是。
 _SECRET_LAST_SEGMENTS = frozenset({"token", "auth"})
+#: 明确放行的非密钥键（按 ``_segments`` 归一化后的整键比对，大小写 / 连字符 / 驼峰写法都落到同一项）：
+#: OAuth 端点 URL——授权页地址与令牌端点地址是普通配置，不是凭据；``authorization_url`` 只是碰巧含有
+#: ``authorization`` 段才被误判。不用「以 url 结尾就放行」这类宽规则：``secret_url`` / ``api_key_url`` 仍是密钥。
+#: 前端的 ``NON_SECRET_KEYS``（``core/console/model-config/schema-form.ts``）逐项镜像。
+_NON_SECRET_KEYS = frozenset({"authorization_url", "auth_url", "authorize_url", "token_url"})
 _MASK = "***"
 
 #: 驼峰边界：``aB``（access|Token）与 ``ABc``（API|Key）两处，与前端 ``secretSegments`` 是同一套规则
@@ -83,6 +88,8 @@ def _segments(key: str) -> list[str]:
 
 def looks_like_secret_key(key: str) -> bool:
     segments = _segments(key)
+    if "_".join(segments) in _NON_SECRET_KEYS:
+        return False
     return bool(set(segments) & _SECRET_SEGMENTS) or (bool(segments) and segments[-1] in _SECRET_LAST_SEGMENTS)
 
 

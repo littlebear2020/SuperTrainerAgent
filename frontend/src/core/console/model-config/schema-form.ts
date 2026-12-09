@@ -57,6 +57,17 @@ const SECRET_SEGMENTS = new Set([
  * 与 `auth`（`auth_header_name` 是鉴权头名，不是密钥）。
  */
 const SECRET_LAST_SEGMENTS = new Set(["token", "auth"]);
+/**
+ * 后端 `secrets._NON_SECRET_KEYS` 的镜像：OAuth 端点 URL（授权页地址 / 令牌端点地址）是普通配置，
+ * 不是凭据。按切段归一化后的整键比对，大小写 / 连字符 / 驼峰写法都落到同一项；不用「以 url 结尾就
+ * 放行」这类宽规则——`secret_url` / `api_key_url` 仍是密钥。
+ */
+const NON_SECRET_KEYS = new Set([
+  "authorization_url",
+  "auth_url",
+  "authorize_url",
+  "token_url",
+]);
 
 export function isPlainObject(
   value: unknown,
@@ -97,6 +108,7 @@ function secretSegments(key: string): string[] {
 /** 参数名看起来是不是密钥（`api_key` / `x-api-key` / `access_token` / `accessToken` / `password` …）。 */
 export function isSecretLikeKey(key: string): boolean {
   const segments = secretSegments(key);
+  if (NON_SECRET_KEYS.has(segments.join("_"))) return false;
   return (
     segments.some((segment) => SECRET_SEGMENTS.has(segment)) ||
     (segments.length > 0 &&

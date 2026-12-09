@@ -109,6 +109,24 @@ class TestSecretKeyDetection:
         """驼峰切段不改变预算 / 计数类参数的判定；``auth_header_name`` 是鉴权头名（渠道配置里的合法键），不是密钥。"""
         assert mod.looks_like_secret_key(key) is False
 
+    @pytest.mark.parametrize("key", ["authorization_url", "auth_url", "authorize_url", "token_url", "Authorization-Url", "authUrl", "authorizeURL", "TokenUrl", "AUTHORIZATION_URL"])
+    def test_oauth_endpoint_urls_are_not_secrets(self, key: str) -> None:
+        """OAuth 端点 URL（授权页地址 / 令牌端点地址）是普通配置，不是凭据：``authorization_url`` 只是碰巧
+        含有 ``authorization`` 段才被误判成密钥。放行走明确白名单（整键归一化后比对），大小写 / 连字符 / 驼峰
+        写法都落到同一项。"""
+        assert mod.looks_like_secret_key(key) is False
+
+    @pytest.mark.parametrize("key", ["secret_url", "api_key_url", "access_key_url", "password_url", "bearer_url", "client_secret_url", "private_key_url", "credential_url", "authorization_token_url"])
+    def test_urls_that_still_carry_a_secret_segment_are_secrets(self, key: str) -> None:
+        """白名单只放行四个 OAuth 端点名，不用「以 url 结尾就放行」这类宽规则：带密钥段的 URL 字段
+        （``secret_url`` / ``api_key_url`` …）仍按密钥拦。"""
+        assert mod.looks_like_secret_key(key) is True
+
+    @pytest.mark.parametrize("key", ["Authorization", "auth", "bearer", "accessToken", "clientSecret", "api_key", "access_token", "private_key"])
+    def test_brief_regression_names_stay_secrets(self, key: str) -> None:
+        """白名单不能波及这些真密钥 / 鉴权头名（上面各组用例已覆盖，这里按验收清单逐个点名锁一遍）。"""
+        assert mod.looks_like_secret_key(key) is True
+
     def test_find_is_recursive_and_reports_paths(self) -> None:
         value = {"a": {"api_key": 1, "b": [{"password": 2}], "max_tokens": 3, "token_budget": 4}, "description": {"nested": {"token": "x"}}}
         assert mod.find_secret_keys(value) == ["a.api_key", "a.b[0].password", "description.nested.token"]
@@ -116,6 +134,11 @@ class TestSecretKeyDetection:
     def test_find_reports_auth_header_and_camel_case_paths(self) -> None:
         value = {"extra": {"clientSecret": "x", "maxTokens": 1}, "headers": {"Authorization": "Bearer sk-x"}, "auth_header_name": "X-Api-Key"}
         assert mod.find_secret_keys(value) == ["extra.clientSecret", "headers.Authorization"]
+
+    def test_find_skips_whitelisted_url_keys_but_still_descends(self) -> None:
+        """白名单只放行这个键名本身：它下面挂着的值照样递归检查（``token_url`` 里藏 ``api_key`` 仍要报出来）。"""
+        value = {"oauth": {"authorization_url": "https://idp.example/authorize", "token_url": {"api_key": "x"}}}
+        assert mod.find_secret_keys(value) == ["oauth.token_url.api_key"]
 
     def test_assert_raises_without_values(self) -> None:
         with pytest.raises(InvalidInput) as exc:
