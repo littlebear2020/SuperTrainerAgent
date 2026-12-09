@@ -567,9 +567,8 @@ async def test_a_silent_recording_is_an_empty_transcript_not_a_broken_service(st
     assert [(row.provider, row.status, row.metadata_json.get("empty"), row.metadata_json.get("error")) for row in rows] == [("qihu_asr", "success", True, None)]
 
 
-def _only_ocr(monkeypatch: pytest.MonkeyPatch) -> DispatchTarget:
-    """文档识别的 adapter 随 DeepSeek 在批次 3 接入：这里直接给分发层一条识别目标，验工具这一段。"""
-    target = DispatchTarget(
+def _ocr_target() -> DispatchTarget:
+    return DispatchTarget(
         binding_id="b-ocr",
         name="DeepSeek 识别",
         capability=CAPABILITY_OCR,
@@ -581,6 +580,11 @@ def _only_ocr(monkeypatch: pytest.MonkeyPatch) -> DispatchTarget:
         upstream_model="deepseek-ocr",
         pricing_provider="deepseek_ocr",
     )
+
+
+def _only_ocr(monkeypatch: pytest.MonkeyPatch) -> DispatchTarget:
+    """文档识别的 adapter 随 DeepSeek 在批次 3 接入：这里直接给分发层一条识别目标，验工具这一段。"""
+    target = _ocr_target()
     monkeypatch.setitem(adapters.ADAPTERS, ("multipart_ocr", "deepseek"), _Stub)
     monkeypatch.setattr(dispatch, "capability_targets", lambda capability: (target,) if capability == CAPABILITY_OCR else ())
     return target
@@ -615,6 +619,26 @@ async def test_a_document_without_any_text_is_not_reported_as_a_broken_service(
     out = await mc_tools.ocr_document.coroutine(runtime=_runtime(thread_files), file_path="/mnt/user-data/uploads/scan.pdf")
 
     assert out == "没有识别出任何文字。"
+
+
+@pytest.mark.asyncio
+async def test_ocr_document_accepts_every_format_the_channel_reads(store: ModelConfigStore, seeded: AppConfig, stub_legacy_adapters: None, clock_app: FastAPI, no_mcp: None, thread_files: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    """DeepSeek 文档识别收 PDF / Word / PPT / 图片：工具的后缀清单跟上，别在门口把 PPT 拦掉；不收的照旧在读文件之前拒。"""
+    _only_ocr(monkeypatch)
+    set_app_config(seeded)
+    await clock.start_registry_clock(clock_app, seeded)
+    uploads = Path(thread_files["uploads_path"])
+    documents = ("slides.pptx", "report.docx", "notes.ppt", "letter.doc", "diagram.gif", "photo.JPG", "scan.webp", "frame.bmp", "archive.tiff")
+    for name in documents:
+        (uploads / name).write_bytes(b"fake-" + name.encode())
+
+    for name in documents:
+        assert await mc_tools.ocr_document.coroutine(runtime=_runtime(thread_files), file_path=f"/mnt/user-data/uploads/{name}") == "第一页的识别结果"
+
+    rejected = await mc_tools.ocr_document.coroutine(runtime=_runtime(thread_files), file_path="/mnt/user-data/uploads/notes.txt")
+
+    assert [(call[2], call[3]) for call in _Stub.calls] == [(Path(name).suffix.lower(), b"fake-" + name.encode()) for name in documents], "后缀原样（小写）连同字节交给 adapter，由它决定文件名与 MIME"
+    assert rejected == f"Error: Unsupported file format: .txt. Supported formats: {', '.join(mc_tools._DOCUMENT_SUFFIXES)}"
 
 
 # ---------------------------------------------------------------------------

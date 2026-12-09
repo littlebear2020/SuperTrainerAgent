@@ -534,3 +534,172 @@ def test_every_cost_method_reverse_looks_up_to_its_media_type() -> None:
     assert set(CAPABILITY_COST_METHODS) == {CAPABILITY_TTS, CAPABILITY_SEARCH, CAPABILITY_FETCH, CAPABILITY_ASR, CAPABILITY_OCR}
     assert {method: METHOD_TO_MEDIA_TYPE[method] for method in CAPABILITY_COST_METHODS.values()} == {"synthesize_sse": "tts", "web_search": "search", "web_fetch": "fetch", "transcribe": "asr", "recognize": "ocr"}
     assert set(dispatch.LEDGER_METHODS) == set(CAPABILITY_COST_METHODS) - {CAPABILITY_TTS}, "语音合成不走 dispatch.run：音色属于渠道，不跨渠道降级"
+
+
+# ---------------------------------------------------------------------------
+# 批次 3：DeepSeek 的五个工具类协议族
+# ---------------------------------------------------------------------------
+
+DS_KEY_ENV = "MC_PROBING_DS_KEY"
+DS_KEY = "sk-deepseek-" + pysecrets.token_hex(8)
+DS_BASE_URL = "https://api.deepseek.example"
+#: DeepSeek 的五个协议族：协议族 → (能力, 上游路径, 成本账本里的 provider 键)。预设端点不带 /v1，路径里自带
+DS_FAMILIES: dict[str, tuple[str, str, str]] = {
+    "json_search": ("search", "/v1/tools/search", "deepseek_search"),
+    "json_fetch": ("fetch", "/v1/tools/fetch", "deepseek_fetch"),
+    "multipart_ocr": ("ocr", "/v1/tools/ocr", "deepseek_ocr"),
+    "stream_tts": ("tts", "/v1/tools/tts", "deepseek_tts"),
+    "multipart_asr": ("asr", "/v1/tools/asr", "deepseek_asr"),
+}
+
+
+class _DeepSeekUpstream:
+    """``httpx.MockTransport`` 的处理器：按工具路径回一份调得通的最小响应。"""
+
+    def __init__(self) -> None:
+        self.requests: list[httpx.Request] = []
+        #: 识别探针那份静音回里带的时长（毫秒）；None = 信封里没带时长
+        self.asr_duration_ms: int | None = 200
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        path = request.url.path
+        if path.endswith("/tools/search"):
+            return httpx.Response(200, json={"results": [{"title": "Example Domain", "url": "https://example.com", "snippet": "This domain is for use in examples.", "summary": "", "content": ""}]})
+        if path.endswith("/tools/fetch"):
+            return httpx.Response(200, json={"title": "Example Domain", "content": "This domain is for use in illustrative examples."})
+        if path.endswith("/tools/ocr"):
+            # 一张写着 A 的小图：按「空结果」回——信封完整就算调通
+            return httpx.Response(200, content=b"\n" + json.dumps({"pages": [{"index": 0, "text": "", "finish_reason": "stop"}], "page_count": 1}).encode())
+        if path.endswith("/tools/tts"):
+            return httpx.Response(200, content=probing._silence(300), headers={"content-type": "audio/wav"})
+        if path.endswith("/tools/asr"):
+            reply: dict[str, Any] = {"request_id": "r", "text": ""}
+            if self.asr_duration_ms is not None:
+                reply["duration_ms"] = self.asr_duration_ms
+            return httpx.Response(200, json=reply)
+        raise AssertionError(f"探活不该打这个端点：{request.url}")
+
+
+@pytest.fixture()
+def ds_upstream(monkeypatch: pytest.MonkeyPatch) -> _DeepSeekUpstream:
+    stub = _DeepSeekUpstream()
+    monkeypatch.setattr(adapter_base, "_transport", httpx.MockTransport(stub))
+    monkeypatch.setenv(DS_KEY_ENV, DS_KEY)
+    return stub
+
+
+async def _ds_tooled(client: TestClient, family: str) -> tuple[dict, dict]:
+    """一条 DeepSeek 工具渠道（按协议族各建一条）+ 一条 env 凭据 + 一条绑定。上游模型在这些工具上只是显示名。"""
+    capability, _, _ = DS_FAMILIES[family]
+    channel = client.post("/api/admin/model-channels", json={"name": f"DeepSeek {family}", "protocol_family": family, "preset": "deepseek", "base_url": DS_BASE_URL, "auth_style": "bearer"})
+    assert channel.status_code == 201, channel.text
+    credential = client.post(f"/api/admin/model-channels/{channel.json()['id']}/credentials", json={"source": "env", "env_var": DS_KEY_ENV})
+    assert credential.status_code == 201, credential.text
+    body: dict[str, Any] = {"channel_id": channel.json()["id"], "capability": capability, "name": f"DeepSeek {family}", "upstream_model": "DeepSeek 文档识别" if family == "multipart_ocr" else "tide"}
+    if family == "stream_tts":
+        body["params"] = {"gender": "male"}
+    binding = client.post("/api/admin/capability-bindings", json=body)
+    assert binding.status_code == 201, binding.text
+    return channel.json(), binding.json()
+
+
+@pytest.mark.parametrize("family", list(DS_FAMILIES))
+async def test_each_deepseek_tool_probes_with_one_minimal_call_and_audits_only(db, ds_upstream: _DeepSeekUpstream, family: str) -> None:
+    capability, path, _ = DS_FAMILIES[family]
+    with _client() as client:
+        _, binding = await _ds_tooled(client, family)
+
+        response = _probe(client, binding)
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert (body["ok"], body["probe_status"], body["http_status"], body["tier"], body["estimated_cost"]) == (True, "pass", 200, "generate", None), "没配价就不猜花费"
+        assert [request.url.path for request in ds_upstream.requests] == [path], "只发一次最小调用；管理员的端点不带 /v1，路径里自带"
+        assert ds_upstream.requests[0].headers["authorization"] == f"Bearer {DS_KEY}"
+        assert DS_KEY not in response.text
+        audit = _probe_audit(client)
+        assert [(row["object_type"], row["object_id"], row["capability"], row["endpoint"], row["http_status"]) for row in audit] == [("binding", binding["id"], capability, DS_BASE_URL + path, 200)]
+        assert await _rows(ExternalApiCallRow) == [], "探针不写成本账本"
+        assert client.get(f"/api/admin/capability-bindings/{binding['id']}").json()["probe_status"] == "pass"
+
+
+async def test_connect_tier_is_refused_for_the_deepseek_families_too(db, ds_upstream: _DeepSeekUpstream) -> None:
+    """这几个协议也没有「不出钱的只读端点」：连通档显式拒绝，不打上游。"""
+    with _client() as client:
+        for family in DS_FAMILIES:
+            _, binding = await _ds_tooled(client, family)
+
+            response = _probe(client, binding, tier="connect")
+
+            assert (response.status_code, response.json()["detail"]["code"]) == (422, "probe_unsupported"), family
+    assert ds_upstream.requests == []
+
+
+async def test_ocr_probe_uploads_a_small_text_image_and_counts_one_page(db, ds_upstream: _DeepSeekUpstream) -> None:
+    await _priced([("deepseek_ocr", None, "ocr", "per_page", 0.0015)])
+    with _client() as client:
+        _, binding = await _ds_tooled(client, "multipart_ocr")
+
+        assert _probe(client, binding).json()["estimated_cost"] == pytest.approx(0.0015), "上游回空结果也算发过这一页"
+
+    request = ds_upstream.requests[0]
+    content_type = request.headers["content-type"]
+    assert content_type.startswith("multipart/form-data; boundary="), "file 必须带文件名：走 multipart"
+    body = request.content
+    assert b'name="purpose"\r\n\r\ntext_recognition' in body, "purpose 必填，默认档是纯文字提取"
+    assert b'filename="document.png"' in body and b"Content-Type: image/png" in body
+    assert body.count(b"\x89PNG\r\n\x1a\n") == 1, "一张最小的文字图"
+
+
+async def test_tts_probe_bills_by_the_channels_own_character_count(db, ds_upstream: _DeepSeekUpstream) -> None:
+    """DeepSeek 按计费字符收费（中文一个字算 2 个）：探一个「好」字按 2 个计费字符估，不是按原文长度 1。"""
+    await _priced([("deepseek_tts", "tide", "tts", "per_kilo_char", 0.3)])
+    with _client() as client:
+        _, binding = await _ds_tooled(client, "stream_tts")
+
+        assert _probe(client, binding).json()["estimated_cost"] == pytest.approx(0.0006), "2 / 1000 × 0.3"
+
+    assert json.loads(ds_upstream.requests[0].content) == {"text": "好", "voice_id": "tide", "format": "wav"}
+
+
+async def test_asr_probe_sends_the_silence_as_a_pcm16_wav_file(db, ds_upstream: _DeepSeekUpstream) -> None:
+    await _priced([("deepseek_asr", None, "asr", "per_second", 0.00078)])
+    with _client() as client:
+        _, binding = await _ds_tooled(client, "multipart_asr")
+
+        assert _probe(client, binding).json()["estimated_cost"] == pytest.approx(0.00078 * 0.2), "按秒计价：探针送出去的是 200 毫秒静音 → 0.00078 × 0.2"
+
+    body = ds_upstream.requests[0].content
+    assert b'filename="audio.wav"' in body and b"Content-Type: audio/wav" in body and b"RIFF" in body, "整段 WAV 当一个文件上传，不走 data: URL"
+    assert b"purpose" not in body, "语音识别没有别的表单字段"
+
+
+async def test_an_empty_reply_is_billed_by_the_silence_the_probe_sent(db, ds_upstream: _DeepSeekUpstream) -> None:
+    """静音的信封里没带时长也估得出：空结果按这个能力最小调用自带的那一份用量算（探针知道自己送出去的是 200 毫秒），
+    不依赖异常上带没带计费用量。"""
+    ds_upstream.asr_duration_ms = None
+    await _priced([("deepseek_asr", None, "asr", "per_second", 0.001)])
+    with _client() as client:
+        _, binding = await _ds_tooled(client, "multipart_asr")
+
+        assert _probe(client, binding).json()["estimated_cost"] == pytest.approx(0.0002), "200 毫秒 × 0.001"
+
+
+async def test_deepseek_fetch_probe_reads_one_page(db, ds_upstream: _DeepSeekUpstream) -> None:
+    with _client() as client:
+        _, binding = await _ds_tooled(client, "json_fetch")
+
+        assert _probe(client, binding).json()["ok"] is True
+
+    assert json.loads(ds_upstream.requests[0].content) == {"url": "https://example.com"}
+
+
+async def test_deepseek_search_probe_asks_for_one_result(db, ds_upstream: _DeepSeekUpstream) -> None:
+    await _priced([("deepseek_search", None, "search", "per_request", 0.005)])
+    with _client() as client:
+        _, binding = await _ds_tooled(client, "json_search")
+
+        assert _probe(client, binding).json()["estimated_cost"] == pytest.approx(0.005)
+
+    assert json.loads(ds_upstream.requests[0].content) == {"query": "connectivity test", "count": 1, "need_content": False}

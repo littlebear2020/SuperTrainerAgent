@@ -118,10 +118,12 @@ def ensure_vimax_allows_voice(voice_id: str | None) -> None:
 # ── 合成 ───────────────────────────────────────────────────────────────────
 
 
-async def _record(target: DispatchTarget, adapter: Adapter, status: str, elapsed_ms: int, text: str, *, error: AdapterError | None = None) -> None:
+async def _record(target: DispatchTarget, adapter: Adapter, status: str, elapsed_ms: int, text: str, *, error: AdapterError | None = None, speech: Speech | None = None) -> None:
     if target.pricing_provider is None or adapter.self_records_ledger:
         return
-    extra: dict[str, Any] = {"model": target.upstream_model, "voice_id": target.voice_id, "binding": target.name, "char_count": len(text)}
+    # 字符数是千字价目的计量依据：上游有自己的计费口径（如中文一个字算两个）就用它报的数
+    char_count = speech.billable_chars if speech is not None and speech.billable_chars is not None else len(text)
+    extra: dict[str, Any] = {"model": target.upstream_model, "voice_id": target.voice_id, "binding": target.name, "char_count": char_count}
     if error is not None:
         extra["error"] = str(error)[:_ERROR_EXCERPT]
         if error.status_code is not None:
@@ -147,7 +149,7 @@ async def _synthesize_with_retry(target: DispatchTarget, text: str, *, speed: fl
             logger.warning("model-config: 渠道音色 %s 第 %d 次合成失败（%s），%g 秒后重试", target.voice_id, attempt, exc, RETRY_WAIT_SECONDS)
             await asyncio.sleep(RETRY_WAIT_SECONDS)
         else:
-            await _record(target, adapter, "success", stopwatch.elapsed_ms, text)
+            await _record(target, adapter, "success", stopwatch.elapsed_ms, text, speech=speech)
             return speech
     raise AssertionError("unreachable")
 

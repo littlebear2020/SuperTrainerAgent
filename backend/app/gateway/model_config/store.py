@@ -39,9 +39,7 @@ from app.gateway.model_config.refs import ModelReference, describe_references, f
 from app.gateway.model_config.schemas import (
     AUTH_STYLES,
     CAPABILITIES,
-    CAPABILITY_FETCH,
     CAPABILITY_LLM,
-    CAPABILITY_SEARCH,
     CAPABILITY_SPECS,
     CREDENTIAL_SOURCES,
     DDG_SEARCH,
@@ -98,10 +96,6 @@ def _restore_cooldown(channel_id: str, reserved: float | _NoCooldown) -> None:
         _PROBE_LAST.pop(channel_id, None)
     else:
         _PROBE_LAST[channel_id] = reserved
-
-
-#: 这些能力的 ``upstream_model`` 是显示标签而不是要发给上游的模型 / 音色 id
-_LABEL_UPSTREAM_MODEL_CAPABILITIES = frozenset({CAPABILITY_SEARCH, CAPABILITY_FETCH})
 
 
 def reset_probe_cooldowns() -> None:
@@ -655,8 +649,8 @@ class ModelConfigStore:
             # LLM 的绑定名是名册注册名（会被 mode_defaults 等引用），不允许空白与斜杠；其余能力只是显示名
             raise InvalidInput("invalid_name", "绑定名不能为空、最长 64 个字符；对话模型的注册名还不能含空白或斜杠。")
         clean_model = (upstream_model or "").strip()
-        # search / fetch 工具没有「模型」要发给上游，upstream_model 只是显示标签（seed 写的就是渠道名），可以带空白
-        is_label = capability in _LABEL_UPSTREAM_MODEL_CAPABILITIES
+        # 这类工具没有「模型」要发给上游，upstream_model 只是显示标签（seed 写的就是渠道名），可以带空白
+        is_label = combo.model_is_label
         if not clean_model or len(clean_model) > 128 or (not is_label and any(ch.isspace() for ch in clean_model)):
             raise InvalidInput("invalid_upstream_model", "上游模型 / 音色 id 不能为空、最长 128 个字符；模型与音色 id 不能含空白。")
         siblings = (await session.execute(sa.select(CapabilityBindingRow))).scalars().all()
