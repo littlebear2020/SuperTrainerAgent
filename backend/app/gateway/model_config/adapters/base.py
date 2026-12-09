@@ -3,8 +3,8 @@
 adapter 只依赖协议（搜索 / 抓取 / 识别 / 合成），不依赖具体渠道；「协议族 × 预设」决定用哪个 adapter。
 一次调用建一个实例：它持有分发目标——包括解密后的凭据，所以不可跨调用复用、不进日志。
 
-错误语义（计划「回退与可见性」）：``AdapterError.retryable`` 为真表示值得换下一条绑定再试——429 / 5xx /
-超时 / 传输层失败；其余 4xx 是配置或请求本身的问题，换一条绑定也不会好，直接抛给调用方。
+错误语义（计划「回退与可见性」）：``AdapterError.retryable`` 为真表示值得换下一条绑定再试——408 / 429 /
+5xx / 超时 / 传输层失败；其余 4xx 是配置或请求本身的问题，换一条绑定也不会好，直接抛给调用方。
 """
 
 from __future__ import annotations
@@ -119,6 +119,8 @@ class Speech:
     audio: bytes
     audio_format: str
     words: tuple[dict[str, Any], ...] = ()
+    #: 上游实际计费的字符数（有的渠道中文一个字算两个）；None = 上游没有单独的口径，按原文长度记
+    billable_chars: int | None = None
 
 
 @dataclass(frozen=True)
@@ -132,6 +134,11 @@ class AudioInput:
 
 
 # ── 基类 ─────────────────────────────────────────────────────────────────────
+
+
+def retryable_status(status: int) -> bool:
+    """HTTP 状态是否值得换下一条绑定再试：408（上游读请求体超时）/ 429 / 5xx 是，其余 4xx 不是。"""
+    return status in (408, 429) or status >= 500
 
 
 class Adapter:
@@ -199,7 +206,16 @@ class Adapter:
             head = f"鉴权失败（HTTP {status}）"
         else:
             head = f"上游返回 HTTP {status}"
-        return AdapterError(head + suffix, status_code=status, retryable=status == 429 or status >= 500)
+        return AdapterError(head + suffix, status_code=status, retryable=retryable_status(status))
+
+    def _error_object(self, what: str, error: Mapping[str, Any], *, transient: tuple[str, ...] = ()) -> AdapterError:
+        """上游在 HTTP 200 的 body 里回的错误对象（OpenAI 兼容形态：``message`` / ``type`` / ``code``）。
+
+        ``transient`` 是错误码里出现就值得换下一条绑定的片段（超时 / 服务端临时故障）；其余按「换一条绑定也
+        不会好」处理。
+        """
+        code = str(error.get("code") or error.get("type") or "").strip()
+        return AdapterError(f"{what}返回错误 {code}：{self._excerpt(str(error.get('message', '')))}", retryable=any(marker in code for marker in transient))
 
     async def _request(
         self,
@@ -209,12 +225,16 @@ class Adapter:
         headers: Mapping[str, str] | None = None,
         params: Mapping[str, Any] | None = None,
         json: Any = None,
+        data: Mapping[str, Any] | None = None,
+        files: Mapping[str, Any] | None = None,
         timeout: float | None = None,
     ) -> httpx.Response:
+        """发一次请求、整段读回。``json`` 是 JSON 请求体；``data`` + ``files`` 是 multipart（表单字段与文件，
+        ``Content-Type`` 的 boundary 由 httpx 写，``headers`` 里不要再带它）。"""
         timeout = self.timeout_seconds if timeout is None else timeout
         try:
             async with httpx.AsyncClient(transport=self._transport or _transport, timeout=timeout) as client:
-                response = await client.request(method, url, headers=headers, params=params, json=json)
+                response = await client.request(method, url, headers=headers, params=params, json=json, data=data, files=files)
         except httpx.TimeoutException as exc:
             raise AdapterError(f"连接超时（{timeout:g} 秒内无响应）", status_code=504, retryable=True) from exc
         except httpx.HTTPError as exc:
@@ -222,6 +242,23 @@ class Adapter:
         if response.is_error:
             raise self._http_error(response)
         return response
+
+    async def _stream_bytes(self, url: str, *, headers: Mapping[str, str], json_body: Any, timeout: float) -> tuple[bytes, str]:
+        """POST 一个 JSON、把响应体整段读回（上游边生成边流的音频）；返回 (字节, 响应的 content-type)。"""
+        try:
+            async with httpx.AsyncClient(transport=self._transport or _transport, timeout=timeout) as client:
+                async with client.stream("POST", url, headers=headers, json=json_body) as response:
+                    if response.is_error:
+                        await response.aread()
+                        raise self._http_error(response)
+                    chunks = [chunk async for chunk in response.aiter_bytes()]
+                    return b"".join(chunks), response.headers.get("content-type", "")
+        except AdapterError:
+            raise
+        except (httpx.TimeoutException, TimeoutError) as exc:
+            raise AdapterError(f"连接超时（{timeout:g} 秒内无响应）", status_code=504, retryable=True) from exc
+        except httpx.HTTPError as exc:
+            raise AdapterError(f"连接失败：{type(exc).__name__}", status_code=502, retryable=True) from exc
 
     async def _stream_sse(
         self,
@@ -314,4 +351,5 @@ __all__ = [
     "Utterance",
     "Word",
     "data_url",
+    "retryable_status",
 ]

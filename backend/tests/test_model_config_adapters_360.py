@@ -205,7 +205,7 @@ async def test_an_error_envelope_is_not_retried_and_does_not_echo_the_key(payloa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("status", "retryable"), [(429, True), (500, True), (503, True), (400, False), (401, False), (403, False)])
+@pytest.mark.parametrize(("status", "retryable"), [(429, True), (500, True), (503, True), (408, True), (400, False), (401, False), (403, False), (402, False)])
 async def test_http_errors_follow_the_fallback_rule_and_never_echo_the_key(status: int, retryable: bool) -> None:
     adapter = search_360.Search360Adapter(_target("json_search", capability="search", upstream_model="aiso-pro"), transport=_client(lambda request: httpx.Response(status, text=f"denied: Authorization {KEY}")))
 

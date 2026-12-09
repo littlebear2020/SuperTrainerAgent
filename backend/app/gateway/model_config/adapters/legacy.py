@@ -25,7 +25,7 @@ from typing import Any
 
 import httpx
 
-from app.gateway.model_config.adapters.base import Adapter, AdapterError, EmptyResult, FetchResult, SearchItem, SearchResult, Speech
+from app.gateway.model_config.adapters.base import Adapter, AdapterError, EmptyResult, FetchResult, SearchItem, SearchResult, Speech, retryable_status
 from app.gateway.model_config.adapters.registry import register
 from app.gateway.model_config.schemas import DDG_SEARCH, OPENSPEECH_TTS, READER_FETCH
 
@@ -106,7 +106,7 @@ class VolcengineTTSAdapter(Adapter):
             audio, words = await DoubaoTTSClient(access_key=self.api_key).synthesize_sse_with_timestamps(speaker=self.upstream_model, text=text, output_format=output_format, speed_ratio=speed, section_id=section_id, emotion=emotion)
         except DoubaoTTSHTTPError as exc:
             # 与原豆包路径同一个口径：429 / 5xx 值得再试，其余 4xx（鉴权 / 配置）不试
-            raise AdapterError(self._excerpt(str(exc)), status_code=exc.status_code, retryable=exc.status_code == 429 or exc.status_code >= 500) from exc
+            raise AdapterError(self._excerpt(str(exc)), status_code=exc.status_code, retryable=retryable_status(exc.status_code)) from exc
         except TRANSPORT_TTS_ERRORS as exc:
             timed_out = isinstance(exc, _TIMEOUTS)
             raise AdapterError(f"连接{'超时' if timed_out else '中断'}：{type(exc).__name__}", status_code=504 if timed_out else 502, retryable=True) from exc
