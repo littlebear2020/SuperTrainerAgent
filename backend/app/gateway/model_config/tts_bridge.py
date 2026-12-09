@@ -26,13 +26,14 @@ from app.gateway.model_config import adapters
 from app.gateway.model_config.adapters.base import Adapter, AdapterError, Speech
 from app.gateway.model_config.materialize import DispatchTarget
 from app.gateway.model_config.registry_clock import capability_targets
-from app.gateway.model_config.schemas import CAPABILITY_TTS
+from app.gateway.model_config.schemas import CAPABILITY_TTS, MAX_TTS_CONCURRENCY
 from app.gateway.video_gen.orchestration.tts import TTSResult
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_VOICE_ID = "doubao:zh_female_vv_uranus_bigtts"
-#: 渠道音色默认的并发档位：付费云 TTS 有限流，按 3 走（与豆包同一档）；绑定参数 ``concurrency`` 可以往下调
+#: 渠道音色默认的并发档位：付费云 TTS 有限流，按 3 走（与豆包同一档）；绑定参数 ``concurrency`` 能在
+#: 1–``MAX_TTS_CONCURRENCY`` 之间调，往上调时下面 ``channel_voice_concurrency`` 会告警一条
 DEFAULT_CHANNEL_CONCURRENCY = 3
 #: 同一条绑定最多试 3 次（429 / 5xx / 超时），与豆包那条路径同一个口径
 RETRY_ATTEMPTS = 3
@@ -80,14 +81,27 @@ def channel_voice_as_dict(target: DispatchTarget) -> dict[str, str]:
 
 
 def channel_voice_concurrency(voice_id: str | None) -> int | None:
-    """这条渠道的并发档位（绑定参数 ``concurrency``，留空 3）；不是渠道音色返回 None。"""
+    """这条渠道的并发档位（绑定参数 ``concurrency``，留空 3）；不是渠道音色返回 None。
+
+    高过默认档位时告警一条：付费云 TTS 有限流，高过上游档位会持续 429，而音色属于渠道、不换第二条绑定，
+    同一条最多试 ``RETRY_ATTEMPTS`` 次后配音直接失败。值本身不拦——上游档位够宽时调高是合法配置。
+    """
     target = channel_voice_target(voice_id)
     if target is None:
         return None
     try:
-        return max(1, min(int((target.params or {}).get("concurrency") or DEFAULT_CHANNEL_CONCURRENCY), 10))
+        value = max(1, min(int((target.params or {}).get("concurrency") or DEFAULT_CHANNEL_CONCURRENCY), MAX_TTS_CONCURRENCY))
     except (TypeError, ValueError):
         return DEFAULT_CHANNEL_CONCURRENCY
+    if value > DEFAULT_CHANNEL_CONCURRENCY:
+        logger.warning(
+            "渠道音色 %s 的并发档位被调到了 %d（默认 %d）：高过上游限流档位会持续 429，而音色属于渠道、不换第二条绑定，同一条最多试 %d 次后配音直接失败——确认上游档位够宽再这么配",
+            voice_id,
+            value,
+            DEFAULT_CHANNEL_CONCURRENCY,
+            RETRY_ATTEMPTS,
+        )
+    return value
 
 
 def channel_voice_pricing(voice_id: str | None) -> tuple[str | None, str] | None:
