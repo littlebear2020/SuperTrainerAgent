@@ -94,6 +94,11 @@ def _event_error(event: dict[str, Any], adapter: ASRVolcengineAdapter, *, what: 
     return AdapterError(f"{what} {error.get('code') or kind or '未知错误'}：{adapter._excerpt(str(error.get('message', '')))}", retryable=kind == "server_error")
 
 
+def _budget(seconds: float, realtime: bool) -> float:
+    """整个会话的时间预算：建会话 + 收尾 + 音频时长（连发模式按上游至少四倍于实时）+ 余量。"""
+    return CREATE_TIMEOUT + FINISH_TIMEOUT + _BUDGET_MARGIN + (seconds if realtime else seconds / _FAST_SPEED)
+
+
 class ASRVolcengineAdapter(Adapter):
     @property
     def endpoint(self) -> str:
@@ -149,8 +154,7 @@ class ASRVolcengineAdapter(Adapter):
         }
 
     async def _recognise(self, pcm: bytes, rate: int, *, realtime: bool) -> _Session:
-        seconds = len(pcm) / (rate * 2)
-        budget = CREATE_TIMEOUT + FINISH_TIMEOUT + _BUDGET_MARGIN + (seconds if realtime else seconds / _FAST_SPEED)
+        budget = _budget(len(pcm) / (rate * 2), realtime)
         url = self._realtime_url()  # 端点配置不合法在这里就抛，不进下面的异常归一
         state = _Session()
         closing = asyncio.Event()

@@ -419,6 +419,8 @@ class _RealtimeServer:
         self.hang, self.drop, self.eof, self.stall = hang, drop, eof, stall
         self.on_connect, self.fail_after_chunks, self.mid_stream = on_connect, fail_after_chunks, mid_stream
         self.chunks_received = 0
+        #: 连接是否已经关掉（``__aexit__`` 跑过）
+        self.exited = False
         self.incoming: asyncio.Queue = asyncio.Queue()
         self.sent: list[dict[str, Any]] = []
         self.audio_sent = 0
@@ -431,7 +433,7 @@ class _RealtimeServer:
         return self
 
     async def __aexit__(self, *exc_info: object) -> None:
-        return None
+        self.exited = True
 
     async def send(self, message: str) -> None:
         event = json.loads(message)
@@ -816,12 +818,49 @@ async def test_the_whole_session_has_a_budget_even_when_a_send_stalls(monkeypatc
     monkeypatch.setattr(asr_volcengine, "_BUDGET_MARGIN", 0.05)
     monkeypatch.setattr(asr_volcengine, "CREATE_TIMEOUT", 0.5)
     monkeypatch.setattr(asr_volcengine, "FINISH_TIMEOUT", 0.5)
-    _patch_realtime(monkeypatch, stall=True)
+    server, _ = _patch_realtime(monkeypatch, stall=True)
+    pending_before = await _settled_pending_tasks()
 
     with pytest.raises(AdapterError, match="会话超时") as exc:
         await _asr({"send_mode": "fast"}).transcribe(AudioInput(data=_wav(1), suffix=".wav"))
 
     assert (exc.value.retryable, exc.value.status_code) == (True, 504)
+    assert server.exited, "连接已经关掉"
+    assert await _settled_pending_tasks() == pending_before, "会话结束了：监听任务不留下来"
+
+
+async def _settled_pending_tasks() -> int:
+    """让已经请求取消的任务跑完取消，再数还挂着的任务（不含当前这个）。"""
+    for _ in range(3):
+        await asyncio.sleep(0)
+    return len([task for task in asyncio.all_tasks() if task is not asyncio.current_task() and not task.done()])
+
+
+@pytest.mark.asyncio
+async def test_cancelling_the_call_mid_session_closes_the_connection_and_stops_the_listener(monkeypatch: pytest.MonkeyPatch) -> None:
+    """调用方等不下去了（客户端断开）：取消要原样穿出去，不留下一路还开着的会话和一个挂在接收上的任务。"""
+    server, _ = _patch_realtime(monkeypatch)
+    pending_before = await _settled_pending_tasks()
+    call = asyncio.create_task(_asr().transcribe(AudioInput(data=_wav(2), suffix=".wav")))  # 按音频时钟发包：要发 2 秒
+
+    await asyncio.sleep(0.25)  # 已经发出去两三包
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+
+    kinds = [event["type"] for event in server.sent]
+    assert 1 <= kinds.count("input_audio_buffer.append") <= 4 and "session.close" not in kinds, "取消之后不再发包"
+    assert server.exited, "连接已经关掉"
+    assert await _settled_pending_tasks() == pending_before, "监听任务不留下来"
+
+
+@pytest.mark.parametrize(
+    ("seconds", "realtime", "expected"),
+    [(60, True, 160), (60, False, 115), (900, True, 1000), (3600, False, 1000)],
+)
+def test_the_session_budget_is_create_plus_finish_plus_the_audio_plus_a_margin(seconds: float, realtime: bool, expected: float) -> None:
+    """建会话 30 秒 + 收尾 60 秒 + 音频时长（连发模式按上游至少四倍于实时）+ 10 秒余量：卡死的发送靠这份预算兜住。"""
+    assert asr_volcengine._budget(seconds, realtime) == expected
 
 
 @pytest.mark.asyncio
