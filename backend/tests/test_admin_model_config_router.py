@@ -757,6 +757,13 @@ async def test_forms_export_schema_and_enums(db, master_key: str) -> None:
     assert all(family["capabilities"] for family in forms["protocol_families"]), "没有「选得到却建不了」的协议族"
 
 
+async def test_forms_export_the_families_whose_channels_can_be_probed(db, master_key: str) -> None:
+    """渠道行的「探活」按钮按这个列表渲染：工具类协议族没有不出钱的只读端点，渠道级探活必然 422。"""
+    with _client() as client:
+        forms = client.get("/api/admin/model-config/forms").json()
+    assert forms["channel_probe_families"] == ["openai_chat"]
+
+
 async def test_registry_summary_reports_unpriced_and_source(db) -> None:
     with _client() as client:
         _binding(client, _channel(client)["id"], "m-a")

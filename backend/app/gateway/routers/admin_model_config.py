@@ -236,8 +236,11 @@ async def _run_probe(store: ModelConfigStore, *, channel_id: str | None, binding
 
 @router.get("/model-config/forms", summary="表单枚举与 JSON Schema")
 async def get_forms() -> dict[str, Any]:
-    """能力 / 协议族 / 预设 / 可建组合及其参数 JSON Schema——前端据此渲染表单，不硬编码枚举。"""
-    return {**form_schemas(), "master_key_configured": master_key_configured()}
+    """能力 / 协议族 / 预设 / 可建组合及其参数 JSON Schema——前端据此渲染表单，不硬编码枚举。
+
+    ``channel_probe_families`` 是渠道行「探活」按钮的渲染依据：不在里面的协议族渠道级探活必然 422。
+    """
+    return {**form_schemas(), "channel_probe_families": probe.channel_probe_families(), "master_key_configured": master_key_configured()}
 
 
 @router.get("/model-config/registry", summary="名册状态")

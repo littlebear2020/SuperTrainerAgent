@@ -357,6 +357,7 @@ const FORMS: ModelConfigForms = {
   probe_statuses: ["unverified", "pass", "fail"],
   credential_sources: ["env", "encrypted"],
   skill_export_env_names: ["QIHU_API_KEY"],
+  channel_probe_families: ["openai_chat"],
   master_key_configured: true,
   combos: [
     {

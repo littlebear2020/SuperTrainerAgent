@@ -101,6 +101,7 @@ const EMPTY_FORMS: ModelConfigForms = {
   probe_statuses: [],
   credential_sources: [],
   skill_export_env_names: [],
+  channel_probe_families: [],
   master_key_configured: false,
 };
 
@@ -983,15 +984,20 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
                         >
                           {c.mcAddCredential}
                         </button>
-                        <button
-                          type="button"
-                          className="text-[10px] underline"
-                          data-testid={`mc-channel-probe-${channel.id}`}
-                          disabled={busy}
-                          onClick={() => handleProbe(channel)}
-                        >
-                          {c.mcProbeConnect}
-                        </button>
+                        {/* 渠道级探活只有连通档：协议族不在后端导出的白名单里时点下去必然 422，索性不渲染 */}
+                        {forms.channel_probe_families.includes(
+                          channel.protocol_family,
+                        ) && (
+                          <button
+                            type="button"
+                            className="text-[10px] underline"
+                            data-testid={`mc-channel-probe-${channel.id}`}
+                            disabled={busy}
+                            onClick={() => handleProbe(channel)}
+                          >
+                            {c.mcProbeConnect}
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>

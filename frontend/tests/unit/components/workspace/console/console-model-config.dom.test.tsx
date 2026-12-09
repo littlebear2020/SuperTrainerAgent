@@ -225,6 +225,7 @@ const FORMS: ModelConfigForms = {
   probe_statuses: ["unverified", "pass", "fail"],
   credential_sources: ["env", "encrypted"],
   skill_export_env_names: ["QIHU_API_KEY"],
+  channel_probe_families: ["openai_chat"],
   master_key_configured: true,
 };
 
@@ -791,6 +792,41 @@ describe("model-config panels", () => {
     expect(String(mocks.toast.error.mock.calls[0]?.[0])).toContain(
       "鉴权失败（HTTP 401）",
     );
+  });
+
+  it("工具类协议族的渠道行不渲染「探活」：渠道级探活对它们必然 422", async () => {
+    mocks.api.fetchModelChannels.mockResolvedValue({
+      channels: [
+        makeChannel({
+          id: "c1",
+          name: "对话渠道",
+          protocol_family: "openai_chat",
+        }),
+        makeChannel({
+          id: "c2",
+          name: "360 语音合成",
+          protocol_family: "sse_tts",
+        }),
+        makeChannel({
+          id: "c3",
+          name: "火山语音合成",
+          protocol_family: "openspeech_tts",
+          preset: "volcengine",
+        }),
+      ],
+      registry_version: 4,
+    });
+    await render(<ConsoleChannelsPanel enabled />);
+    expect(
+      container.querySelector('[data-testid="mc-channel-probe-c1"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="mc-channel-probe-c2"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="mc-channel-probe-c3"]'),
+    ).toBeNull();
+    expect(mocks.api.probeModelChannel).not.toHaveBeenCalled();
   });
 
   it("启停渠道走乐观锁：带上读取时的 version", async () => {
