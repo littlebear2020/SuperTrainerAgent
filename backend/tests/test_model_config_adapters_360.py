@@ -477,6 +477,35 @@ async def test_a_non_zero_sse_code_is_an_error_without_the_key() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["0", "", "   ", 20000000, "20000000"])
+async def test_a_success_code_arriving_as_a_string_or_blank_is_still_a_success(code: object) -> None:
+    """360 网关会把成功的 code 下发成字符串 "0" 或空串（豆包客户端 2026-07-22 审计遇到的是同一类形态）；火山 V3 流末尾的
+    SessionFinish 是 20000000，被透传进来也是成功。按数字严格比较会让整条绑定恒定不可用。"""
+    body = _sse({"code": code, "message": "OK", "data": _b64(b"MP3A"), "sentence": {"text": "你", "words": []}})
+    adapter = tts_360.TTS360Adapter(
+        _target("sse_tts", capability="tts", upstream_model="speaker-1", params={"gender": "male"}), transport=_client(lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body))
+    )
+
+    speech = await adapter.synthesize("你好")
+
+    assert speech.audio == b"MP3A"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["500", " 500 ", "45000001"])
+async def test_a_failure_code_in_any_shape_is_reported_with_that_code(code: str) -> None:
+    body = _sse({"code": code, "message": f"speaker not found: {KEY}", "data": ""})
+    adapter = tts_360.TTS360Adapter(
+        _target("sse_tts", capability="tts", upstream_model="speaker-1", params={"gender": "male"}), transport=_client(lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body))
+    )
+
+    with pytest.raises(AdapterError) as exc:
+        await adapter.synthesize("你好")
+
+    assert code.strip() in str(exc.value) and exc.value.retryable is False and KEY not in str(exc.value)
+
+
+@pytest.mark.asyncio
 async def test_synthesize_without_any_audio_fails_instead_of_returning_silence() -> None:
     body = _sse({"code": 0, "message": "OK", "data": "", "sentence": {"phonemes": [], "text": "", "words": []}, "usage": {"text_words": 0}})
     adapter = tts_360.TTS360Adapter(
