@@ -368,6 +368,65 @@ async def test_a_seed_that_fails_transiently_is_retried_on_the_next_cycle(db, cl
 
 
 @pytest.mark.asyncio
+async def test_a_seed_that_keeps_failing_is_retried_on_a_backoff_not_every_cycle(db, clock_app, fast_poll: None, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """seed 每次都失败（确定性故障，比如唯一索引冲突）时不能每个轮询周期都跑一遍「物化 + 整个 seed 写事务 + 再物化」。
+
+    版本戳没变就按退避间隔重试；退避到期后接着试，直到恢复。"""
+    raw = {"models": [_model("m-a", "up-a")]}
+    config = _config(raw)
+    set_app_config(config)
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    monkeypatch.setenv("DEER_FLOW_CONFIG_PATH", str(config_file))
+    monkeypatch.setattr(clock, "_TRANSIENT_RETRY_SECONDS", 0.5, raising=False)
+    attempts = {"count": 0}
+
+    async def failing_seed(seed_config):
+        attempts["count"] += 1
+
+    monkeypatch.setattr(clock, "seed_on_startup", failing_seed)
+
+    await clock.start_registry_clock(clock_app, config)
+    assert attempts["count"] == 1, "首版构建时补种一次"
+
+    await asyncio.sleep(0.15)  # 首轮轮询（50ms）立刻重试一次：启动那一下可能只是库抖了
+    first = attempts["count"]
+    assert first <= 2, f"启动失败后立刻重试一次就够，实际补种了 {first} 次"
+    await asyncio.sleep(0.15)  # 又 3 个轮询周期过去，仍在退避窗口内
+    assert attempts["count"] == first, f"退避窗口内不应每个周期都重试，实际补种了 {attempts['count']} 次"
+    assert clock.registry_status()["registry_error_code"] == "not_seeded"
+
+    assert await _wait_until(lambda: attempts["count"] > first), "退避到期后接着重试"
+
+
+@pytest.mark.asyncio
+async def test_a_new_version_stamp_retries_a_transient_failure_without_waiting_for_the_backoff(db, clock_app, fast_poll: None, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """退避只针对「版本戳没变」的原地重试：有人写库抬了版本戳就立刻试，不等退避到期。"""
+    raw = {"models": [_model("m-a", "up-a")]}
+    config = _config(raw)
+    set_app_config(config)
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    monkeypatch.setenv("DEER_FLOW_CONFIG_PATH", str(config_file))
+    monkeypatch.setattr(clock, "_TRANSIENT_RETRY_SECONDS", 30.0, raising=False)
+    attempts = {"count": 0}
+
+    async def failing_seed(seed_config):
+        attempts["count"] += 1
+
+    async def bumped_read(session_factory):
+        return 99
+
+    monkeypatch.setattr(clock, "seed_on_startup", failing_seed)
+
+    await clock.start_registry_clock(clock_app, config)
+    assert attempts["count"] == 1
+    monkeypatch.setattr(clock, "_read_version", bumped_read)
+
+    assert await _wait_until(lambda: attempts["count"] >= 2, timeout=1.0), "版本戳变了就立刻重试，不等 30 秒退避"
+
+
+@pytest.mark.asyncio
 async def test_yaml_switch_keeps_the_yaml_roster_and_starts_no_poller(db, clock_app, monkeypatch: pytest.MonkeyPatch) -> None:
     """部署方显式回滚：名册 = yaml、不起轮询、不带 degraded 标记（那是选择，不是故障）。"""
     monkeypatch.setenv("MODEL_REGISTRY_SOURCE", "yaml")
