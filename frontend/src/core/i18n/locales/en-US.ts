@@ -539,7 +539,7 @@ export const enUS: Translations = {
     providerQihuFetch: "360 Web Reader",
     providerQihuAsr: "360 Transcription",
     providerDeepseekSearch: "DeepSeek Search",
-    providerDeepseekFetch: "DeepSeek Fetch",
+    providerDeepseekFetch: "DeepSeek Web Fetch",
     providerDeepseekOcr: "DeepSeek OCR",
     providerDeepseekAsr: "DeepSeek Transcription",
     providerDeepseekTts: "DeepSeek Voice",
