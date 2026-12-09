@@ -1,11 +1,11 @@
 # model-config 遗留缺陷核实与修复（Trae 评审）changelog
 
-> **状态**：**已执行**——26 笔改动 commit 落在分支 `model-config-hardening-findings`（基点 `71373401` = origin/main），PR #113：Trae 评审 22 条逐条处置 21 笔（另 1 笔是 backlog 登记），AI 评审第 1 轮 4 条 3 笔，第 2 轮 7 条修 2 条 2 笔（另 5 条 low 登记 backlog）。评审 brief：Trae「核实并修复 model-config 的遗留缺陷」；被评审的批次见 `changelog-2026-12-08-model-config.md` 与 `docs/plans/2026-12-08-model-config-plan.md`。**未部署**；付费调用 0 笔；live 用例仍是 `RUN_LIVE=1` opt-in，本批没有触发。
+> **状态**：**已执行**——27 笔改动 commit 落在分支 `model-config-hardening-findings`（基点 `71373401` = origin/main），PR #113：Trae 评审 22 条逐条处置 21 笔（另 1 笔是 backlog 登记），AI 评审第 1 轮 4 条 3 笔，第 2 轮 7 条修 2 条 2 笔（另 5 条 low 登记 backlog），第 3 轮 5 条修 1 条 1 笔（2 条 medium 核实不成立、2 条 low 登记 backlog）。评审 brief：Trae「核实并修复 model-config 的遗留缺陷」；被评审的批次见 `changelog-2026-12-08-model-config.md` 与 `docs/plans/2026-12-08-model-config-plan.md`。**未部署**；付费调用 0 笔；live 用例仍是 `RUN_LIVE=1` opt-in，本批没有触发。
 > **TL;DR**：
 > - 做了什么：逐条核实 22 条评审意见——18 条成立已修（P2-17 只更正文档、无行为变更）、2 条部分成立已修（P2-16 / P2-19）、2 条按用户口径不修（P1-11 触 ViMax、P2-18 触声音分身）。每条独立 commit，先写会红的用例再改实现；另按 brief §5 更正原 changelog 与计划里「并发保存 → 第二个 409」的说法，10 条范围外发现登记 `docs/findings-backlog.md`。
-> - 关键决策：乐观锁改成条件更新（原子认领版本，认领不到即 409）；渠道停用保持「其下绑定不生效」的派生语义，不逐条改 `enabled` 位；PATCH 的非空字段在 schema 层拒绝显式 null；200 body 里的限流码与 HTTP 429 共用一份大小写不敏感的标记集合；TTS 并发上限取「告警」而不压到 3；必然 422 的渠道探活按钮隐藏而非禁用；定价面板读失败时有数据就保留表格与未保存的修改、只停用整表保存（AI 评审第 1 轮改掉了最初的「错误优先」）；seed 持续失败时按 30 秒退避重试、版本戳变了立刻试（AI 评审第 2 轮）。
+> - 关键决策：乐观锁改成条件更新（原子认领版本，认领不到即 409）；渠道停用保持「其下绑定不生效」的派生语义，不逐条改 `enabled` 位；PATCH 的非空字段在 schema 层拒绝显式 null；200 body 里的限流码与 HTTP 429 共用一份大小写不敏感的标记集合；TTS 并发上限取「告警」而不压到 3；必然 422 的渠道探活按钮隐藏而非禁用；定价面板读失败时有数据就保留表格与未保存的修改、只停用整表保存（AI 评审第 1 轮改掉了最初的「错误优先」）；seed 持续失败时按 30 秒退避重试、版本戳变了立刻试（AI 评审第 2 轮）；SSE 行缓冲改成攒片段、只在新解码的那一块里找换行（AI 评审第 3 轮）。
 > - 影响面：`backend/app/gateway/model_config/` 全域（store / dispatch / adapters / probe / refs / registry_clock / schemas / secrets / tts_bridge / bootstrap / router）+ `deerflow/config/registry_overlay.py` + 前端控制台四个面板、类型与 i18n。**无数据库迁移、无 `config.yaml` 改动（`config_version` 未动）**。行为变更集中在：真并发保存、PATCH 传 null、限流降级、渠道停用语义、流式响应上限、探活按钮与花费提示、定价面板错误态。
-> - 验证：每条都有先红后绿的定向证据（见「逐条结论」的「验证」列）；AI 评审第 1、2 轮修完后四个门禁都重跑过，仍全绿——后端全量 `make test` → `12229 passed, 109 skipped`、前端 `pnpm check` → 退出码 0（eslint 0 error）、根 `make check` → 退出码 0、`check_docs_convention.py` → `OK 仓库治理约定全过`；pre-commit 六项全 Passed。未部署——生图 / 生视频与真实上游行为不在本批验证范围内。
+> - 验证：每条都有先红后绿的定向证据（见「逐条结论」的「验证」列；第 3 轮那条是纯性能改动，红用例断言的是处理时间随块数线性增长）；AI 评审第 1、2、3 轮修完后四个门禁都重跑过，仍全绿——后端全量 `make test` → `12230 passed, 109 skipped`（第 3 轮第一次跑有 1 条与本批无关的顺序依赖用例失败，第二次全绿，见「验收记录」）、前端 `pnpm check` → 退出码 0（eslint 0 error）、根 `make check` → 退出码 0、`check_docs_convention.py` → `OK 仓库治理约定全过`；pre-commit 六项全 Passed。未部署——生图 / 生视频与真实上游行为不在本批验证范围内。
 
 ## 逐条结论
 
@@ -13,7 +13,7 @@
 |---|---|---|---|---|
 | P0-1 乐观锁不是 CAS | 成立已修 | `919b96c9` | `store.py:381` `_claim_version`（`UPDATE … WHERE id=:id AND version=:expected`），四处写入点 `:472` / `:572` / `:603` / `:800` 改调它 | 红：两事务并发 `gather` 都成功（`assert (2 == 1)`）、过期快照四参全 `DID NOT RAISE Conflict`；绿：store / router / probe 146 passed |
 | P0-2 回退包裹层让「未实现流式」的模型失去 langchain 兜底 | 成立已修 | `7ea3be97` | `registry_overlay.py:245-256` 转发 `_streaming_disabled` / `_should_stream` / `_should_use_protocol_streaming` | 红：`NotImplementedError`（`chat_models.py:2245`）；绿：`test_registry_overlay.py` 29 passed |
-| P0-3 SSE / WebSocket 流式响应没有字节上限 | 成立已修（WS 墙钟预算原已有，只补字节上限；计数口径在 AI 评审第 1 轮又修两处） | `6633f59e`、`2ce9022d`、`ac462de9` | `adapters/base.py:31` `MAX_STREAM_BYTES`、`:35` `MAX_STREAM_SECONDS`、`:268-336` 两处流式读；`adapters/ws.py:20` 单帧上限、`:30-38` 累计上限；`asr_volcengine.py` / `tts_deepseek.py` 改走带上限的 `frames`。第 1 轮：`ws.py:36` 文本帧改按 UTF-8 字节累计；`base.py` `_read_sse` 改 `aiter_bytes()` 逐块累计原始字节并自行切行 | 红：SSE `DID NOT RAISE`、WS 缺常量与上限；第 1 轮红：4 个中文字符的文本帧在上限 10 字节时不中止、无换行的流读完 1000 块（1 MB）才在 EOF 报错。绿：三个 adapter 测试文件 343 passed；第 1 轮绿：ws + 360 + volcengine + deepseek 410 passed |
+| P0-3 SSE / WebSocket 流式响应没有字节上限 | 成立已修（WS 墙钟预算原已有，只补字节上限；计数口径在 AI 评审第 1 轮又修两处，行缓冲复杂度在第 3 轮修） | `6633f59e`、`2ce9022d`、`ac462de9`、`c8522041` | `adapters/base.py:31` `MAX_STREAM_BYTES`、`:35` `MAX_STREAM_SECONDS`、`:268-336` 两处流式读；`adapters/ws.py:20` 单帧上限、`:30-38` 累计上限；`asr_volcengine.py` / `tts_deepseek.py` 改走带上限的 `frames`。第 1 轮：`ws.py:36` 文本帧改按 UTF-8 字节累计；`base.py` `_read_sse` 改 `aiter_bytes()` 逐块累计原始字节并自行切行。第 3 轮：`base.py:349-366` 行缓冲改成攒片段、只在新解码的那一段里找换行、遇到换行才 join | 红：SSE `DID NOT RAISE`、WS 缺常量与上限；第 1 轮红：4 个中文字符的文本帧在上限 10 字节时不中止、无换行的流读完 1000 块（1 MB）才在 EOF 报错；第 3 轮红：8000 块 × 8 KB 的单行花 8.8 秒（`assert 8.83 < 4.0`）。绿：三个 adapter 测试文件 343 passed；第 1 轮绿：ws + 360 + volcengine + deepseek 410 passed；第 3 轮绿：单行 0.65 秒、四个 adapter 文件 411 passed |
 | P0-4 分发层只兜两种异常 | 成立已修 | `fce49113` | `dispatch.py:86-89` 兜 `Exception` 并翻成可降级失败（不吞 `BaseException`）；`asr_360.py` 改抛 `AdapterError` | 红：原始 `ValueError` 穿出 `dispatch.run`（不记账、不降级）、`_int` 三参；绿：dispatch + 360 127 passed。`BaseException` 穿出的两条守卫用例修前修后都绿 |
 | P0-5 「保存后探活」链在面板卸载时被静默掐断 | 成立已修 | `e4abdfd6` | `console-capabilities-panel.tsx:350-431` 整条链改 `await mutateAsync` | 红：新 DOM 用例（切页签卸载面板后放行探活）`patchCapabilityBinding` 0 次调用、零 toast；绿：DOM 套件 61 passed、`tsc` exit 0 |
 | P1-6 引用守卫漏 `subagents.custom_agents.*.model` | 成立已修 | `ac2d8639` | `refs.py:123-128` | 红：`assert [] == ['subagents.custom_agents.analysis.model']`；绿：refs 21 passed + materialize / store / router / probe 172 passed |
@@ -66,6 +66,21 @@
 | low | `dispatch.py:86-97` | 兜底分支把原始异常一律标成 `retryable=True` | 不修（已知路径已由 P0-4 / P1-9 归一成 `AdapterError`；评审建议的按状态推导依赖 adapter 漏出带状态的原始异常）→ backlog | — |
 | low | `store.py:381-396` | `_claim_version` 成功后内存里的 `row.version` 靠调用方紧跟 `_touch(row)` 才跟上 | 不修：评审建议的 `row.version = version + 1` 会与 `_touch` 的 +1 叠加，版本多跳一格、照抄直接 409 → backlog | — |
 
+第 3 轮 5 条（medium ×3、low ×2）：1 条 medium 成立并修，2 条 medium 核实不成立，2 条 low 登记 backlog。第 3 轮已是 AGENTS.md 的轮次上限，medium 取「成本低就顺手修」。
+
+| 严重度 | 位置 | 问题 | 处置 | commit |
+|---|---|---|---|---|
+| medium | `adapters/base.py:357` | 没有换行的超长流里每来一块就把整段行缓冲复制并重扫一遍（O(n²)），同步 CPU 卡住事件循环（第 2 轮同一问题报 low，当时记 backlog） | 已修：攒片段、只在新解码的那一段里找换行、遇到换行才 join 一次 | `c8522041` |
+| medium | `adapters/base.py:368` | 内层 `except (httpx.TimeoutException, TimeoutError)` 会捕获外层 `asyncio.timeout` 的 `TimeoutError`，整体预算超时被报成单次读超时、外层分支成死代码 | 不成立（依据见下） | — |
+| medium | `console-capabilities-panel.tsx:400` | 探活链 `await` 之后才读 `draft.systemDefault`，链在途时表单被另开一张草稿替换，会按另一张草稿的默认位提交 | 不成立（依据见下） | — |
+| low | `tts_bridge.py:96-104` | 并发档位高于默认档位时，每次合成调用都打一条 WARNING（一段视频几十个小节就刷几十条） | 不修（评审建议的 `%s` 参数化已是现状）→ backlog | — |
+| low | `console-pricing-panel.tsx:104-108`、`:538-551` | 名册错误横幅与 `refetchErrorBanner` 的 JSX 重复，只有文案、testid 不同 | 不修 → backlog | — |
+
+两条 medium 的证伪依据：
+
+- **`base.py:368`**：`asyncio.timeout` 只在它自己的 `__aexit__` 里把 `CancelledError` 转成 `TimeoutError`，而那个 `async with` 在 `_stream_sse`（`:312`）/ `_stream_bytes`（`:272`）里、位于 `_read_sse` / `_read_bytes` 的 try **之外**——预算到点时在 `_read_sse` 里飞的是 `CancelledError`，内层 `except (httpx.TimeoutException, TimeoutError)` 接不到。即使此刻正卡在网络读里也一样：httpcore 的 anyio 后端把读包在 `anyio.fail_after(timeout)` 里，anyio 的 `CancelScope.__exit__` 只吞自己发起的取消（`_cancel_called` 且 `is_anyio_cancellation`），`fail_after` 也只在 `cancelled_caught and now >= deadline` 时才抛 `TimeoutError`，外来取消原样穿过。外层预算分支不是死代码，有现成用例在跑：`test_model_config_adapters_360.py:648`（SSE）与 `test_model_config_adapters_deepseek.py:825`（`_stream_bytes`）都断言消息里的「分钟」与 `(retryable, status_code) == (True, 504)`。另外本栈的传输层超时到不了内层的 `TimeoutError`（httpcore 把 anyio 的内建 `TimeoutError` 映射成 `ConnectTimeout` / `ReadTimeout` / `WriteTimeout`，httpx 再包成 `httpx.TimeoutException` 子类），所以评审建议的「内层只捕获 `httpx.TimeoutException`」在这里没有行为差异，也就没有改。
+- **`console-capabilities-panel.tsx:400`**：`draft` 是 `useState` 的值（`:169`），更新一律不可变——`setDraft((prev) => ({ ...prev, ...patch }))`（`:200-201`）或整对象替换（`:229` / `:239`）。`handleSubmit` 闭包捕获的是点击那一刻那次渲染的 `draft` 绑定，两次 `await` 之后读到的仍是同一个对象；另开表单产生的是新一次渲染里的新绑定，够不到在途这条链。所以 `:398` 的 `draft.systemDefault` 与 `:290-303` 的 `editable` 一样是提交时的快照，不存在「按另一张草稿的默认位提交」的路径。
+
 ## 文档更正（brief §5）
 
 - 原 changelog「与计划的偏差」与计划验证清单里的「两个管理员并发保存 → 第二个 409」各加一段 2026-12-09 更正（`06a2c973`）：本批用例是先后发两次带同一份旧 `version` 的 PATCH，只对顺序保存成立；真并发当时两边都 200，已由 P0-1 修成条件更新。
@@ -82,19 +97,23 @@
 - **P2-20c**：初版（`aab388b2`）是错误优先——读失败即用错误面板替换表格。AI 评审第 1 轮指出它在编辑中会丢未保存的修改，改成现在的口径（`af266789`）：有数据时保留表格与表单、显示行内提示、整表保存停用，重试成功后恢复；只有首次读失败才落错误面板。代价是后台重读失败期间仍显示旧价目——所以整表保存被停用，不让它把可能过期的数据写回去；媒体区的行级 PATCH / DELETE 仍按行提交，没有一并停用。
 - **P2-19**：纯补覆盖那笔 commit 用 `test(model-config):` 而非 brief 字面的 `fix(model-config):`——它不改任何实现，按 AGENTS.md 的 type 语义是 test。
 - **P1-10 退避**（第 2 轮）：版本戳没变时瞬态失败按 30 秒退避。代价是恢复最多晚 30 秒被发现（库从不可用恢复、seed 不再冲突而版本戳没动）；有人写库抬了版本戳则立刻试。启动失败后首轮仍立刻重试一次，不让「启动时库抖了一下」等 30 秒。
+- **第 3 轮 SSE 行缓冲**：纯性能改动、行为不变，所以红用例只能断言复杂度——`test_one_very_long_line_is_buffered_in_linear_time` 用 8000 块 × 8 KB 的单行量墙钟：旧实现 8.5~8.8 秒、新实现 0.65 秒，阈值取 4 秒（两侧各留 2 倍以上余量）。代价是它是墙钟断言，机器极慢或并行负载很重时理论上可能误报；绿态只占 0.65 秒、不做真实等待，没有标 `slow`。
 
 ## 范围外发现
 
-15 条已登记 `docs/findings-backlog.md`（`78eed845` 10 条 + AI 评审第 2 轮 5 条 low），按 brief 不顺手改：ViMax 成本预估、声音分身试听缓存、`deerflow_pg_schema` 死配置、`skill_env_exports` 的界面文案与沙箱注释、探活审计行缺币种列、其余面板卸载后丢 toast 的写操作、回退目标未校验渠道启用、TTS WebSocket `finish` 限流码、密钥名守卫对 `OAuth` 这类以 auth 结尾的误伤、泛化的 `integrity_conflict`；第 2 轮：`authorization_url` 误伤、`_read_sse` 的 O(n²) 拼接、行内按钮周期性禁用、分发层兜底一律可降级、`_claim_version` 与 `_touch` 的隐式耦合。
+18 条已登记 `docs/findings-backlog.md`（`78eed845` 10 条 + AI 评审第 2 轮 5 条 low + 第 3 轮 2 条 low + 本地全量跑测暴露的 1 条测试隔离问题；第 2 轮那条 `_read_sse` O(n²) 已在第 3 轮修掉，条目标了 `[x]`），按 brief 不顺手改：ViMax 成本预估、声音分身试听缓存、`deerflow_pg_schema` 死配置、`skill_env_exports` 的界面文案与沙箱注释、探活审计行缺币种列、其余面板卸载后丢 toast 的写操作、回退目标未校验渠道启用、TTS WebSocket `finish` 限流码、密钥名守卫对 `OAuth` 这类以 auth 结尾的误伤、泛化的 `integrity_conflict`；第 2 轮：`authorization_url` 误伤、`_read_sse` 的 O(n²) 拼接（已修）、行内按钮周期性禁用、分发层兜底一律可降级、`_claim_version` 与 `_touch` 的隐式耦合；第 3 轮：并发档位告警每次合成都打、名册错误横幅 JSX 重复；测试隔离：`test_empty_environment_does_not_warn` 依赖同进程里先跑过哪些测试（`app/gateway/app.py:58` import 时 `logging.basicConfig(level=INFO)`）。
 
 ## 验收记录
 
-- `pre-commit run --files <分支全部改动文件（50 个已提交 + 3 个文档）>` → 六项全 Passed（`ruff lint` / `ruff format` / `eslint (frontend)` / `prettier (frontend)` / `gitleaks (secret scan)` / `docs convention check`）；第 1 轮的 3 笔、第 2 轮的 2 笔 commit 各自触发同样的钩子并全 Passed
+- `pre-commit run --files <分支全部改动文件（50 个已提交 + 3 个文档）>` → 六项全 Passed（`ruff lint` / `ruff format` / `eslint (frontend)` / `prettier (frontend)` / `gitleaks (secret scan)` / `docs convention check`）；第 1 轮的 3 笔、第 2 轮的 2 笔、第 3 轮的 1 笔 commit 各自触发同样的钩子并全 Passed
 - `cd backend && UV_FROZEN=1 UV_OFFLINE=1 make test` → `12229 passed, 109 skipped, 634 warnings in 92.42s (0:01:32)`，退出码 0（第 2 轮修复后重跑；比首轮多 6 条新用例）
 - `cd frontend && pnpm check` → 退出码 0；eslint `✖ 120 problems (0 errors, 120 warnings)`（存量告警）、`tsc --noEmit` 无输出、prettier `All matched files use Prettier code style!`
 - 根 `make check`（`UV_FROZEN=1 UV_OFFLINE=1`）→ 退出码 0；`knip` 只给 1 条配置提示（`.css knip.json Compiled extension excluded by project`）、`i18n key 存活检测通过：949 个叶子全活。`、`OK 仓库治理约定全过（docs 命名/位置/月度归档/根目录白名单/CLAUDE 指针/测试落位/plan 状态头/backend/docs 形态/二进制禁区门禁/禁区规则镜像一致性）`
 - 第 1 轮定向回归：`pytest tests/test_model_config_adapters_{ws,360,volcengine,deepseek}.py` → `410 passed, 1 warning in 13.84s`；`pnpm vitest run tests/unit/components/workspace/console/console-pricing-panel.dom.test.tsx` → `Tests 28 passed (28)`
 - 第 2 轮定向回归：`pytest tests/test_model_config_{registry_clock,materialize,probe_and_seed,store}.py` → `124 passed, 1 warning in 7.67s`；`pnpm vitest run tests/unit/components/workspace/console` → `Test Files 11 passed (11)` / `Tests 167 passed (167)`
+- 第 3 轮定向回归：`pytest tests/test_model_config_adapters_{360,ws,deepseek,volcengine}.py` → `411 passed, 1 warning in 12.17s`；红 = 把 `base.py` 的实现 stash 掉重跑 `pytest tests/test_model_config_adapters_360.py -k linear_time` → `AssertionError: 8000 块 × 8192 字节的一整行花了 8.82 秒`（`assert 8.83 < 4.0`），退出码 1；绿 = 同一条命令 `1 passed`（0.68 秒）
+- `cd backend && UV_FROZEN=1 UV_OFFLINE=1 make test`（第 3 轮）→ 第一次 `1 failed, 12229 passed, 109 skipped, 633 warnings in 92.72s`（失败的是与本批无关的 `test_aio_sandbox_local_backend.py::test_empty_environment_does_not_warn`，顺序依赖，见「范围外发现」），第二次 `12230 passed, 109 skipped, 634 warnings in 148.71s (0:02:28)`，退出码 0
 - `python3 scripts/check_docs_convention.py` → `OK 仓库治理约定全过（…）`
+- 第 3 轮门禁重跑：`cd frontend && pnpm check` → 退出码 0（eslint `✖ 120 problems (0 errors, 120 warnings)`、`tsc --noEmit` 无输出、prettier `All matched files use Prettier code style!`）；根 `make check`（`UV_FROZEN=1 UV_OFFLINE=1`）→ 退出码 0（`knip` 1 条配置提示、`i18n key 存活检测通过：949 个叶子全活。`、`OK 仓库治理约定全过（…）`）；`python3 scripts/check_docs_convention.py` → `OK 仓库治理约定全过（…）`
 - 每条的红 / 绿定向输出见「逐条结论」表的「验证」列（红 = 修前同一条命令的输出）。
 - 工作树用的是独立 venv（`uv sync --frozen --offline`），所以后端命令带 `UV_FROZEN=1 UV_OFFLINE=1` 走离线缓存；被测代码与命令语义不变。
