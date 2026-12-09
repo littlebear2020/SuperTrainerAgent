@@ -19,6 +19,8 @@ PATH = "/v1/tools/search"
 MAX_QUERY_CHARS = 128
 #: ``count`` 的合法区间（上游默认 10）
 COUNT_RANGE = (1, 50)
+#: 错误码里带这些字的是临时故障（如 ``gateway_timeout_error``），与抓取 / 文档识别 / 语音识别同一份口径
+_TRANSIENT_CODES = ("timeout", "server_error", "unavailable")
 
 
 def _text(value: Any) -> str:
@@ -49,7 +51,7 @@ class SearchDeepSeekAdapter(DeepSeekToolsAdapter):
             # 信封里有 ``results`` 列表才算成功：错误信封、结构不认识都不能当成「没有结果」
             error = payload.get("error") if isinstance(payload, dict) else None
             if isinstance(error, dict):
-                raise self._error_object("搜索接口", error)
+                raise self._error_object("搜索接口", error, transient=_TRANSIENT_CODES)
             raise AdapterError("搜索响应里没有结果列表（响应结构与文档不符）。", status_code=502, retryable=True)
         items = []
         for entry in payload["results"]:
