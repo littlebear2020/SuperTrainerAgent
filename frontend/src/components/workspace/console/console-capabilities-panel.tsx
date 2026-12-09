@@ -280,7 +280,7 @@ export function ConsoleCapabilitiesPanel({
       },
     );
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     // 没有可用组合时保存按钮已禁用（见下方 editingCombo），这里只是兜底
     if (!editingCombo) return;
     const params = buildParams(editingCombo.params_schema, draft.params);
@@ -341,80 +341,76 @@ export function ConsoleCapabilitiesPanel({
     }
 
     // 「保存后探活，未通过则保持停用」：先停用建出来 → 探活 → 通过才启用。
-    // 系统默认必须是一条启用的绑定：默认位不随创建落，等探活通过后在同一次保存里「启用 + 设为默认」
-    createMutation.mutate(
-      { ...create, ...editable, is_system_default: false, enabled: false },
-      {
-        onSuccess: (created) => {
-          const enable = (enabled: () => void) => {
-            const body: CapabilityBindingPatchBody = draft.systemDefault
-              ? {
-                  version: created.version,
-                  enabled: true,
-                  is_system_default: true,
-                }
-              : { version: created.version, enabled: true };
-            patchMutation.mutate(
-              { bindingId: created.id, body },
-              {
-                onSuccess: enabled,
-                onError: (error: unknown) => {
-                  // 绑定已经建出来了（按停用）：启用这一步失败不等于没保存，说清楚再去列表里启用
-                  closeThisForm();
-                  reportError(error);
-                  toast.warning(
-                    c.mcEnableFailedKeptDisabled(
-                      modelConfigErrorDetail(error, c),
-                    ),
-                  );
-                },
-              },
-            );
-          };
-          // 工具类能力没有不出钱的只读端点：探活只能是一次最小的真实调用（网关对它们的连通档直接拒绝）
-          probeMutation.mutate(
-            {
-              bindingId: created.id,
-              tier: hasFreeProbeTier(activeCapability) ? "connect" : "generate",
-            },
-            {
-              onSuccess: (probe) => {
-                if (probe.ok) {
-                  enable(() => {
-                    closeThisForm();
-                    toast.success(
-                      probePassedMessage(probe, c.mcProbePassed, c.mcProbeCost),
-                    );
-                  });
-                  return;
-                }
-                closeThisForm();
-                toast.warning(
-                  c.mcProbeFirstFailed(
-                    probe.error ?? `HTTP ${probe.http_status}`,
-                  ),
-                );
-              },
-              onError: (error: unknown) => {
-                if (
-                  error instanceof ModelConfigApiError &&
-                  error.code === "probe_unsupported"
-                ) {
-                  enable(saved);
-                  return;
-                }
-                // 绑定已经建出来了（按停用）：说清楚，别只报探活的错、让人以为没保存再去建一条
-                closeThisForm();
-                toast.warning(
-                  c.mcProbeErrorKeptDisabled(modelConfigErrorDetail(error, c)),
-                );
-              },
-            },
-          );
-        },
-        onError: reportError,
-      },
-    );
+    // 系统默认必须是一条启用的绑定：默认位不随创建落，等探活通过后在同一次保存里「启用 + 设为默认」。
+    //
+    // 这条链的每一步都 `await mutateAsync`，不能用 `mutate(..., { onSuccess })`：
+    // query-core 的 MutationObserver 只在还有监听者（面板还挂着）时才调 per-call 回调，
+    // 管理员在探活在途时切走页签，链会被静默掐断——留下一条「探活通过却仍停用、还零提示」的绑定。
+    let created: ModelConfigBinding;
+    try {
+      created = await createMutation.mutateAsync({
+        ...create,
+        ...editable,
+        is_system_default: false,
+        enabled: false,
+      });
+    } catch (error) {
+      reportError(error);
+      return;
+    }
+
+    // 工具类能力没有不出钱的只读端点：探活只能是一次最小的真实调用（网关对它们的连通档直接拒绝）
+    let probe: ModelConfigProbeResult | null = null;
+    try {
+      probe = await probeMutation.mutateAsync({
+        bindingId: created.id,
+        tier: hasFreeProbeTier(activeCapability) ? "connect" : "generate",
+      });
+    } catch (error) {
+      if (
+        !(
+          error instanceof ModelConfigApiError &&
+          error.code === "probe_unsupported"
+        )
+      ) {
+        // 绑定已经建出来了（按停用）：说清楚，别只报探活的错、让人以为没保存再去建一条
+        closeThisForm();
+        toast.warning(
+          c.mcProbeErrorKeptDisabled(modelConfigErrorDetail(error, c)),
+        );
+        return;
+      }
+      // 协议族还没接探针：不拦，无法判断就不替管理员做决定，照常启用
+    }
+
+    if (probe !== null && !probe.ok) {
+      closeThisForm();
+      toast.warning(
+        c.mcProbeFirstFailed(probe.error ?? `HTTP ${probe.http_status}`),
+      );
+      return;
+    }
+
+    const body: CapabilityBindingPatchBody = draft.systemDefault
+      ? { version: created.version, enabled: true, is_system_default: true }
+      : { version: created.version, enabled: true };
+    try {
+      await patchMutation.mutateAsync({ bindingId: created.id, body });
+    } catch (error) {
+      // 绑定已经建出来了（按停用）：启用这一步失败不等于没保存，说清楚再去列表里启用
+      closeThisForm();
+      reportError(error);
+      toast.warning(
+        c.mcEnableFailedKeptDisabled(modelConfigErrorDetail(error, c)),
+      );
+      return;
+    }
+    if (probe === null) {
+      saved();
+      return;
+    }
+    closeThisForm();
+    toast.success(probePassedMessage(probe, c.mcProbePassed, c.mcProbeCost));
   };
 
   const handleMove = (index: number, direction: -1 | 1) => {
