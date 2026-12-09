@@ -209,6 +209,18 @@ async def test_a_query_over_the_limit_is_left_to_the_next_binding() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("web_results", ["x", {"a": 1}, 123, True])
+async def test_a_reply_whose_result_list_is_not_a_list_is_a_failure_not_an_empty_search(web_results: Any) -> None:
+    """缺 ``Result`` 的信封不当成「没有结果」，``WebResults`` 不是数组也一样：结构坏了是失败，不记成一次成功的空搜索。"""
+    payload = {"ResponseMetadata": {"RequestId": "r"}, "Result": {"ResultCount": 1, "WebResults": web_results}}
+
+    with pytest.raises(AdapterError) as exc:
+        await _search(handler=lambda request: httpx.Response(200, json=payload)).search("q")
+
+    assert (exc.value.retryable, exc.value.status_code) == (True, 502)
+
+
+@pytest.mark.asyncio
 async def test_a_blank_query_is_refused_before_the_call() -> None:
     for blank in ("", "   ", "\n\t"):
         with pytest.raises(AdapterError, match="不能为空") as refused:
