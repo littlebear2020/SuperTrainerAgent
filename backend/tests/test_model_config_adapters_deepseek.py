@@ -24,6 +24,7 @@ from websockets.http11 import Response
 
 from app.gateway.model_config import adapters
 from app.gateway.model_config.adapters import asr_deepseek, fetch_deepseek, media, ocr_deepseek, search_deepseek, tts_deepseek
+from app.gateway.model_config.adapters import base as adapter_base
 from app.gateway.model_config.adapters.base import AdapterError, AudioInput, DocumentInput, EmptyResult, FetchResult, OcrResult, SearchItem, SearchResult, Speech, Transcript
 from app.gateway.model_config.materialize import DispatchTarget
 
@@ -717,6 +718,24 @@ async def test_pcm_that_is_not_audio_fails_instead_of_returning_the_error_bytes(
         await adapter.synthesize("字" * 20, output_format="pcm")
 
     assert (exc.value.retryable, exc.value.status_code) == (True, 502) and KEY not in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_a_stream_that_keeps_coming_is_cut_off_instead_of_buffered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """整段流式响应体要有上限：上游异常（停不下来的流）不能把它整段读进内存。正常长度的一段音频在上限之内原样读完。"""
+    monkeypatch.setattr(adapter_base, "MAX_STREAM_BYTES", 44 + 16000 * 2)
+    small = tts_deepseek.TTSDeepSeekAdapter(
+        _target("stream_tts", capability="tts", upstream_model="stella", params={"gender": "female"}), transport=_client(lambda request: httpx.Response(200, content=_wav(1), headers={"content-type": "audio/wav"}))
+    )
+    assert (await small.synthesize("字" * 5, output_format="wav")).audio == _wav(1), "刚好到上限不拦"
+
+    endless = tts_deepseek.TTSDeepSeekAdapter(
+        _target("stream_tts", capability="tts", upstream_model="stella", params={"gender": "female"}), transport=_client(lambda request: httpx.Response(200, content=_wav(1.5), headers={"content-type": "audio/wav"}))
+    )
+    with pytest.raises(AdapterError, match="超过") as exc:
+        await endless.synthesize("字" * 5, output_format="wav")
+
+    assert (exc.value.retryable, exc.value.status_code) == (True, 502)
 
 
 @pytest.mark.asyncio
