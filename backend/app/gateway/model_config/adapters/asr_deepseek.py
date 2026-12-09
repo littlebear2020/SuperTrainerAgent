@@ -52,7 +52,8 @@ class AsrDeepSeekAdapter(DeepSeekToolsAdapter):
         wav = audio.data if _uploadable(audio.data) else await media.to_pcm16_wav(audio.data)
         self._check_limits(wav)
         response = await self._request("POST", self.root + PATH, headers=self._headers(), files={"file": ("audio.wav", wav, "audio/wav")})
-        return self._parse(self._json(response))
+        # 计费按音频时长：信封里的时长缺了或不可用时，用送出去这段音频自己的时长（上传前量过，不是猜的）
+        return self._parse(self._json(response), sent_ms=media.wav_duration_ms(wav))
 
     def _check_limits(self, wav: bytes) -> None:
         duration_ms = media.wav_duration_ms(wav)
@@ -63,7 +64,7 @@ class AsrDeepSeekAdapter(DeepSeekToolsAdapter):
         if len(wav) > MAX_BYTES:
             raise AdapterError(f"音频 {len(wav) / 1024 / 1024:.1f}MB，超过这条渠道的上限（{MAX_BYTES // 1024 // 1024}MB）：请压缩后重试。", status_code=413, retryable=True)
 
-    def _parse(self, payload: Any) -> Transcript:
+    def _parse(self, payload: Any, *, sent_ms: int | None = None) -> Transcript:
         if not isinstance(payload, dict):
             raise AdapterError("语音识别的响应不是 JSON 对象。", status_code=502, retryable=True)
         error = payload.get("error")
@@ -71,11 +72,13 @@ class AsrDeepSeekAdapter(DeepSeekToolsAdapter):
             raise self._error_object("语音识别", error, transient=_TRANSIENT_CODES)
         if "text" not in payload:
             raise AdapterError("语音识别的响应里没有转写结果（响应结构与文档不符）。", status_code=502, retryable=True)
+        billed = _duration(payload.get("duration_ms"))
+        duration_ms = billed if billed is not None else sent_ms
         text = str(payload["text"] or "").strip()
         if not text:
-            # 信封是完整的，只是这一段没有识别出东西。静音照样计费：信封里带时长就按它记账
-            raise EmptyResult("没有识别出任何内容。", duration_ms=_duration(payload.get("duration_ms")))
-        return Transcript(text=text, utterances=(), duration_ms=_duration(payload.get("duration_ms")))
+            # 信封是完整的，只是这一段没有识别出东西。静音照样计费：时长带出去，账本按它估花费
+            raise EmptyResult("没有识别出任何内容。", duration_ms=duration_ms)
+        return Transcript(text=text, utterances=(), duration_ms=duration_ms)
 
 
 def _duration(value: Any) -> int | None:

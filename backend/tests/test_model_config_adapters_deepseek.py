@@ -1053,10 +1053,11 @@ async def test_the_duration_and_size_limits_are_inclusive(monkeypatch: pytest.Mo
 
 
 @pytest.mark.asyncio
-async def test_an_unusable_duration_in_the_reply_is_left_out() -> None:
+async def test_an_unusable_duration_in_the_reply_falls_back_to_the_audio_sent() -> None:
+    """计费按音频时长：信封里的时长不可用时，用送出去那段音频自己的时长（上传前量过，不是猜的），账本才估得出这一笔。"""
     adapter = asr_deepseek.AsrDeepSeekAdapter(_target("multipart_asr", capability="asr", upstream_model="x"), transport=_client(lambda request: httpx.Response(200, json={"request_id": "r", "text": "字", "duration_ms": "1.2s"})))
 
-    assert (await adapter.transcribe(AudioInput(data=_wav(0.2), suffix=".wav"))).duration_ms is None
+    assert (await adapter.transcribe(AudioInput(data=_wav(0.2), suffix=".wav"))).duration_ms == 200
 
 
 @pytest.mark.asyncio
@@ -1075,14 +1076,14 @@ async def test_transcribe_tells_silence_apart_from_a_broken_envelope() -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_empty_transcript_without_a_duration_in_the_envelope_carries_no_usage() -> None:
-    """信封里没有时长也不猜：用量留空，账本那一行只标 empty。"""
+async def test_an_empty_transcript_without_a_duration_in_the_envelope_is_billed_by_the_audio_sent() -> None:
+    """静音照样计费：信封里没带时长时按送出去那段音频的时长带出用量，账本那一行不只标 empty。"""
     silent = asr_deepseek.AsrDeepSeekAdapter(_target("multipart_asr", capability="asr", upstream_model="x"), transport=_client(lambda request: httpx.Response(200, json={"request_id": "r", "text": ""})))
 
     with pytest.raises(EmptyResult) as heard_nothing:
         await silent.transcribe(AudioInput(data=_wav(0.2), suffix=".wav"))
 
-    assert heard_nothing.value.duration_ms is None
+    assert heard_nothing.value.duration_ms == 200
 
 
 @pytest.mark.asyncio
