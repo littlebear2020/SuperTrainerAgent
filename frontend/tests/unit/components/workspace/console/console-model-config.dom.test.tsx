@@ -1340,6 +1340,104 @@ describe("model-config panels", () => {
     expect(options).toEqual(["", "b2"]);
   });
 
+  it("回退下拉只列生效中的绑定：停用 / 渠道已停用的不出现；当前值被排除时保留并标注", async () => {
+    // b4 挂在一条已停用的渠道下：绑定行自带 channel_enabled，列表里已有，不用新增接口
+    mocks.api.fetchModelChannels.mockResolvedValue({
+      channels: [
+        CHANNEL,
+        makeChannel({ id: "c2", name: "备用", enabled: false }),
+      ],
+      registry_version: 4,
+    });
+    mocks.api.fetchCapabilityBindings.mockResolvedValue({
+      bindings: [
+        makeBinding("b1", {
+          priority: 1,
+          is_system_default: true,
+          params: {},
+          fallback_binding_id: "b3",
+        }),
+        makeBinding("b2", { priority: 2, fallback_binding_id: "b4" }),
+        makeBinding("b3", { priority: 3, enabled: false }),
+        makeBinding("b4", {
+          priority: 4,
+          channel_id: "c2",
+          channel_name: "备用",
+          channel_enabled: false,
+        }),
+      ],
+      registry_version: 4,
+    });
+    await render(<ConsoleCapabilitiesPanel enabled />);
+
+    const valuesIn = (rowId: string) =>
+      [
+        ...one(
+          container,
+          `[data-testid="mc-binding-row-${rowId}"] select`,
+        ).querySelectorAll("option"),
+      ].map((option) => option.value);
+    const optionIn = (rowId: string, value: string): HTMLOptionElement => {
+      const option = [
+        ...one(
+          container,
+          `[data-testid="mc-binding-row-${rowId}"] select`,
+        ).querySelectorAll("option"),
+      ].find((item) => item.value === value);
+      if (!option) throw new Error(`row ${rowId} has no option ${value}`);
+      return option;
+    };
+
+    // 不生效的绑定（自身停用 b3、渠道停用 b4）不进任何一行的候选：挂上去也不会生效
+    expect(valuesIn("b3")).toEqual(["", "b1", "b2"]);
+    expect(valuesIn("b4")).toEqual(["", "b1", "b2"]);
+
+    // 但它们仍是别人的当前值：留着、不可选、标出原因，而不是凭空消失
+    const keptDisabled = optionIn("b1", "b3");
+    expect(keptDisabled.disabled, "停用的当前值不可选").toBe(true);
+    expect(keptDisabled.textContent).toContain("m-b3");
+    expect(
+      labels("mcFallbackTargetInactive").some((label) =>
+        keptDisabled.textContent?.includes(label),
+      ),
+      "停用的回退目标标「已停用」",
+    ).toBe(true);
+    const keptChannelOff = optionIn("b2", "b4");
+    expect(keptChannelOff.disabled, "渠道停用的当前值不可选").toBe(true);
+    expect(keptChannelOff.textContent).toContain("m-b4");
+    expect(
+      labels("mcChannelDisabled").some((label) =>
+        keptChannelOff.textContent?.includes(label),
+      ),
+      "渠道停用的回退目标标「渠道已停用」",
+    ).toBe(true);
+
+    // 表单同口径：新建时不列不生效的；编辑时保留当前值
+    const formSelect = () =>
+      one<HTMLSelectElement>(
+        container,
+        '[data-testid="mc-field-binding-fallback"] select',
+      );
+    await click('[data-testid="mc-binding-new"]');
+    expect([...formSelect().options].map((option) => option.value)).toEqual([
+      "",
+      "b1",
+      "b2",
+    ]);
+    await click('[data-testid="mc-binding-edit-b1"]');
+    expect(formSelect().value).toBe("b3");
+    expect([...formSelect().options].map((option) => option.value)).toEqual([
+      "",
+      "b2",
+      "b3",
+    ]);
+    expect(
+      formSelect().querySelector<HTMLOptionElement>('option[value="b3"]')
+        ?.disabled,
+      "表单里保留的停用当前值同样不可选",
+    ).toBe(true);
+  });
+
   it("参数表单由后端 JSON Schema 驱动，提交时丢掉等于默认值的字段", async () => {
     mocks.api.createCapabilityBinding.mockResolvedValue(
       makeBinding("b3", { priority: 3 }),

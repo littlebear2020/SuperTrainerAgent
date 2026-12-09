@@ -299,6 +299,7 @@ export const enUS: Translations = {
     mcFallbackHint:
       "Triggers once, only when the call fails before any output is produced; never switches mid-stream.",
     mcFallbackNone: "No fallback",
+    mcFallbackTargetInactive: "Disabled",
     mcFieldDefault: "Default",
     mcHiddenFromUsers: "Internal only",
     mcMasterKeyMissing:

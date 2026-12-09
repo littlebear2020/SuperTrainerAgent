@@ -486,13 +486,32 @@ export function ConsoleCapabilitiesPanel({
     );
   };
 
-  const fallbackOptions = bindings
-    .filter((binding) => binding.id !== editingId && binding.enabled)
-    .map((binding) => ({
-      value: binding.id,
-      label: binding.name,
-      disabled: false,
-    }));
+  /**
+   * 回退目标候选：排除自身，以及「不生效」的绑定——自身停用或所属渠道已停用的绑定不进运行时
+   * 名册，挂上去这条回退也不会生效。渠道状态用绑定行自带的 channel_enabled，不新增接口。
+   * 当前已选中的值即使不生效也留着并标出原因：下拉里凭空少一项，管理员看不出这条回退为什么
+   * 没生效（后端写入口只拦「新挂上 / 改成」，存量脏数据靠这里与物化层的提醒兜底）。
+   */
+  const fallbackOptionsFor = (selfId: string | null, currentId: string) =>
+    bindings
+      .filter((binding) => binding.id !== selfId)
+      .flatMap((binding) => {
+        const inactiveReason = !binding.enabled
+          ? c.mcFallbackTargetInactive
+          : binding.channel_enabled === false
+            ? c.mcChannelDisabled
+            : null;
+        if (inactiveReason && binding.id !== currentId) return [];
+        return [
+          {
+            value: binding.id,
+            label: inactiveReason
+              ? `${binding.name}（${inactiveReason}）`
+              : binding.name,
+            disabled: inactiveReason !== null,
+          },
+        ];
+      });
 
   /** 探活状态的徽章颜色与文案一处定义，颜色与文字才不会错位。 */
   const probeMeta = (binding: ModelConfigBinding) => {
@@ -704,7 +723,7 @@ export function ConsoleCapabilitiesPanel({
                 }
                 options={[
                   { value: "", label: c.mcFallbackNone, disabled: false },
-                  ...fallbackOptions,
+                  ...fallbackOptionsFor(editingId, draft.fallbackBindingId),
                 ]}
               />
             </McField>
@@ -945,16 +964,10 @@ export function ConsoleCapabilitiesPanel({
                                 label: c.mcFallbackNone,
                                 disabled: false,
                               },
-                              ...bindings
-                                .filter(
-                                  (other) =>
-                                    other.id !== binding.id && other.enabled,
-                                )
-                                .map((other) => ({
-                                  value: other.id,
-                                  label: other.name,
-                                  disabled: false,
-                                })),
+                              ...fallbackOptionsFor(
+                                binding.id,
+                                binding.fallback_binding_id ?? "",
+                              ),
                             ]}
                             disabled={busy}
                           />
