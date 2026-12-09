@@ -318,6 +318,40 @@ async def test_startup_seed_failure_is_retried_until_the_roster_lands(db, clock_
 
 
 @pytest.mark.asyncio
+async def test_a_seed_that_fails_transiently_is_retried_on_the_next_cycle(db, clock_app, fast_poll: None, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """补种那一下库正好不可用：``seed_on_startup`` 自己吞掉异常、只记日志，名册仍是「没 seed」。
+
+    ``not_seeded`` 是「seed 还没落库」而不是数据坏了：库恢复后下个周期要接着补种并解除 degraded，不能等库里下一次
+    写入（版本戳）或管理员改 config.yaml 才恢复——那期间运行时一直停在 yaml 基线。"""
+    raw = {"models": [_model("m-a", "up-a")]}
+    config = _config(raw)
+    set_app_config(config)
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    monkeypatch.setenv("DEER_FLOW_CONFIG_PATH", str(config_file))
+    real_seed = clock.seed_on_startup
+    attempts = {"count": 0}
+
+    async def flaky_seed(seed_config):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            return None  # 库正好抖了一下
+        return await real_seed(seed_config)
+
+    monkeypatch.setattr(clock, "seed_on_startup", flaky_seed)
+
+    await clock.start_registry_clock(clock_app, config)
+
+    assert clock.registry_source() == "yaml-degraded"
+    assert clock.registry_status()["registry_error_code"] == "not_seeded"
+    assert await _wait_until(lambda: clock.registry_source() == "db"), "库恢复后下个周期自动补种并解除 degraded"
+    assert clock.registry_status()["registry_error"] is None
+    assert _live_names() == ["m-a"]
+    assert (await ModelConfigStore(db).registry_summary())["seeded"] is True
+    assert attempts["count"] >= 2, "补种重试过"
+
+
+@pytest.mark.asyncio
 async def test_yaml_switch_keeps_the_yaml_roster_and_starts_no_poller(db, clock_app, monkeypatch: pytest.MonkeyPatch) -> None:
     """部署方显式回滚：名册 = yaml、不起轮询、不带 degraded 标记（那是选择，不是故障）。"""
     monkeypatch.setenv("MODEL_REGISTRY_SOURCE", "yaml")

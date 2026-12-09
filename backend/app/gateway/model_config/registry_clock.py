@@ -36,8 +36,10 @@ POLL_SECONDS = 3.0
 #: 部署侧回滚开关：``yaml`` = 名册恒为 config.yaml 基线
 REGISTRY_SOURCE_ENV = "MODEL_REGISTRY_SOURCE"
 _TASK_ATTR = "model_registry_task"
-#: 这些失败是基础设施抖动（库不可用之类）：同一个版本戳下也要接着试，直到恢复
-_TRANSIENT_CODES = frozenset({"build_failed", "db_unavailable"})
+#: 这些失败是基础设施抖动（库不可用、seed 还没落库之类）：同一个版本戳下也要接着试，直到恢复。
+#: ``not_seeded`` 在这里是因为补种那一下库可能正好不可用（``seed_on_startup`` 自己吞掉异常、只记日志），
+#: 库恢复后下个周期就该补种成功——把它当成数据性的失败会让运行时一直停在 yaml 基线，直到库里下一次写入。
+_TRANSIENT_CODES = frozenset({"build_failed", "db_unavailable", "not_seeded"})
 #: 给管理页的失败原因上限：基础设施异常的正文常带 SQL 片段与库地址，只回首行、超长截断；原文留在日志里
 PUBLIC_ERROR_LIMIT = 200
 
