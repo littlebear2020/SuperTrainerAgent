@@ -14,6 +14,7 @@ import asyncio
 import base64
 import json
 import secrets as pysecrets
+import time
 
 import httpx
 import pytest
@@ -675,6 +676,30 @@ async def test_an_sse_stream_without_line_breaks_is_cut_off_before_it_is_buffere
 
     assert (exc.value.retryable, exc.value.status_code) == (True, 502)
     assert produced < 10, f"应该在第一块就中止，实际读了 {produced} 块（1 MB 全进了行缓冲）"
+
+
+@pytest.mark.asyncio
+async def test_one_very_long_line_is_buffered_in_linear_time() -> None:
+    """一整行很长的流（base64 音频分片、或根本没有换行的异常流）要按线性时间收：每来一块就把整段行缓冲复制
+    并重扫一遍是 O(n²)，在 100 MB 上限内会累计几十 GB 的同步拷贝，跑在事件循环上会卡住同一 worker 的其它请求。"""
+    chunk_count, chunk_size = 8000, 8192
+
+    async def one_long_line():
+        for _ in range(chunk_count):
+            yield b"x" * chunk_size
+
+    adapter = tts_360.TTS360Adapter(
+        _target("sse_tts", capability="tts", upstream_model="speaker-1", params={"gender": "male"}),
+        transport=_client(lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=one_long_line())),
+    )
+
+    started = time.perf_counter()
+    with pytest.raises(AdapterError, match="没有返回音频"):
+        await adapter.synthesize("你好")
+    elapsed = time.perf_counter() - started
+
+    # 线性处理这 64 MB 只要零点几秒（实测 0.65 秒；按块整段重扫是 8.5 秒）；阈值留了六倍给慢机器与并行跑测的抖动
+    assert elapsed < 4.0, f"{chunk_count} 块 × {chunk_size} 字节的一整行花了 {elapsed:.2f} 秒：处理时间随块数平方增长"
 
 
 @pytest.mark.asyncio

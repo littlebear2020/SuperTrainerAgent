@@ -347,22 +347,24 @@ class Adapter:
                     # 累计量按原始字节算，并且逐块检查：上游异常（停不下来的事件流）不能一段段堆进内存。按行交出的话，
                     # 没有换行的流会一直堆在行缓冲里，计数那一步永远等不到。
                     decoder = codecs.getincrementaldecoder(response.encoding or "utf-8")(errors="replace")
-                    pending = ""
+                    parts: list[str] = []
                     async for chunk in response.aiter_bytes():
                         received += len(chunk)
                         if received > MAX_STREAM_BYTES:
                             raise AdapterError(f"上游的 SSE 响应累计超过 {MAX_STREAM_BYTES // 1024 // 1024} MB，不是正常的音频：已中止读取。", status_code=502, retryable=True)
-                        pending += decoder.decode(chunk)
-                        if "\n" not in pending and "\r" not in pending:
+                        text = decoder.decode(chunk)
+                        parts.append(text)
+                        # 换行只可能出现在新解码的这段里（切完后留下的尾部不含换行符）：每来一块就把整段行缓冲重扫一遍是 O(n²)
+                        if "\n" not in text and "\r" not in text:
                             continue
                         # SSE 的行尾可以是 \n、\r\n 或 \r：统一成 \n 再切，切出来的空行无所谓（只有 data: 开头的行算数）
-                        lines = pending.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-                        pending = lines.pop()
+                        lines = "".join(parts).replace("\r\n", "\n").replace("\r", "\n").split("\n")
+                        parts = [lines.pop()]
                         for line in lines:
                             await deliver(line)
-                    if pending:
+                    if parts:
                         # 流尾那一行可以没有换行符
-                        await deliver(pending)
+                        await deliver("".join(parts))
         except AdapterError:
             raise
         except (httpx.TimeoutException, TimeoutError) as exc:
