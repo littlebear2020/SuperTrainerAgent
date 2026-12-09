@@ -33,7 +33,8 @@ async def frames(socket: Any, *, what: str) -> AsyncIterator[Any]:
     """
     received = 0
     async for message in socket:
-        received += len(message)
+        # 文本帧是 str，len() 数的是字符：中文这种多字节内容会被低估好几倍，累计量要按 UTF-8 字节算
+        received += len(message.encode("utf-8", "ignore")) if isinstance(message, str) else len(message)
         if received > MAX_STREAM_BYTES:
             raise AdapterError(f"{what}的 WebSocket 累计收下超过 {MAX_STREAM_BYTES // 1024 // 1024} MB，不是正常的响应：已中止读取。", status_code=502, retryable=True)
         yield message
