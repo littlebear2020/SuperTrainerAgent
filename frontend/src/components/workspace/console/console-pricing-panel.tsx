@@ -492,7 +492,7 @@ export function ConsolePricingPanel({
           <div className="text-muted-foreground rounded-xl border p-4 text-xs">
             {c.loading}
           </div>
-        ) : Boolean(pricingQuery.error) && !editing ? (
+        ) : Boolean(pricingQuery.error) ? (
           <div
             data-testid="model-pricing-error"
             className="flex items-center justify-center gap-2 rounded-xl border p-4 text-xs"
@@ -685,7 +685,7 @@ export function ConsolePricingPanel({
           <div className="text-muted-foreground rounded-xl border p-4 text-xs">
             {c.loading}
           </div>
-        ) : Boolean(mediaPricingQuery.error) && !mediaPricingQuery.data ? (
+        ) : Boolean(mediaPricingQuery.error) ? (
           <div
             data-testid="media-pricing-error"
             className="flex items-center justify-center gap-2 rounded-xl border p-4 text-xs"
