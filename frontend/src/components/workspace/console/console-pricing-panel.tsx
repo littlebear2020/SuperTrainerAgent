@@ -99,6 +99,29 @@ export function ConsolePricingPanel({
 
   // --- Media pricing state ---
   const mediaEntries = mediaPricingQuery.data?.pricing ?? [];
+  // 后台重读失败时 react-query 保留旧 data：表格与未保存的修改都留着，但失败要说出来，整表保存也停掉——
+  // 否则一次瞬时失败之后，管理员会拿旧数据整表覆盖别人刚改的价目。空列表也是「有数据」，同样要提示。
+  const refetchErrorBanner = (
+    error: unknown,
+    refetch: () => void,
+    testId: string,
+  ) =>
+    Boolean(error) && (
+      <div
+        data-testid={testId}
+        className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
+      >
+        <span>{c.pricingRefetchError}</span>
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-6 text-[11px]"
+          onClick={refetch}
+        >
+          {c.retry}
+        </Button>
+      </div>
+    );
   const [mediaEdits, setMediaEdits] = useState<Record<string, string>>({});
   // C2: model_id 行内编辑（空字符串 = provider 级默认行）。
   const [mediaModelEdits, setMediaModelEdits] = useState<
@@ -530,21 +553,10 @@ export function ConsolePricingPanel({
             )}
             {/* 后台重读失败时 react-query 保留旧 data：表格与未保存的修改都留着，但失败要说出来，
                 整表保存也停掉——否则一次瞬时失败之后，管理员会拿旧数据整表覆盖别人刚改的价目 */}
-            {Boolean(pricingQuery.error) && (
-              <div
-                data-testid="model-pricing-refetch-error"
-                className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
-              >
-                <span>{c.pricingRefetchError}</span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-6 text-[11px]"
-                  onClick={() => pricingQuery.refetch()}
-                >
-                  {c.retry}
-                </Button>
-              </div>
+            {refetchErrorBanner(
+              pricingQuery.error,
+              () => void pricingQuery.refetch(),
+              "model-pricing-refetch-error",
             )}
             <div className="bg-card/60 overflow-hidden rounded-xl border">
               <div className="overflow-x-auto">
@@ -722,30 +734,27 @@ export function ConsolePricingPanel({
             </Button>
           </div>
         ) : mediaEntries.length === 0 ? (
-          <div
-            data-testid="media-pricing-empty"
-            className="text-muted-foreground rounded-xl border p-6 text-center text-xs"
-          >
-            {c.mediaPricingEmpty}
-          </div>
+          <>
+            {/* 与模型定价同一口径：重读失败但还有旧数据时提示出来、整表保存停用——空列表也是「有数据」 */}
+            {refetchErrorBanner(
+              mediaPricingQuery.error,
+              () => void mediaPricingQuery.refetch(),
+              "media-pricing-refetch-error",
+            )}
+            <div
+              data-testid="media-pricing-empty"
+              className="text-muted-foreground rounded-xl border p-6 text-center text-xs"
+            >
+              {c.mediaPricingEmpty}
+            </div>
+          </>
         ) : (
           <>
             {/* 与模型定价同一口径：重读失败但还有旧数据时保留表格、提示出来，整表保存停用 */}
-            {Boolean(mediaPricingQuery.error) && (
-              <div
-                data-testid="media-pricing-refetch-error"
-                className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
-              >
-                <span>{c.pricingRefetchError}</span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-6 text-[11px]"
-                  onClick={() => mediaPricingQuery.refetch()}
-                >
-                  {c.retry}
-                </Button>
-              </div>
+            {refetchErrorBanner(
+              mediaPricingQuery.error,
+              () => void mediaPricingQuery.refetch(),
+              "media-pricing-refetch-error",
             )}
             <div className="bg-card/60 overflow-hidden rounded-xl border">
               <div className="overflow-x-auto">

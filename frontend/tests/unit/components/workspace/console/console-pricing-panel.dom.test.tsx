@@ -1155,4 +1155,34 @@ describe("A3 console-pricing-panel", () => {
       ),
     ).toBeNull();
   });
+
+  it("媒体价目重读失败且已有数据是空列表时，仍显示行内提示", async () => {
+    mockFetchMediaPricing.mockResolvedValue({ pricing: [] });
+    await renderPanel(true);
+    expect(
+      container.querySelector('[data-testid="media-pricing-empty"]'),
+    ).not.toBeNull();
+
+    mockFetchMediaPricing.mockRejectedValueOnce(new Error("media boom"));
+    await act(async () => {
+      await queryClient.refetchQueries();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+
+    // 空列表也是「有数据」：失败要说得出来，不能被空态吞掉。空态下本来就没有整表保存按钮
+    expect(
+      container.querySelector('[data-testid="media-pricing-refetch-error"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="media-pricing-error"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="media-pricing-empty"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="media-pricing-save"]'),
+    ).toBeNull();
+  });
 });
