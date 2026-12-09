@@ -274,7 +274,7 @@ export interface Translations {
     mcPriority: string;
     mcProbe: string;
     mcProbeConnect: string;
-    mcProbeCost: (cost: number) => string;
+    mcProbeCost: (cost: string) => string;
     mcProbeErrorKeptDisabled: (error: string) => string;
     mcProbeFailed: (error: string) => string;
     mcProbeFirst: string;

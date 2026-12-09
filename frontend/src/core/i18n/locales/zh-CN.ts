@@ -310,7 +310,7 @@ export const zhCN: Translations = {
     mcPriority: "优先级",
     mcProbe: "探活",
     mcProbeConnect: "探活（连通 / 鉴权）",
-    mcProbeCost: (cost: number) => `估算花费 ${cost}`,
+    mcProbeCost: (cost: string) => `估算花费 ${cost}`,
     mcProbeErrorKeptDisabled: (error: string) =>
       `探活请求出错，绑定已创建但保持停用：${error}。可在列表里重新探活或手动启用。`,
     mcProbeFailed: (error: string) => `探活未通过：${error}`,

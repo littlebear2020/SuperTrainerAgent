@@ -729,12 +729,26 @@ async def test_generate_probe_sends_minimal_completion_and_estimates_cost(db, mo
         assert response.status_code == 200, response.text
         assert response.json()["tier"] == "generate" and response.json()["ok"] is True
         assert response.json()["estimated_cost"] == pytest.approx(0.012), "10 输入 × 1000/M + 1 输出 × 2000/M，与控制台同一公式"
+        assert response.json()["estimated_cost_currency"] == "CNY"
         assert _audit(client, channel_id=channel["id"])[0]["estimated_cost"] == pytest.approx(0.012)
 
     (request,) = upstream.requests
     sent = json.loads(request.content)
     assert str(request.url) == BASE_URL + "/chat/completions"
     assert sent["model"] == "up-a" and sent["max_tokens"] == 1 and len(sent["messages"]) == 1 and "stream" not in sent
+
+
+async def test_generate_probe_reports_the_currency_of_the_fallback_price(db, monkeypatch: pytest.MonkeyPatch, upstream: _Upstream) -> None:
+    """绑定没进 ``model_pricing`` 表时用绑定参数里的兜底价：币种跟着那份兜底价走，界面才格式化得对。"""
+    monkeypatch.setenv("PROBE_TEST_KEY", "fake-abc")
+    with _client() as client:
+        channel = _channel(client)
+        _env_credential(client, channel["id"])
+        binding = _binding(client, channel["id"], "m-b", "up-b", params={"pricing": {"input_per_million": 1000.0, "output_per_million": 2000.0, "currency": "USD"}})
+        response = client.post(f"/api/admin/capability-bindings/{binding['id']}/probe", params={"tier": "generate"})
+    assert response.status_code == 200, response.text
+    assert response.json()["estimated_cost"] == pytest.approx(0.012)
+    assert response.json()["estimated_cost_currency"] == "USD"
 
 
 # ---------------------------------------------------------------------------
