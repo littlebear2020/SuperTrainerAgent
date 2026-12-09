@@ -33,9 +33,12 @@ class SearchDeepSeekAdapter(DeepSeekToolsAdapter):
         return self.root + PATH
 
     async def search(self, query: str, *, max_results: int = 5) -> SearchResult:
-        if not query.strip() or len(query) > MAX_QUERY_CHARS:
-            # 请求本身不合法（全空白 / 超长）：换一条同样上限的绑定也不会好
-            raise AdapterError(f"搜索词不能为空，也不能超过 {MAX_QUERY_CHARS} 个字符（这条渠道的上限）。")
+        if not query.strip():
+            # 请求本身不合法：换一条绑定也不会好
+            raise AdapterError("搜索词不能为空。")
+        if len(query) > MAX_QUERY_CHARS:
+            # 超了这条渠道的上限：别的搜索渠道上限不同（甚至没有），值得换下一条绑定——不拦着整个搜索
+            raise AdapterError(f"搜索词超过 {MAX_QUERY_CHARS} 个字符（这条渠道的上限）。", retryable=True)
         count = max(COUNT_RANGE[0], min(int(max_results), int(self.params.get("count") or max_results), COUNT_RANGE[1]))
         body: dict[str, Any] = {"query": query, "count": count, "need_content": bool(self.params.get("need_content"))}
         response = await self._request("POST", self.root + PATH, headers=self._headers(), json=body)
