@@ -23,7 +23,7 @@ from app.gateway.model_config import adapters
 from app.gateway.model_config import registry_clock as clock
 from app.gateway.model_config.errors import InvalidInput
 from app.gateway.model_config.materialize import DispatchTarget, build_registry_snapshot, channel_voice_id, voice_namespace
-from app.gateway.model_config.schemas import PRESETS, BrowserFetchParams, Search360Params, TTSVoiceParams, default_pricing_provider, find_combo, validate_params
+from app.gateway.model_config.schemas import PRESETS, BrowserFetchParams, FreeParams, OcrDeepSeekParams, Search360Params, SearchDeepSeekParams, TTSDeepSeekVoiceParams, TTSVoiceParams, default_pricing_provider, find_combo, validate_params
 from app.gateway.model_config.store import ModelConfigStore
 from deerflow.config.app_config import AppConfig, reset_app_config, set_app_config
 from deerflow.persistence.engine import close_engine, get_session_factory, init_engine
@@ -370,3 +370,71 @@ async def test_the_yaml_switch_exposes_no_dispatch_targets(store: ModelConfigSto
 
     assert clock.registry_source() == "yaml"
     assert clock.capability_targets("search") == () and clock.capability_targets("asr") == ()
+
+
+# ---------------------------------------------------------------------------
+# 批次 3：DeepSeek 的五个组合
+# ---------------------------------------------------------------------------
+
+DEEPSEEK_FAMILIES = ("json_search", "json_fetch", "multipart_ocr", "stream_tts", "multipart_asr")
+
+
+@pytest.mark.parametrize(
+    ("capability", "family", "params_model", "provider"),
+    [
+        ("search", "json_search", SearchDeepSeekParams, "deepseek_search"),
+        ("fetch", "json_fetch", FreeParams, "deepseek_fetch"),
+        ("ocr", "multipart_ocr", OcrDeepSeekParams, "deepseek_ocr"),
+        ("tts", "stream_tts", TTSDeepSeekVoiceParams, "deepseek_tts"),
+        ("asr", "multipart_asr", FreeParams, "deepseek_asr"),
+    ],
+)
+def test_deepseek_tool_combos_are_buildable(capability: str, family: str, params_model, provider: str) -> None:
+    combo = find_combo(capability, family, "deepseek")
+    assert combo is not None, "批次 3 登记的五个 DeepSeek 组合要能建绑定"
+    assert combo.pricing_provider == provider, "成本账本里的 provider 键跟着组合走"
+    assert combo.params_model is params_model
+    assert set(PRESETS["deepseek"].families) >= {family for family in DEEPSEEK_FAMILIES}, "渠道表单里选得到这几个协议族"
+
+
+def test_deepseek_combos_do_not_imply_other_presets_or_families() -> None:
+    # 同一个协议族换一个预设（如 360 的 json_search）不跟着成立；同一个预设换一个协议族也不成立
+    assert find_combo("fetch", "json_fetch", "qihu") is None and find_combo("ocr", "multipart_ocr", "qihu") is None
+    assert find_combo("tts", "sse_tts", "deepseek") is None and find_combo("asr", "json_asr", "deepseek") is None
+    assert find_combo("search", "json_search", None) is None, "json_search 没有不限预设的组合"
+
+
+def test_deepseek_params_stay_inside_the_documented_range() -> None:
+    assert validate_params("search", "json_search", "deepseek", {"count": 50, "need_content": True}) == {"count": 50, "need_content": True}
+    assert validate_params("search", "json_search", "deepseek", None) == {}, "不填就都是默认值，不往库里写"
+    for bad in ({"count": 51}, {"count": 0}):
+        with pytest.raises(InvalidInput):
+            validate_params("search", "json_search", "deepseek", bad)
+    assert validate_params("ocr", "multipart_ocr", "deepseek", {"purpose": "rich_layout_recognition"}) == {"purpose": "rich_layout_recognition"}
+    with pytest.raises(InvalidInput):
+        validate_params("ocr", "multipart_ocr", "deepseek", {"purpose": "layout_v3"})
+    with pytest.raises(InvalidInput):
+        validate_params("tts", "stream_tts", "deepseek", {"gender": "female", "transport": "grpc"}), "传输只有 rest / ws 两档"
+    with pytest.raises(InvalidInput):
+        validate_params("tts", "stream_tts", "deepseek", {"locale": "zh-CN"}), "性别必填：选择器的分组靠它"
+
+
+def test_deepseek_tts_params_have_no_speed_or_model_of_their_own() -> None:
+    """DeepSeek 的 TTS 没有语速参数、也没有合成模型：参数 schema 不该带着 360 / 火山那两个会让人以为生效的字段。"""
+    assert set(TTSDeepSeekVoiceParams.model_fields) == {"locale", "gender", "concurrency", "transport"}
+    assert TTSDeepSeekVoiceParams.model_fields["gender"].is_required(), "性别必填：选择器的分组靠它"
+
+
+def test_pricing_provider_follows_the_deepseek_combo() -> None:
+    combos = (("json_search", "search", "deepseek_search"), ("json_fetch", "fetch", "deepseek_fetch"), ("multipart_ocr", "ocr", "deepseek_ocr"), ("stream_tts", "tts", "deepseek_tts"), ("multipart_asr", "asr", "deepseek_asr"))
+    for family, capability, provider in combos:
+        assert default_pricing_provider(capability, {}, protocol_family=family, preset="deepseek") == provider
+
+
+def test_tools_without_an_upstream_model_treat_it_as_a_display_label() -> None:
+    """DeepSeek 的搜索 / 抓取 / 文档识别 / 语音识别没有模型档位：上游模型一栏只是显示名，可以带空白、不按模型 id 查价。"""
+    for family, capability in (("json_search", "search"), ("json_fetch", "fetch"), ("multipart_ocr", "ocr"), ("multipart_asr", "asr")):
+        assert find_combo(capability, family, "deepseek").model_is_label is True, (family, capability)
+    # 有真模型 / 音色 id 的组合照旧从严
+    assert find_combo("asr", "json_asr", "qihu").model_is_label is False
+    assert find_combo("tts", "stream_tts", "deepseek").model_is_label is False, "音色 id 要发给上游"

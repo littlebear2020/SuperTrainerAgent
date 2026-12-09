@@ -4,6 +4,7 @@
 
 - 这里直接打 adapter，不经 ``dispatch.run``：账本是分发层记的，探针绕开它；
 - ``openspeech_tts`` 不登记：它包裹的火山客户端自己会写账本，探活不该在成本页留一行。这条绑定照常可以不经探活启用。
+- 文档识别（批次 3）送的是一张现渲染的小图（写着「A」）：大多数时候什么也读不出来，按空结果算调通。
 
 只有「真实调用」一档：这几个协议没有「不出钱的只读端点」可打，``connect`` 档与渠道级（不带绑定）的探活
 在 ``probe.validate`` 里显式拒绝——不拿「连通 / 鉴权」的名义发计费请求。
@@ -15,16 +16,34 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import struct
 import time
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from app.gateway._shared import media_pricing_resolver
 from app.gateway._shared.media_constants import METHOD_TO_MEDIA_TYPE
 from app.gateway.model_config import adapters, probe
-from app.gateway.model_config.adapters.base import Adapter, AdapterError, AudioInput, EmptyResult
-from app.gateway.model_config.schemas import CAPABILITY_ASR, CAPABILITY_COST_METHODS, CAPABILITY_FETCH, CAPABILITY_SEARCH, CAPABILITY_TTS, CHAT_BROWSER, DDG_SEARCH, JSON_ASR, JSON_SEARCH, READER_FETCH, SSE_TTS
+from app.gateway.model_config.adapters.base import Adapter, AdapterError, AudioInput, DocumentInput, EmptyResult
+from app.gateway.model_config.schemas import (
+    CAPABILITY_ASR,
+    CAPABILITY_COST_METHODS,
+    CAPABILITY_FETCH,
+    CAPABILITY_OCR,
+    CAPABILITY_SEARCH,
+    CAPABILITY_TTS,
+    CHAT_BROWSER,
+    DDG_SEARCH,
+    JSON_ASR,
+    JSON_FETCH,
+    JSON_SEARCH,
+    MULTIPART_ASR,
+    MULTIPART_OCR,
+    READER_FETCH,
+    SSE_TTS,
+    STREAM_TTS,
+)
 
 if TYPE_CHECKING:
     from app.gateway.model_config.materialize import DispatchTarget
@@ -35,6 +54,7 @@ FETCH_URL = "https://example.com"
 TTS_TEXT = "好"
 SILENCE_MS = 200
 _SAMPLE_RATE = 8000
+_OCR_TEXT = "A"
 
 
 def _silence(duration_ms: int) -> bytes:
@@ -42,6 +62,17 @@ def _silence(duration_ms: int) -> bytes:
     payload = b"\x00\x00" * (_SAMPLE_RATE * duration_ms // 1000)
     fmt = struct.pack("<IHHIIHH", 16, 1, 1, _SAMPLE_RATE, _SAMPLE_RATE * 2, 2, 16)
     return b"RIFF" + struct.pack("<I", 36 + len(payload)) + b"WAVEfmt " + fmt + b"data" + struct.pack("<I", len(payload)) + payload
+
+
+def _text_image() -> bytes:
+    """一张写着 ``A`` 的小图（Pillow 自带的位图字体，不依赖系统字体）：文档识别探针的最小输入。"""
+    from PIL import Image, ImageDraw, ImageFont
+
+    image = Image.new("RGB", (64, 64), "white")
+    ImageDraw.Draw(image).text((8, 8), _OCR_TEXT, fill="black", font=ImageFont.load_default(size=40))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
 
 
 # ── 最小的一次调用 ───────────────────────────────────────────────────────────
@@ -63,20 +94,34 @@ async def _transcribe(adapter: Adapter) -> dict[str, Any]:
 
 
 async def _synthesize(adapter: Adapter) -> dict[str, Any]:
-    await adapter.synthesize(TTS_TEXT)
-    return {"char_count": len(TTS_TEXT)}
+    speech = await adapter.synthesize(TTS_TEXT)
+    # 按上游自己的计费口径（有的渠道中文一个字算两个计费字符），没有单独口径的按原文长度
+    return {"char_count": speech.billable_chars if speech.billable_chars is not None else len(TTS_TEXT)}
 
 
-#: 能力 → 最小的一次调用，返回这次调用的计费用量（估花费用）。文档识别随它的 adapter 在后续批次加入
-_MINIMAL: dict[str, Callable[[Adapter], Awaitable[dict[str, Any]]]] = {
-    CAPABILITY_SEARCH: _search,
-    CAPABILITY_FETCH: _fetch,
-    CAPABILITY_ASR: _transcribe,
-    CAPABILITY_TTS: _synthesize,
+async def _recognize(adapter: Adapter) -> dict[str, Any]:
+    await adapter.recognize(DocumentInput(data=_text_image(), suffix=".png"))
+    return {"page": 1}
+
+
+class _Minimal(NamedTuple):
+    call: Callable[[Adapter], Awaitable[dict[str, Any]]]
+    #: 上游回「空结果」时的计费用量：调用确实发生了，按最小用量计
+    empty: dict[str, Any]
+
+
+#: 能力 → 最小的一次调用 + 上游回空结果时按它估花费的计费用量（文档识别随它的 adapter 在后续批次加入）
+_MINIMAL: dict[str, _Minimal] = {
+    CAPABILITY_SEARCH: _Minimal(_search, {}),
+    #: 网页分析没读到正文、抓取回空页面：这一页也分析 / 抓过了，按一页记
+    CAPABILITY_FETCH: _Minimal(_fetch, {"page": 1}),
+    CAPABILITY_ASR: _Minimal(_transcribe, {"duration": SILENCE_MS / 1000}),
+    CAPABILITY_TTS: _Minimal(_synthesize, {}),
+    CAPABILITY_OCR: _Minimal(_recognize, {"page": 1}),
 }
 
 #: 登记了探针的协议族（``probe.validate`` 据此拒绝它们的连通档与渠道级探活）
-PROBED_FAMILIES: frozenset[str] = frozenset({JSON_SEARCH, DDG_SEARCH, CHAT_BROWSER, READER_FETCH, JSON_ASR, SSE_TTS})
+PROBED_FAMILIES: frozenset[str] = frozenset({JSON_SEARCH, DDG_SEARCH, CHAT_BROWSER, READER_FETCH, JSON_ASR, SSE_TTS, JSON_FETCH, MULTIPART_OCR, MULTIPART_ASR, STREAM_TTS})
 
 
 def _dispatch_target(target: probe.ProbeTarget) -> DispatchTarget:
@@ -123,15 +168,16 @@ async def _probe_via_adapter(session_factory, target: probe.ProbeTarget) -> prob
     dispatch_target = _dispatch_target(target)
     adapter: Adapter | None = None
     started = time.monotonic()
+    minimal = _MINIMAL[dispatch_target.capability]
     try:
         # build 也在 try 里：组合登记了、adapter 却没接上时回一条失败结论，不让 AdapterError 穿出探针
         adapter = adapters.build(dispatch_target)
         async with asyncio.timeout(probe.GENERATE_TIMEOUT_SECONDS):
-            usage = await _MINIMAL[dispatch_target.capability](adapter)
-    except EmptyResult as exc:
-        # adapter 知道这次调用的计费用量就用它的（没读到正文的网页分析按一页、静音按信封里的时长）；
-        # 它也不知道时才按探针自己发出去的静音时长估
-        usage = {"page": exc.pages} if exc.pages is not None else {"duration": (exc.duration_ms or SILENCE_MS) / 1000}
+            usage = await minimal.call(adapter)
+    except EmptyResult:
+        # 上游回空结果（静音、空白页、没读到正文）：按这个能力的最小调用自己那一份计费用量估——每个能力各带一份，
+        # 不必去读异常上的 pages / duration_ms（探针送出去的就是 200 毫秒、一张图、一页，与它相同）
+        usage = dict(minimal.empty)
     except AdapterError as exc:
         return probe.ProbeOutcome(False, exc.status_code, _elapsed_ms(started), endpoint=adapter.endpoint if adapter else dispatch_target.base_url, error=str(exc))
     except TimeoutError:

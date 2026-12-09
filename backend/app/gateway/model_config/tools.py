@@ -31,7 +31,8 @@ from deerflow.config.paths import VIRTUAL_PATH_PREFIX
 _ALLOWED_ROOTS: tuple[str, ...] = tuple(f"{VIRTUAL_PATH_PREFIX}/{name}" for name in ("workspace", "uploads", "outputs"))
 _ALLOWED_ROOTS_TEXT = ", ".join(_ALLOWED_ROOTS)
 _AUDIO_SUFFIXES: tuple[str, ...] = (".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".amr", ".wma", ".webm", ".mp4", ".mov", ".avi", ".mkv")
-_DOCUMENT_SUFFIXES: tuple[str, ...] = (".pdf", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff")
+#: 各家文档识别渠道收的格式的并集（目前只有 DeepSeek：PDF / Word / PPT / 图片）；某一家不收的后缀由它的 adapter 报出来
+_DOCUMENT_SUFFIXES: tuple[str, ...] = (".pdf", ".doc", ".docx", ".ppt", ".pptx", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff")
 _MAX_AUDIO_BYTES = 50 * 1024 * 1024
 _MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
 
@@ -159,9 +160,9 @@ async def transcribe_audio(audio_path: str, runtime: ToolRuntime[ContextT, Threa
 
 @tool("ocr_document", parse_docstring=True)
 async def ocr_document(file_path: str, runtime: ToolRuntime[ContextT, ThreadState]) -> str:
-    """Extract the text from a document in the workspace, such as a scanned PDF or an image with text.
+    """Extract the text from a document in the workspace: a PDF, a Word or PowerPoint file, or an image with text.
 
-    Use it for scanned PDFs, screenshots, photos of text, and slides before summarizing or translating them.
+    Use it for scanned PDFs, Office documents, screenshots, photos of text, and slides before summarizing or translating them.
 
     Args:
         file_path: Absolute /mnt/user-data virtual path to the document (workspace, uploads or outputs).

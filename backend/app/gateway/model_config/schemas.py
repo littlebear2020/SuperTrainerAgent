@@ -105,6 +105,7 @@ ARK_ASYNC_TASK = "ark_async_task"
 QIHU_UNIFIED = "qihu_unified"
 OPENAI_COMPATIBLE_IMAGE = "openai_compatible_image"
 SSE_TTS = "sse_tts"
+STREAM_TTS = "stream_tts"
 OPENSPEECH_TTS = "openspeech_tts"
 JSON_ASR = "json_asr"
 MULTIPART_ASR = "multipart_asr"
@@ -123,6 +124,7 @@ PROTOCOL_FAMILIES: dict[str, ProtocolFamily] = {
     QIHU_UNIFIED: ProtocolFamily(QIHU_UNIFIED, "360 统一网关", (CAPABILITY_IMAGE, CAPABILITY_VIDEO)),
     OPENAI_COMPATIBLE_IMAGE: ProtocolFamily(OPENAI_COMPATIBLE_IMAGE, "OpenAI 兼容生图", (CAPABILITY_IMAGE,)),
     SSE_TTS: ProtocolFamily(SSE_TTS, "SSE 流式 TTS", (CAPABILITY_TTS,)),
+    STREAM_TTS: ProtocolFamily(STREAM_TTS, "流式音频 TTS", (CAPABILITY_TTS,), ("音频以原始字节流返回（HTTP / WebSocket），不是 SSE。",)),
     OPENSPEECH_TTS: ProtocolFamily(OPENSPEECH_TTS, "火山 openspeech TTS", (CAPABILITY_TTS,), ("沿用现有 voice_twin/volcengine_client.py，本计划不写新 adapter。",)),
     JSON_ASR: ProtocolFamily(JSON_ASR, "JSON 语音识别", (CAPABILITY_ASR,)),
     MULTIPART_ASR: ProtocolFamily(MULTIPART_ASR, "multipart 语音识别", (CAPABILITY_ASR,)),
@@ -151,6 +153,9 @@ class Preset:
 
 PRESETS: dict[str, Preset] = {
     "qihu": Preset("qihu", "360", "https://api.360.cn/v1", "bearer", "QIHU_API_KEY", "deerflow.models.patched_openai:PatchedChatOpenAI", (OPENAI_CHAT, QIHU_UNIFIED, SSE_TTS, JSON_ASR, JSON_SEARCH, CHAT_BROWSER)),
+    "deepseek": Preset(
+        "deepseek", "DeepSeek", "https://api.deepseek.com", "bearer", "DEEPSEEK_API_KEY", "deerflow.models.patched_deepseek:PatchedChatDeepSeek", (OPENAI_CHAT, JSON_SEARCH, JSON_FETCH, MULTIPART_OCR, MULTIPART_ASR, STREAM_TTS)
+    ),
     "ark": Preset("ark", "火山方舟", "https://ark.cn-beijing.volces.com/api/v3", "bearer", "ARK_API_KEY", "deerflow.models.patched_openai:PatchedChatOpenAI", (OPENAI_CHAT, ARK_ASYNC_TASK)),
     "volcengine": Preset("volcengine", "火山引擎 openspeech", "https://openspeech.bytedance.com", "raw", "VOLCENGINE_VOICE_ACCESS_KEY", None, (OPENSPEECH_TTS,)),
     "jina": Preset("jina", "Jina Reader", "https://r.jina.ai", "bearer", "JINA_API_KEY", None, (READER_FETCH,)),
@@ -251,6 +256,32 @@ class BrowserFetchParams(ParamsModel):
     """360 网页分析：``upstream_model`` 是用来读网页的对话模型（如 ``360gpt-pro``），没有别的可调参数。"""
 
 
+class SearchDeepSeekParams(ParamsModel):
+    """DeepSeek 网页搜索的输出控制。这项工具没有模型档位，``upstream_model`` 只是显示标签。"""
+
+    count: int = Field(default=5, ge=1, le=50, description="返回条数上限（官方上限 50）")
+    need_content: bool = Field(default=False, description="同时返回页面正文；默认只给摘要（正文更长，更占模型上下文）")
+
+
+class OcrDeepSeekParams(ParamsModel):
+    """DeepSeek 文档识别：只有识别模式一个参数。没有模型档位，``upstream_model`` 只是显示标签。"""
+
+    purpose: Literal["text_recognition", "rich_layout_recognition"] = Field(default="text_recognition", description="纯文字提取（text_recognition）/ 带版面（rich_layout_recognition：所有文件逐页识别，更慢）")
+
+
+class TTSDeepSeekVoiceParams(ParamsModel):
+    """DeepSeek 语音合成 = 一个音色：``upstream_model`` 是音色 id（``stella`` / ``tide``）。
+
+    这条上游没有语速参数，也没有合成模型可选，所以不像 ``TTSVoiceParams`` 那样带 ``speed_ratio`` / ``model``。
+    ``concurrency`` 是这条渠道的并发上限（官方每账号 50 并发，付费云 TTS 仍按 3 起步）。
+    """
+
+    locale: str = Field(default="zh-CN", description="语种区域", max_length=16)
+    gender: Literal["male", "female"] = Field(description="性别")
+    concurrency: int | None = Field(default=None, ge=1, le=10, description="该渠道的并发上限；留空用 3")
+    transport: Literal["rest", "ws"] = Field(default="rest", description="HTTP 流式（rest，默认）/ WebSocket（ws：有显式的结束事件；经代理出网时流式响应被掐断的话换它）")
+
+
 @dataclass(frozen=True)
 class Combo:
     capability: str
@@ -265,6 +296,8 @@ class Combo:
     pricing_provider: str | None = None
     # 不进成本账本的实现（无密钥的免费搜索 / 抓取）：没有价可查，不算「未定价」，分发时也不写账本行
     unmetered: bool = False
+    # 这类工具没有「模型」要发给上游，``upstream_model`` 只是显示标签：可以带空白，也不按模型 id 查价
+    model_is_label: bool = False
 
 
 #: 已登记的可建组合。后续批次接入 adapter 时在此追加。
@@ -278,10 +311,45 @@ COMBOS: tuple[Combo, ...] = (
     Combo(CAPABILITY_TTS, OPENSPEECH_TTS, "volcengine", "火山 openspeech TTS", TTSVoiceParams, pricing_provider="doubao_tts"),
     Combo(CAPABILITY_TTS, SSE_TTS, "qihu", "360 语音合成", TTSVoiceParams, pricing_provider="qihu_tts"),
     Combo(CAPABILITY_ASR, JSON_ASR, "qihu", "360 语音识别", FreeParams, pricing_provider="qihu_asr"),
-    Combo(CAPABILITY_SEARCH, DDG_SEARCH, "ddg", "DuckDuckGo 搜索", FreeParams, unmetered=True),
-    Combo(CAPABILITY_SEARCH, JSON_SEARCH, "qihu", "360 智搜", Search360Params, ("按接口档位计费：上游模型填该账号开通的档位（如 aiso-pro）。",), pricing_provider="qihu_search"),
-    Combo(CAPABILITY_FETCH, READER_FETCH, None, "Reader 抓取", FreeParams, unmetered=True),
-    Combo(CAPABILITY_FETCH, CHAT_BROWSER, "qihu", "360 网页分析（有损）", BrowserFetchParams, ("有损：只抓静态页面，需要动态加载的页面效果差；新建的绑定排在能力内最后，只在 Reader 抓取之后才轮到它。",), pricing_provider="qihu_fetch"),
+    Combo(CAPABILITY_SEARCH, DDG_SEARCH, "ddg", "DuckDuckGo 搜索", FreeParams, unmetered=True, model_is_label=True),
+    Combo(CAPABILITY_SEARCH, JSON_SEARCH, "qihu", "360 智搜", Search360Params, ("按接口档位计费：上游模型填该账号开通的档位（如 aiso-pro）。",), pricing_provider="qihu_search", model_is_label=True),
+    Combo(CAPABILITY_FETCH, READER_FETCH, None, "Reader 抓取", FreeParams, unmetered=True, model_is_label=True),
+    Combo(
+        CAPABILITY_FETCH,
+        CHAT_BROWSER,
+        "qihu",
+        "360 网页分析（有损）",
+        BrowserFetchParams,
+        ("有损：只抓静态页面，需要动态加载的页面效果差；新建的绑定排在能力内最后，只在 Reader 抓取之后才轮到它。",),
+        pricing_provider="qihu_fetch",
+        model_is_label=True,
+    ),
+    Combo(CAPABILITY_SEARCH, JSON_SEARCH, "deepseek", "DeepSeek 网页搜索", SearchDeepSeekParams, ("按次计费。上游模型一栏只是这条绑定的显示名，不参与调用。",), pricing_provider="deepseek_search", model_is_label=True),
+    Combo(
+        CAPABILITY_FETCH, JSON_FETCH, "deepseek", "DeepSeek 网页抓取", FreeParams, ("按次计费，返回页面的 Markdown 正文；拿不到正文的页面交给下一条绑定再抓。上游模型一栏只是显示名。",), pricing_provider="deepseek_fetch", model_is_label=True
+    ),
+    Combo(
+        CAPABILITY_OCR, MULTIPART_OCR, "deepseek", "DeepSeek 文档识别", OcrDeepSeekParams, ("按页计费，上游只对成功识别的页计费。支持 PDF / Word / PPT / 图片。上游模型一栏只是显示名。",), pricing_provider="deepseek_ocr", model_is_label=True
+    ),
+    Combo(
+        CAPABILITY_TTS,
+        STREAM_TTS,
+        "deepseek",
+        "DeepSeek 语音合成",
+        TTSDeepSeekVoiceParams,
+        ("音色只有 stella（女声）与 tide（男声）：上游模型填其中一个。", "没有语速参数：任务上的语速对它不生效。", "不返回时间戳：用它配音的片段没有字级字幕，字幕回落到句级。", "只出 wav：要 mp3 时在网关里转码。"),
+        pricing_provider="deepseek_tts",
+    ),
+    Combo(
+        CAPABILITY_ASR,
+        MULTIPART_ASR,
+        "deepseek",
+        "DeepSeek 语音识别",
+        FreeParams,
+        ("整段上传：单段最长 120 秒、最大 8 MiB，超长录音请先切段。", "不返回时间戳：只有整段文字，没有分句。", "mp3 / 视频这类文件会先在网关里转成 WAV 再上传。", "上游模型一栏只是显示名。"),
+        pricing_provider="deepseek_asr",
+        model_is_label=True,
+    ),
 )
 
 

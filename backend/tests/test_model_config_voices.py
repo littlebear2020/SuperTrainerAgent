@@ -60,12 +60,14 @@ class _StubTTS(Adapter):
 
     calls: list[dict[str, Any]] = []
     script: list[BaseException] = []
+    #: 让桩报一个「上游实际计费的字符数」；None = 上游没有单独的口径
+    billed: int | None = None
 
     async def synthesize(self, text: str, *, speed: float = 1.0, output_format: str = "mp3", section_id: str | None = None, emotion: str | None = None) -> Speech:
         _StubTTS.calls.append({"text": text, "speed": speed, "output_format": output_format, "section_id": section_id, "emotion": emotion, "binding": self.target.name})
         if _StubTTS.script:
             raise _StubTTS.script.pop(0)
-        return Speech(audio=_audio(text), audio_format=output_format, words=({"word": "你", "startTime": 0.1, "endTime": 0.3, "confidence": 0.9},))
+        return Speech(audio=_audio(text), audio_format=output_format, words=({"word": "你", "startTime": 0.1, "endTime": 0.3, "confidence": 0.9},), billable_chars=_StubTTS.billed)
 
 
 @pytest_asyncio.fixture()
@@ -87,6 +89,7 @@ def clean_state(monkeypatch: pytest.MonkeyPatch) -> str:
     clock.reset_registry_state()
     _StubTTS.calls.clear()
     _StubTTS.script.clear()
+    _StubTTS.billed = None
     monkeypatch.setitem(adapters.ADAPTERS, (SSE_TTS, "qihu"), _StubTTS)
     monkeypatch.setattr(orchestration_tts, "_get_audio_duration", lambda path: 1.5)
     monkeypatch.setattr(tts_bridge, "RETRY_WAIT_SECONDS", 0)
@@ -377,6 +380,20 @@ async def test_a_retryable_channel_failure_is_retried_and_metered_each_time(stor
     assert _StubTTS.calls[1]["output_format"] == "wav", "落盘格式跟着输出路径的后缀走"
     rows = sorted((row for row in await _rows(ExternalApiCallRow) if row.method == "synthesize_sse"), key=lambda row: row.created_at)
     assert [(row.status, row.metadata_json.get("status_code")) for row in rows] == [("error", 429), ("success", None)], "每次尝试各记一行"
+
+
+@pytest.mark.asyncio
+async def test_the_ledger_records_the_character_count_the_channel_actually_bills(store: ModelConfigStore, seeded: AppConfig, clock_app: FastAPI, tmp_path: Path) -> None:
+    """有的渠道按「中文一个字算两个计费字符」收费：账本要记它实际计费的字符数，成本页才估得准。"""
+    await _tts_binding(store, "360 女声")
+    await _start(seeded, clock_app)
+    _StubTTS.billed = 14
+    await tts_bridge.synthesize("你好，语音测试", voice_id=VOICE, output_path=str(tmp_path / "a.mp3"))
+    _StubTTS.billed = None
+    await tts_bridge.synthesize("你好，语音测试", voice_id=VOICE, output_path=str(tmp_path / "b.mp3"))
+
+    rows = sorted((row for row in await _rows(ExternalApiCallRow) if row.method == "synthesize_sse"), key=lambda row: row.created_at)
+    assert [row.metadata_json["char_count"] for row in rows] == [14, 7], "上游有自己的计费口径就用它，没有就按原文长度"
 
 
 @pytest.mark.asyncio

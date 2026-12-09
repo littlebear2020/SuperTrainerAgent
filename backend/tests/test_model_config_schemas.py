@@ -175,9 +175,11 @@ class TestFormSchemas:
         # 批次 2 登记了 360 的四个协议族
         for family, capability in (("sse_tts", "tts"), ("json_asr", "asr"), ("json_search", "search"), ("chat_browser", "fetch")):
             assert families[family]["available"] is True and families[family]["capabilities"] == [capability], family
-        # 下列协议族的能力表里已声明，adapter 随批次 3 / 4 登记；登记前对前端不可建
-        for pending in ("multipart_asr", "ws_asr", "multipart_ocr", "json_fetch"):
-            assert families[pending]["available"] is False, pending
+        # 批次 3 登记了 DeepSeek 的四个协议族（第五个 stream_tts 是这一批新增的协议族）
+        for family, capability in (("multipart_asr", "asr"), ("multipart_ocr", "ocr"), ("json_fetch", "fetch"), ("stream_tts", "tts")):
+            assert families[family]["available"] is True and families[family]["capabilities"] == [capability], family
+        # ws_asr 的能力表里已声明，adapter 随批次 4 登记；登记前对前端不可建
+        assert families["ws_asr"]["available"] is False
 
     def test_family_lists_buildable_presets(self) -> None:
         """协议族 → 可选预设：组合里登记的预设；有「任意预设」组合时再并上声明了适用该协议族的预设
@@ -185,7 +187,9 @@ class TestFormSchemas:
         families = {f["name"]: f for f in form_schemas()["protocol_families"]}
         chat = families["openai_chat"]
         assert chat["any_preset"] is True
-        assert chat["presets"] == ["ark", "openai_compatible", "qihu"], "种子渠道带的 qihu / ark 预设必须能在表单里选到"
+        assert chat["presets"] == ["ark", "deepseek", "openai_compatible", "qihu"], "种子渠道带的 qihu / ark 预设与 DeepSeek 预设必须能在表单里选到"
+        assert families["multipart_ocr"]["any_preset"] is False and families["multipart_ocr"]["presets"] == ["deepseek"]
+        assert families["json_search"]["presets"] == ["deepseek", "qihu"], "同一个协议族下 360 与 DeepSeek 各按预设登记"
         ark = families["ark_async_task"]
         assert ark["any_preset"] is False and ark["presets"] == ["ark"]
         assert families["reader_fetch"]["any_preset"] is True and families["reader_fetch"]["presets"] == ["infoquest", "jina"]
