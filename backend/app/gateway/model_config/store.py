@@ -258,9 +258,11 @@ def _is_priced(capability: str, name: str, upstream_model: str, params: dict | N
     params = params or {}
     if capability == CAPABILITY_LLM:
         return name in priced.llm_names or bool(params.get("pricing"))
-    if protocol_family is not None and combo_pricing_provider(capability, protocol_family, preset)[1]:
+    provider = params.get("pricing_provider")
+    if provider is None and protocol_family is not None and combo_pricing_provider(capability, protocol_family, preset)[1]:
+        # 不进账本的组合没有价可查——除非管理员给它显式填了价目键（运行时按那个键记账，这里就跟着查它有没有价）
         return True
-    provider = params.get("pricing_provider") or default_pricing_provider(capability, params, protocol_family=protocol_family, preset=preset)
+    provider = provider or default_pricing_provider(capability, params, protocol_family=protocol_family, preset=preset)
     media_type = CAPABILITY_SPECS[capability].media_type if capability in CAPABILITY_SPECS else None
     if not provider or not media_type:
         return False

@@ -691,6 +691,22 @@ async def test_yaml_fallback_pricing_counts_as_priced(store: ModelConfigStore) -
     assert await store.unpriced_bindings() == [], "params.pricing 是启动兜底价，算已定价"
 
 
+@pytest.mark.asyncio
+async def test_a_free_binding_with_an_explicit_pricing_key_is_checked_against_the_pricing_tables(store: ModelConfigStore) -> None:
+    """不进账本的组合（DuckDuckGo 搜索）本来没有价可查；管理员显式填了价目键，运行时就按这个键记账——管理页要跟着查它
+    有没有价，不能按「免费」直接算已定价。"""
+    ddg = await _channel(store, "ddg", protocol_family="ddg_search", preset="ddg")
+    pinned = await store.create_binding(channel_id=ddg["id"], capability="search", name="ddg", upstream_model="ddg", params={"pricing_provider": "my_search_gateway"})
+    await store.create_binding(channel_id=ddg["id"], capability="search", name="ddg-2", upstream_model="ddg-alt")
+
+    assert {b["id"] for b in await store.unpriced_bindings()} == {pinned["id"]}, "免费的照旧不算未定价；显式填了价目键的按价目表查"
+
+    async with get_session_factory()() as session:
+        session.add(MediaPricingRow(provider="my_search_gateway", media_type="search", unit="per_request", unit_price=0.01))
+        await session.commit()
+    assert await store.unpriced_bindings() == []
+
+
 # ---------------------------------------------------------------------------
 # 审计
 # ---------------------------------------------------------------------------

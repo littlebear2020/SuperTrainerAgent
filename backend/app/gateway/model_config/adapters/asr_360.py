@@ -60,6 +60,8 @@ class ASR360Adapter(Adapter):
     async def transcribe(self, audio: AudioInput) -> Transcript:
         body = {
             "model": self.upstream_model,
+            # ``request.model_name`` 照 360 官方 OpenAPI「字节语音识别」示例原样带（360 的文档，不是智谱的接口）；
+            # 文档没说它的作用、是否必填，待实测
             "extra_body": {"user": {"uid": "deerflow"}, "audio": {"url": audio.url or data_url(audio)}, "request": {"model_name": "bigmodel"}},
         }
         response = await self._request("POST", self.base_url + _PATH, headers=self._headers(), json=body)

@@ -131,7 +131,11 @@ async def _record(target: DispatchTarget, adapter: Adapter, status: str, elapsed
 
 async def _synthesize_with_retry(target: DispatchTarget, text: str, *, speed: float, output_format: str, section_id: str | None = None, emotion: str | None = None) -> Speech:
     """429 / 5xx / 超时最多试 3 次（每次各记一行账）；其余 4xx 直接失败。没有第二条绑定可换——音色属于渠道。"""
-    adapter = adapters.build(target)
+    try:
+        adapter = adapters.build(target)
+    except AdapterError as exc:
+        # 组合登记了、adapter 却没接上：没打上游，不记账；但同样以 TTSChannelError 出去，不让 AdapterError 以原始形态穿出合成入口
+        raise TTSChannelError(f"语音合成失败：{exc}") from exc
     for attempt in range(1, RETRY_ATTEMPTS + 1):
         stopwatch = adapter._timed()
         try:

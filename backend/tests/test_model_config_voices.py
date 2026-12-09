@@ -394,6 +394,25 @@ async def test_a_non_retryable_channel_failure_is_not_retried(store: ModelConfig
 
 
 @pytest.mark.asyncio
+async def test_an_adapter_that_cannot_even_be_built_fails_as_a_channel_error(store: ModelConfigStore, seeded: AppConfig, clock_app: FastAPI, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """组合登记了、adapter 却接不上（分批落地时一头先到）：也是 TTSChannelError，不让 AdapterError 以原始形态穿出合成入口；
+    没打上游，不记账。"""
+
+    def unbuilt(target):
+        raise AdapterError("协议族 sse_tts × 预设 qihu 的调用尚未接入。")
+
+    monkeypatch.setattr(tts_bridge.adapters, "build", unbuilt)
+    await _tts_binding(store, "360 女声")
+    await _start(seeded, clock_app)
+
+    with pytest.raises(tts_bridge.TTSChannelError, match="尚未接入"):
+        await tts_bridge.synthesize("你好", voice_id=VOICE, output_path=str(tmp_path / "a.mp3"))
+
+    assert not (tmp_path / "a.mp3").exists()
+    assert [row for row in await _rows(ExternalApiCallRow) if row.method == "synthesize_sse"] == []
+
+
+@pytest.mark.asyncio
 async def test_a_volcengine_channel_voice_gets_the_same_retries_as_the_original_doubao_path(store: ModelConfigStore, seeded: AppConfig, clock_app: FastAPI, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """火山 openspeech 也以渠道音色的身份在名册里（目录外的 speaker 也能上架）。它的客户端抛自己的异常：
     翻译之前这些异常绕过重试环直接穿出——比原豆包路径（tenacity 3 次）还退化（评审第 2 轮）。"""
