@@ -557,6 +557,22 @@ CI 7 项全绿（`review / e2e-tests / frontend-unit-tests / lint-frontend / qui
 - 探针 1 条：先红在 `KeyError: 'upstream_model'`
 - low 的 3 条：先红在端点键留在参数里（`params` 多出 `base_url` / `api_base`）、`AdapterError: … 调用尚未接入。` 以原始形态穿出合成入口、免费绑定 + 显式价目键被算成已定价（这条第一版红在自己的 `UNIQUE constraint failed`——同一渠道下 `upstream_model` 重复，用例自己的错）
 
+### 正式评审第 5 轮处置（PR #107，2026-12-09）
+
+上一轮推送后的 CI 七项全绿、可合并；评审又报 7 条（2 条行内 `medium` + 5 条汇总 `low`），没有 `high`。按约定这一轮起只有 `high` 必修。两条 `medium` 都成立、各是两行的改动，当场修掉再合——不带着已知缺陷合入。`low` 里 1 条写明口径，其余 4 条记 backlog。
+
+| 意见 | 位置 | 核实 | 处置 |
+|---|---|---|---|
+| **[medium]** 探活的 `EmptyResult` 分支对所有能力一律回填「200 毫秒静音」：网页分析的价目是 `per_page`，只读 `page` 键，估不出花费；而 `EmptyResult` 已经带着 `pages` / `duration_ms` | `adapters/probing.py` | 成立。第 4 轮给 `EmptyResult` 加了计费用量，探针没跟着取。补的用例先红在 `assert None == 0.01` | 用量取异常带出来的：有 `pages` 按页，否则按 `duration_ms`（没有才退回静音时长）（c30bc390） |
+| **[medium]** 音色 id 冲突检测以绑定的显示名作键，而显示名在库里不唯一：两条同名绑定（两个渠道、同一个预设、同一个音色）会以为是自己而双双进分发段，`channel_voice_target` 只能命中其中一条，另一条被静默吞掉 | `materialize.py` | 成立。补的同名用例先红在两条都进了分发目标 | 改按绑定 id 判重，提醒里仍点名并带上先占住那条的 id（872cf35f） |
+| 360 智搜回空列表直接当成功，不换下一条绑定，与 DuckDuckGo 的空结果语义不一致 | `adapters/search_360.py` | 成立，是有意的：一家真搜索引擎回了空列表就是没有结果；DuckDuckGo 那句里混着网络失败才要换 | 模块文档写明差异（0b05c966） |
+| 付费探活提示没和「保存后探活」开关联动 | `console-capabilities-panel.tsx` | 成立 | 记 backlog（与第 4 轮那条同源） |
+| 页签类型用类型断言收窄 | `console-external-calls-panel.tsx` | 成立（维持性） | 记 backlog |
+| `EmptyResult` 分支无条件换绑定，靠的是构造函数把 `retryable` 置真 | `dispatch.py` | 成立（维持性） | 记 backlog |
+| 不可重试的 `AdapterError` 直接抛，前面积累的 `failures` 丢了 | `dispatch.py` | 成立（维持性） | 记 backlog |
+
+本轮 RED（2 条新用例）：同名绑定那条先红在 `assert [两条绑定 id] == [一条]`；网页分析回「无正文」的探活估花费先红在 `assert None == 0.01`。第三处是 `search_360` 的文档说明，不需要用例。
+
 ## 验收记录
 
 定向套件（`cd backend && CI=true PYTHONPATH=. uv run --no-sync pytest <文件> -q -p no:cacheprovider`）：
@@ -720,6 +736,13 @@ CI 7 项全绿（`review / e2e-tests / frontend-unit-tests / lint-frontend / qui
 - 后端全量 `cd backend && make test` → 第一次是与根 `make check` 并发跑的：`6 failed, 11792 passed, 106 skipped`，退出码 2。4 条是上面撤回的那条 low（`test_tts_single_channel.py` / `test_vimax_voice_policy.py` / `test_multilang_tts.py` / `test_voice_default_endpoint.py`，都断言「没配 key 也认 env speaker」）；另 2 条在 `test_core_media_usage_e2e.py`（`assert None == 0.002…`，媒体成本没算出来）。撤回那条 low 后单独重跑 → `11797 passed, 106 skipped, 634 warnings in 295.68s`，退出码 0（比第 3 轮多 24 条 passed = 本轮新增的用例数）。`test_core_media_usage_e2e.py` 那 2 条没有复现：单独跑、与改动过的测试文件串行同进程跑（`303 passed`）、全量重跑都过；判断为并发负载下的偶发，记 backlog
 - 根 `make check` → 退出码 0：`All checks passed!` + `1434 files already formatted`、eslint `✖ 120 problems (0 errors, 120 warnings)`、prettier clean、knip 无未用导出（只有既有的 1 条 `.css knip.json` 配置提示）、`i18n key 存活检测通过：937 个叶子全活。`、`OK 仓库治理约定全过`
 - 前端本轮零改动（`git diff ef8e879b HEAD -- frontend` 为空），没有重跑前端套件；推送时 pre-push 钩子照常跑了前端测试与 typecheck
+
+**PR #107 正式评审第 5 轮处置之后重跑**（2026-12-09）
+
+- 后端定向 → `test_model_config_probing.py` `37 passed`、`test_model_config_capabilities.py` `22 passed`；连分发 / 工具 / 360 adapter / 音色 / 物化 / 名册时钟八个文件合跑 `270 passed`
+- 后端全量 `cd backend && make test` → `11799 passed, 106 skipped, 634 warnings in 212.48s`，退出码 0（比第 4 轮多 2 条 passed = 本轮新增的用例数）
+- 根 `make check` → 退出码 0：`All checks passed!` + `1434 files already formatted`、eslint `✖ 120 problems (0 errors, 120 warnings)`、prettier clean、knip 无未用导出、`i18n key 存活检测通过：937 个叶子全活。`、`OK 仓库治理约定全过`。前端本轮同样零改动
+- 第五个 head `a191d5ce` 的 PR 侧 CI（第 5 轮处置前）→ 七项全 pass、可合并
 
 付费调用 → 0 笔（1a、1b、2 都是）
 
