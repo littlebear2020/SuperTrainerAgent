@@ -7,7 +7,8 @@
 - 响应永不出现 ``secret_enc``（store 的读视图就没有这个键）；业务拒绝的 detail 形如
   ``{"code": ..., "message": ..., "details": ...}``。
 - 请求体模型 ``extra="forbid"``：未知字段直接 422，不会被静默忽略。PATCH 用 ``exclude_unset`` 区分
-  「没传」与「显式传 null」（显式 null = 清空，如 ``base_url`` / ``fallback_binding_id``）。
+  「没传」与「显式传 null」：可空字段的显式 null = 清空（如 ``base_url`` / ``fallback_binding_id``），
+  其余字段的显式 null 一律 422（见 ``_PatchBody``）。
 - DELETE 是停用而不是硬删（计划 Q2 / Q15），同样受乐观锁约束。
 """
 
@@ -15,10 +16,10 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any
+from typing import Any, ClassVar
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.gateway import deps
 from app.gateway._shared.redacted_validation import RedactedValidationRoute
@@ -58,6 +59,29 @@ _BOOKKEEPING = ("version", "confirm_fallback")
 # ── 请求体 ──────────────────────────────────────────────────────────────────
 
 
+class _PatchBody(BaseModel):
+    """PATCH 请求体：``exclude_unset`` 区分「没传」与「显式传 null」，非空字段的显式 null 一律 422。
+
+    没传 = 保持原值；可空字段（``base_url`` / ``preset`` / ``extra_json`` / ``params`` /
+    ``fallback_binding_id``）的显式 null = 清空。其余字段声明成 ``X | None`` 只是为了能省略，
+    收到 null 会一路落到 store：``bool(None)`` 是 False（静默停用 / 下架），``int(None)`` 直接 TypeError（500）。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: 显式 null 必须被拒的字段；各子类覆盖
+    NON_NULLABLE: ClassVar[frozenset[str]] = frozenset()
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_explicit_null(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            bad = sorted(key for key in cls.NON_NULLABLE if key in data and data[key] is None)
+            if bad:
+                raise ValueError(f"这些字段不能为 null（不传即保持原值）：{'、'.join(bad)}")
+        return data
+
+
 class ChannelCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -71,8 +95,8 @@ class ChannelCreate(BaseModel):
     sort_order: int = 0
 
 
-class ChannelPatch(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class ChannelPatch(_PatchBody):
+    NON_NULLABLE = frozenset({"version", "confirm_fallback", "name", "protocol_family", "auth_style", "enabled", "sort_order"})
 
     version: int
     confirm_fallback: bool = False
@@ -119,10 +143,10 @@ class BindingCreate(BaseModel):
     fallback_binding_id: str | None = None
 
 
-class BindingPatch(BaseModel):
+class BindingPatch(_PatchBody):
     """``priority`` 在这里是为了把「改优先级」引导到 ``/reorder``（store 回 ``use_reorder``），而不是落进未知字段的通用 422。"""
 
-    model_config = ConfigDict(extra="forbid")
+    NON_NULLABLE = frozenset({"version", "confirm_fallback", "priority", "name", "upstream_model", "enabled", "visible_to_users", "is_system_default"})
 
     version: int
     confirm_fallback: bool = False

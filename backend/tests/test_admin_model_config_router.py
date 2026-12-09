@@ -253,6 +253,40 @@ async def test_channel_delete_requires_version(db) -> None:
         assert response.status_code == 422
 
 
+async def test_channel_patch_explicit_null_is_422_not_500_or_silent_false(db) -> None:
+    """PATCH 里显式 null ≠ 未传：sort_order 收到 null 不能 500，enabled 收到 null 不能被当成 false 静默停用。"""
+    with _client() as client:
+        channel = _channel(client)
+        sort_order = client.patch(f"/api/admin/model-channels/{channel['id']}", json={"version": 1, "sort_order": None})
+        assert sort_order.status_code == 422, sort_order.text
+        enabled = client.patch(f"/api/admin/model-channels/{channel['id']}", json={"version": 1, "enabled": None})
+        _assert_redacted(enabled)
+        fresh = client.get(f"/api/admin/model-channels/{channel['id']}").json()
+        assert (fresh["enabled"], fresh["sort_order"], fresh["version"]) == (True, 0, 1), "被拒的请求不能留下任何改动"
+
+        # 未传 = 不改；可空字段的显式 null = 清空：两种语义都还在
+        kept = client.patch(f"/api/admin/model-channels/{channel['id']}", json={"version": 1, "sort_order": 5})
+        assert kept.status_code == 200 and kept.json()["sort_order"] == 5 and kept.json()["base_url"] == BASE_URL
+        cleared = client.patch(f"/api/admin/model-channels/{channel['id']}", json={"version": 2, "base_url": None, "preset": None})
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["base_url"] is None and cleared.json()["preset"] is None
+
+
+async def test_binding_patch_explicit_null_is_422_not_silent_disable(db) -> None:
+    """绑定的 enabled / visible_to_users 收到显式 null：422，不能 bool(None)=False 把绑定静默停用 + 下架。"""
+    with _client() as client:
+        channel = _channel(client)
+        _binding(client, channel["id"], "m-a")  # 占住系统默认，m-b 才能被停用
+        other = _binding(client, channel["id"], "m-b")
+        shown = client.patch(f"/api/admin/capability-bindings/{other['id']}", json={"version": other["version"], "visible_to_users": True})
+        assert shown.status_code == 200 and shown.json()["visible_to_users"] is True
+
+        response = client.patch(f"/api/admin/capability-bindings/{other['id']}", json={"version": shown.json()["version"], "enabled": None, "visible_to_users": None})
+        _assert_redacted(response)
+        fresh = client.get(f"/api/admin/capability-bindings/{other['id']}").json()
+        assert fresh["enabled"] is True and fresh["visible_to_users"] is True
+
+
 async def test_channel_validation_surfaces_as_422_or_409_with_code(db) -> None:
     with _client() as client:
         _channel(client)
