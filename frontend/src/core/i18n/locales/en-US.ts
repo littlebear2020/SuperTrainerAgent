@@ -467,6 +467,8 @@ export const enUS: Translations = {
     pricingNoDatabase: "Pricing requires a SQL database backend",
     pricingModelsRosterError:
       "Failed to load model roster; unpriced models may be hidden",
+    pricingRefetchError:
+      "Failed to refresh pricing: showing the last data read. Full-table save is disabled until a retry succeeds",
     mediaPricingEmpty: "No media pricing rows configured",
     // LLM usage panel (C2)
     llmUsageTitle: "Non-conversation LLM Calls",
