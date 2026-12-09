@@ -1012,4 +1012,72 @@ describe("A3 console-pricing-panel", () => {
       ),
     ).not.toBeNull();
   });
+
+  it("定价重读失败时显示错误，而不是继续渲染旧价目表（整表保存会拿旧数据覆盖）", async () => {
+    await renderPanel(true);
+    expect(
+      container.querySelector('[data-testid="pricing-row-model-a"]'),
+    ).not.toBeNull();
+
+    // 后台重读失败：react-query 保留旧 data，同时置 error
+    mockFetchModelPricing.mockRejectedValueOnce(new Error("model boom"));
+    await act(async () => {
+      await queryClient.refetchQueries();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+
+    expect(
+      container.querySelector('[data-testid="model-pricing-error"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="pricing-row-model-a"]'),
+    ).toBeNull();
+    expect(container.querySelector('[data-testid="pricing-save"]')).toBeNull();
+
+    // 重试成功后表格回来
+    await act(async () => {
+      container
+        .querySelector<HTMLElement>(
+          '[data-testid="model-pricing-error"] button',
+        )!
+        .click();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(
+      container.querySelector('[data-testid="model-pricing-error"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="pricing-row-model-a"]'),
+    ).not.toBeNull();
+  });
+
+  it("媒体价目重读失败时显示错误，而不是继续渲染旧价目表", async () => {
+    await renderPanel(true);
+    expect(
+      container.querySelector(
+        '[data-testid="media-pricing-row-seedream:image"]',
+      ),
+    ).not.toBeNull();
+
+    mockFetchMediaPricing.mockRejectedValueOnce(new Error("media boom"));
+    await act(async () => {
+      await queryClient.refetchQueries();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+
+    expect(
+      container.querySelector('[data-testid="media-pricing-error"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector(
+        '[data-testid="media-pricing-row-seedream:image"]',
+      ),
+    ).toBeNull();
+  });
 });
