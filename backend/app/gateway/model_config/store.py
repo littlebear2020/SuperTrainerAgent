@@ -331,12 +331,16 @@ class ModelConfigStore:
     # ── 事务骨架 ────────────────────────────────────────────────────────────
 
     @asynccontextmanager
-    async def _write(self):
-        """写事务：正常结束才给版本戳 +1 并提交；任何异常都回滚。"""
+    async def _write(self, *, bump_version: bool = True):
+        """写事务：正常结束才给版本戳 +1 并提交；任何异常都回滚。
+
+        ``bump_version=False`` 只提交、不抬版本戳：给「写了库、但运行时名册不变」的写入用（探活结论）。
+        """
         async with self._sf() as session:
             try:
                 yield session
-                await self._bump_version(session)
+                if bump_version:
+                    await self._bump_version(session)
                 await session.commit()
             except IntegrityError as exc:
                 await session.rollback()
@@ -893,7 +897,11 @@ class ModelConfigStore:
             await session.flush()
             by_id = {row.id: row for row in rows}
             for index, binding_id in enumerate(ordered_ids, start=1):
-                by_id[binding_id].priority = index
+                row = by_id[binding_id]
+                row.priority = index
+                # 重排是写：整份顺序被重写了，每一行的乐观锁版本戳都要跟着走。否则拿着重排前快照的 PATCH
+                # 认不出「这行已经被别人动过」，会按旧顺序的心智模型静默改掉
+                self._touch(row)
             await session.flush()
             audit.append(session, actor=self.actor, action="binding.reorder", object_type="capability", object_id=capability, capability=capability, changes={"order": [before_order, list(ordered_ids)]})
             return await self._binding_views(session, [by_id[binding_id] for binding_id in ordered_ids])
@@ -943,8 +951,9 @@ class ModelConfigStore:
         estimated_cost: float | None = None,
         secrets: Iterable[str | None] = (),
     ) -> dict[str, Any]:
-        """探针结论落绑定 + 审计表；**不写** ``external_api_calls``。"""
-        async with self._write() as session:
+        """探针结论落绑定 + 审计表；**不写** ``external_api_calls``，也不抬名册版本戳（运行时名册里没有探活列，
+        抬了只会让名册时钟为一次探活整份重建）。"""
+        async with self._write(bump_version=False) as session:
             binding: CapabilityBindingRow | None = None
             if binding_id:
                 binding = await self._binding(session, binding_id)
