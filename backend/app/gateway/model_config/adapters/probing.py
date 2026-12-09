@@ -157,15 +157,21 @@ def _dispatch_target(target: probe.ProbeTarget) -> DispatchTarget:
     )
 
 
-def _cost(target: DispatchTarget, usage: dict[str, Any]) -> float | None:
-    """按绑定的价目与这次最小调用的用量估花费；绑定不进账本、没配价、或用量估不出来都是 None（不猜）。"""
+def _cost(target: DispatchTarget, usage: dict[str, Any]) -> tuple[float | None, str | None]:
+    """按绑定的价目与这次最小调用的用量估花费，返回 (花费, 币种)；绑定不进账本、没配价、或用量估不出来都是 (None, None)（不猜）。
+
+    币种跟 ``estimated_cost`` 一起回：界面上这个数字要按它格式化，不能默认当成人民币。
+    """
     if target.pricing_provider is None:
-        return None
+        return None, None
     method = CAPABILITY_COST_METHODS.get(target.capability)
     if method is None:
-        return None
+        return None, None
     entry = media_pricing_resolver.resolve_media_price(target.pricing_provider, target.upstream_model, METHOD_TO_MEDIA_TYPE[method])
-    return media_pricing_resolver._estimate_call_cost(usage, method, entry)
+    cost = media_pricing_resolver._estimate_call_cost(usage, method, entry)
+    if cost is None:
+        return None, None
+    return cost, str((entry or {}).get("currency") or "") or None
 
 
 async def _probe_via_adapter(session_factory, target: probe.ProbeTarget) -> probe.ProbeOutcome:
@@ -186,7 +192,8 @@ async def _probe_via_adapter(session_factory, target: probe.ProbeTarget) -> prob
         return probe.ProbeOutcome(False, exc.status_code, _elapsed_ms(started), endpoint=adapter.endpoint if adapter else dispatch_target.base_url, error=str(exc))
     except TimeoutError:
         return probe.ProbeOutcome(False, 504, _elapsed_ms(started), endpoint=adapter.endpoint if adapter else None, error=f"探针超时（{probe.GENERATE_TIMEOUT_SECONDS:g} 秒内没有完成）")
-    return probe.ProbeOutcome(True, 200, _elapsed_ms(started), endpoint=adapter.endpoint, estimated_cost=_cost(dispatch_target, usage))
+    cost, currency = _cost(dispatch_target, usage)
+    return probe.ProbeOutcome(True, 200, _elapsed_ms(started), endpoint=adapter.endpoint, estimated_cost=cost, estimated_cost_currency=currency)
 
 
 def _elapsed_ms(started: float) -> int:

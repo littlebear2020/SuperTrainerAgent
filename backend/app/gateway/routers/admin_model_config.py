@@ -226,6 +226,7 @@ async def _run_probe(store: ModelConfigStore, *, channel_id: str | None, binding
         "http_status": outcome.http_status,
         "duration_ms": outcome.duration_ms,
         "estimated_cost": outcome.estimated_cost,
+        "estimated_cost_currency": outcome.estimated_cost_currency,
         "error": outcome.error,
         "audit": row,
     }

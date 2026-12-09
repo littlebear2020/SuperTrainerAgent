@@ -199,6 +199,8 @@ export interface ModelConfigProbeResult {
   http_status: number | null;
   duration_ms: number | null;
   estimated_cost: number | null;
+  /** 估出 `estimated_cost` 所用的价目币种（跟着价目行走）；没估出花费为 null。 */
+  estimated_cost_currency: string | null;
   error: string | null;
   audit: ModelConfigAuditRow;
 }

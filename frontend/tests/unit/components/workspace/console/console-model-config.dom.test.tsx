@@ -2461,7 +2461,7 @@ describe("model-config panels", () => {
     expect(shows("mcAuditEmpty")).toBe(false);
   });
 
-  it("真实调用档探活把估算花费带回来", async () => {
+  it("真实调用档探活把估算花费按币种格式化后带回来", async () => {
     mocks.api.probeCapabilityBinding.mockResolvedValue({
       binding_id: "b1",
       channel_id: "c1",
@@ -2472,6 +2472,7 @@ describe("model-config panels", () => {
       http_status: 200,
       duration_ms: 300,
       estimated_cost: 0.012,
+      estimated_cost_currency: "CNY",
       error: null,
     });
     await render(<ConsoleCapabilitiesPanel enabled />);
@@ -2480,7 +2481,26 @@ describe("model-config panels", () => {
       "b1",
       "generate",
     );
-    expect(String(mocks.toast.success.mock.calls[0]?.[0])).toContain("0.012");
+    expect(String(mocks.toast.success.mock.calls[0]?.[0])).toContain("¥0.0120");
+  });
+
+  it("估算花费的币种符号跟着网关给的币种走", async () => {
+    mocks.api.probeCapabilityBinding.mockResolvedValue({
+      binding_id: "b1",
+      channel_id: "c1",
+      capability: "llm",
+      tier: "generate",
+      ok: true,
+      probe_status: "pass",
+      http_status: 200,
+      duration_ms: 300,
+      estimated_cost: 1.5,
+      estimated_cost_currency: "USD",
+      error: null,
+    });
+    await render(<ConsoleCapabilitiesPanel enabled />);
+    await click('[data-testid="mc-binding-generate-b1"]');
+    expect(String(mocks.toast.success.mock.calls[0]?.[0])).toContain("$1.50");
   });
 
   it("审计流水按字段级变更渲染", async () => {
@@ -2605,6 +2625,7 @@ describe("model-config panels", () => {
     http_status: 200,
     duration_ms: 180,
     estimated_cost: 0.02,
+    estimated_cost_currency: "CNY",
     error: null,
     audit: {
       id: "a-probe",

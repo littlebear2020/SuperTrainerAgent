@@ -10,6 +10,7 @@ import {
   useConfirm,
 } from "@/components/workspace/dialog-provider";
 import { consoleErrorMessage } from "@/core/console/errors";
+import { formatCost } from "@/core/console/format";
 import { ModelConfigApiError } from "@/core/console/model-config/api";
 import {
   useCapabilityBindings,
@@ -58,14 +59,14 @@ import {
 const hasFreeProbeTier = (capability: ModelConfigCapability): boolean =>
   capability === "llm";
 
-/** 「探活通过」的提示：带了估算花费就一并报出来——真实调用档是真花钱的。 */
+/** 「探活通过」的提示：带了估算花费就一并报出来——真实调用档是真花钱的。花费按网关给的币种走 console 的格式化。 */
 const probePassedMessage = (
   probe: ModelConfigProbeResult,
   passed: string,
-  cost: (value: number) => string,
+  cost: (value: string) => string,
 ): string =>
   probe.estimated_cost !== null && probe.estimated_cost !== undefined
-    ? `${passed} ${cost(probe.estimated_cost)}`
+    ? `${passed} ${cost(formatCost(probe.estimated_cost, probe.estimated_cost_currency))}`
     : passed;
 
 interface Props {

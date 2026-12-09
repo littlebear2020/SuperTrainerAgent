@@ -58,6 +58,8 @@ class ProbeOutcome:
     endpoint: str | None = None
     error: str | None = None
     estimated_cost: float | None = None
+    #: 估出 ``estimated_cost`` 所用的价目币种（跟着价目行走）；没估出花费就是 None
+    estimated_cost_currency: str | None = None
 
 
 @dataclass(frozen=True)
@@ -143,17 +145,17 @@ async def _price_for(session_factory, binding: dict[str, Any]):
         return None
 
 
-async def _generate_cost(session_factory, binding: dict[str, Any], usage: Any) -> float | None:
-    """按响应里的 usage 估一次最小调用的花费；查不到价或上游没回 usage 就是 None（不猜）。"""
+async def _generate_cost(session_factory, binding: dict[str, Any], usage: Any) -> tuple[float | None, str | None]:
+    """按响应里的 usage 估一次最小调用的花费与它的币种；查不到价或上游没回 usage 就是 (None, None)（不猜）。"""
     from app.gateway.routers import console
 
     price = await _price_for(session_factory, binding)
     if price is None or not isinstance(usage, dict):
-        return None
+        return None, None
     prompt, completion = usage.get("prompt_tokens"), usage.get("completion_tokens")
     if not isinstance(prompt, (int, float)) or not isinstance(completion, (int, float)) or isinstance(prompt, bool) or isinstance(completion, bool):
-        return None
-    return console._token_cost(int(prompt), int(completion), price)
+        return None, None
+    return console._token_cost(int(prompt), int(completion), price), price.currency
 
 
 async def _probe_openai_chat(session_factory, target: ProbeTarget) -> ProbeOutcome:
@@ -173,7 +175,8 @@ async def _probe_openai_chat(session_factory, target: ProbeTarget) -> ProbeOutco
             usage = response.json().get("usage")
         except ValueError:
             usage = None
-        outcome = replace(outcome, estimated_cost=await _generate_cost(session_factory, binding, usage))
+        cost, currency = await _generate_cost(session_factory, binding, usage)
+        outcome = replace(outcome, estimated_cost=cost, estimated_cost_currency=currency)
     return outcome
 
 

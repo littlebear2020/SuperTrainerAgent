@@ -171,10 +171,10 @@ async def _rows(model) -> list:
         return list((await session.execute(sa.select(model))).scalars().all())
 
 
-async def _priced(rows: list[tuple[str, str | None, str, str, float]]) -> None:
-    """往价目表里写几行，并把进程内的价目缓存刷新。"""
+async def _priced(rows: list[tuple[str, str | None, str, str, float]], *, currency: str = "CNY") -> None:
+    """往价目表里写几行（币种默认 CNY），并把进程内的价目缓存刷新。"""
     async with get_session_factory()() as session:
-        session.add_all([MediaPricingRow(provider=provider, model_id=model_id, media_type=media_type, unit=unit, unit_price=price) for provider, model_id, media_type, unit, price in rows])
+        session.add_all([MediaPricingRow(provider=provider, model_id=model_id, media_type=media_type, unit=unit, unit_price=price, currency=currency) for provider, model_id, media_type, unit, price in rows])
         await session.commit()
     media_pricing_resolver.invalidate_media_pricing_cache()
     await media_pricing_resolver._load_media_pricing()
@@ -196,6 +196,7 @@ async def test_generate_probe_makes_one_minimal_call_and_writes_the_audit_table_
         assert response.status_code == 200, response.text
         body = response.json()
         assert (body["ok"], body["probe_status"], body["http_status"], body["tier"], body["estimated_cost"]) == (True, "pass", 200, "generate", None), "没配价就不猜花费"
+        assert body["estimated_cost_currency"] is None, "没估出花费就没有币种可报"
         assert body["error"] is None
         assert [request.url.path for request in upstream.requests] == [path], "只发一次最小调用"
         assert upstream.requests[0].headers["authorization"] == auth
@@ -312,8 +313,22 @@ async def test_probe_cost_follows_the_binding_price_and_its_minimal_usage(db, up
         response = _probe(client, binding)
 
         assert response.json()["estimated_cost"] == pytest.approx(expected)
+        assert response.json()["estimated_cost_currency"] == "CNY"
         audit = _probe_audit(client)
         assert len(audit) == 1 and audit[0]["estimated_cost"] == pytest.approx(expected), "审计行里的估算花费与响应一致"
+
+
+async def test_probe_cost_carries_the_currency_of_the_price_row(db, upstream: _Upstream) -> None:
+    """界面要按币种格式化估算花费：数字与价目行的币种一起回，币种不是写死的 CNY。"""
+    _, model, _, _, provider = FAMILIES["json_search"]
+    await _priced([(provider, model, "search", "per_request", 0.02)], currency="USD")
+    with _client() as client:
+        _, binding = await _tooled(client, "json_search")
+
+        body = _probe(client, binding).json()
+
+    assert body["estimated_cost"] == pytest.approx(0.02)
+    assert body["estimated_cost_currency"] == "USD"
 
 
 async def test_asr_probe_cost_uses_the_length_of_the_silence_it_sent(db, upstream: _Upstream) -> None:

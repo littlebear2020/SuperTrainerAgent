@@ -322,7 +322,7 @@ export const enUS: Translations = {
     mcPriority: "Priority",
     mcProbe: "Probe",
     mcProbeConnect: "Probe (connect / auth)",
-    mcProbeCost: (cost: number) => `estimated cost ${cost}`,
+    mcProbeCost: (cost: string) => `estimated cost ${cost}`,
     mcProbeErrorKeptDisabled: (error: string) =>
       `The probe request itself failed; the binding was created but kept disabled: ${error}. Probe it again or enable it from the list.`,
     mcProbeFailed: (error: string) => `Probe failed: ${error}`,
