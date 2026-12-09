@@ -76,6 +76,23 @@ async def _index_sql(engine, table: str) -> dict[str, str | None]:
         return {name: sql for name, sql in rows.all()}
 
 
+async def _indexes_and_fks(engine, table: str) -> tuple[list[tuple], list[tuple]]:
+    """``PRAGMA index_list`` + ``PRAGMA foreign_key_list`` 的原样形态（不走 SQLAlchemy 反射——它会丢掉部分索引的 where）。
+
+    下面的约束用例跑在 ``create_all`` 出来的库上，所以「迁移漏了一个索引 / 一条外键」只有比形状才看得出来。
+    索引连名字与建表 SQL 一起比（去空白、忽略大小写），外键比 from / to 与更新、删除动作。
+    """
+    sql_by_name = await _index_sql(engine, table)
+    async with engine.connect() as conn:
+        index_rows = (await conn.execute(sa.text(f"PRAGMA index_list({table})"))).all()
+        fk_rows = (await conn.execute(sa.text(f"PRAGMA foreign_key_list({table})"))).all()
+    # index_list: (seq, name, unique, origin, partial)
+    indexes = sorted((row[1], row[2], row[3], row[4], " ".join((sql_by_name.get(row[1]) or "").split()).lower()) for row in index_rows)
+    # foreign_key_list: (id, seq, table, from, to, on_update, on_delete, match)
+    foreign_keys = sorted((row[2], row[3], row[4], row[5], row[6], row[7]) for row in fk_rows)
+    return indexes, foreign_keys
+
+
 def _channel(channel_id: str, name: str) -> ModelChannelRow:
     return ModelChannelRow(id=channel_id, name=name, protocol_family="openai_chat")
 
@@ -164,6 +181,10 @@ async def test_empty_bootstrap_same_shape_as_migrated(tmp_path: Path) -> None:
             info_a = await _table_info(bootstrapped, table)
             info_b = await _table_info(migrated, table)
             assert info_a == info_b, f"{table}: create_all={info_a} revision={info_b}"
+            indexes_a, fks_a = await _indexes_and_fks(bootstrapped, table)
+            indexes_b, fks_b = await _indexes_and_fks(migrated, table)
+            assert indexes_a == indexes_b, f"{table} 索引: create_all={indexes_a} revision={indexes_b}"
+            assert fks_a == fks_b, f"{table} 外键: create_all={fks_a} revision={fks_b}"
     finally:
         await bootstrapped.dispose()
         await migrated.dispose()
