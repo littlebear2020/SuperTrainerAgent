@@ -289,6 +289,7 @@ export const zhCN: Translations = {
     mcFallback: "回退到",
     mcFallbackHint: "仅在产生任何输出之前出错时触发一次；流式中途不切换。",
     mcFallbackNone: "不回退",
+    mcFallbackTargetInactive: "已停用",
     mcFieldDefault: "默认",
     mcHiddenFromUsers: "仅内部",
     mcMasterKeyMissing:

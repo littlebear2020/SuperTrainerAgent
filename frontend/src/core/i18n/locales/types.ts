@@ -255,6 +255,7 @@ export interface Translations {
     mcFallback: string;
     mcFallbackHint: string;
     mcFallbackNone: string;
+    mcFallbackTargetInactive: string;
     mcFieldDefault: string;
     mcHiddenFromUsers: string;
     mcMasterKeyMissing: string;
