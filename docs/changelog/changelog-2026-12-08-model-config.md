@@ -995,7 +995,14 @@ head `df4146a7`：CI 七项全过，评审给了 1 条意见。
 - `python3 scripts/archive_docs.py`（dry-run）→ `归档：无上月及更早的 dated 文件/目录，无操作`
 - 前端零改动，没有重跑前端套件
 
-付费调用 → 0 笔（1a、1b、2、3、4 都是）
+**补：音色端到端的 opt-in live 用例**（分支 `model-config-live-voice`，从 main `29fa978b` 开出，2026-12-09）——只加一个默认跳过的测试文件与文档，没有逻辑改动。
+
+- 默认运行 `cd backend && pytest tests/test_model_config_live_voice.py -q` → `1 skipped, 1 warning`（模块级跳过）
+- **离线验接线**（不入库的一次性检查：用一个 pytest 插件把 adapter 的 HTTP 传输换成 `httpx.MockTransport`，回半秒的 WAV；`RUN_LIVE=1` + 占位 Key）→ `FAKE_UPSTREAM_REQUESTS=1 [('POST', '/v1/tools/tts')]` / `1 passed, 1 warning`：管理端写库 → 真实名册时钟的第一份快照 → 合并视图（静态 4 条 + `deepseek:stella`）→ 准入与默认音色 → 真 adapter → 本机 ffmpeg 转成 mp3（3284 字节、`ID3` 头）→ 账本一行 `('deepseek_tts', 'success', {… 'voice_id': 'deepseek:stella', 'char_count': 4})`。一个请求都没有出网；真实上游没有打
+- 后端全量 `cd backend && make test` → `12090 passed, 109 skipped, 640 warnings in 141.21s (0:02:21)`，退出码 0（比收尾时多 1 条 skipped = 这个文件的模块级跳过）
+- 根 `make check` → 退出码 0：`All checks passed!` + `1451 files already formatted`、eslint `✖ 120 problems (0 errors, 120 warnings)`、prettier clean、`i18n key 存活检测通过：948 个叶子全活。`、`OK 仓库治理约定全过`。第一次在新工作树里红在 `sh: eslint: command not found`——那里没有 `node_modules`，与改动无关（本轮前端零改动）；链上依赖后重跑全过
+
+付费调用 → 0 笔（1a、1b、2、3、4 都是；补写的 live 用例也只用假上游验过接线）
 
 ## 未验证 / 待部署验证
 
@@ -1030,7 +1037,14 @@ head `df4146a7`：CI 七项全过，评审给了 1 条意见。
 - **渠道音色没有真实出过声**：合成 → 落盘 → 时长 / 字级时间戳 → SRT 的链路用的是桩 adapter 给的音频与时间戳；360 流式合成真实回报的时间戳单位与对齐未实测。
 - **ViMax 任务的前端选择器仍会列出渠道音色**（后端在试听 / 提交时拒绝并说明原因），见「与计划的偏差」。
 - **音色工坊没有接渠道音色**（生产路由不在 allow 内，只认 `doubao:` 前缀）：工坊的选择器里看不到渠道音色，这是有意的，见「与计划的偏差」。
-- **「音色端到端」的付费 live 未执行**（计划验证清单行为级第 5 条）：进程内桩守住了同一条路径，真实合成待有凭据后补——用例形态同 `test_model_config_live.py`，本批没有另写 opt-in 文件。
+- **「音色端到端」的付费 live 未执行**（计划验证清单行为级第 5 条）：进程内桩守住了同一条路径，真实合成待有凭据后补——本批没有另写 opt-in 文件。**2026-12-09 补**：`backend/tests/test_model_config_live_voice.py` 已写好——真实渠道音色「新增渠道 + 上架音色 → 选择器可见 → 可作默认音色 → 真合成一次 → 成本账本记一行」，只合成「你好」两个字（DeepSeek 语音合成，4 个计费字符，约 ¥0.0012），重试关掉、不管成败只打一次上游。补跑命令：
+
+  ```sh
+  RUN_LIVE=1 MC_LIVE_DEEPSEEK_API_KEY=<key> \
+    cd backend && PYTHONPATH=. uv run pytest tests/test_model_config_live_voice.py -q --junitxml=/tmp/voice-live.xml
+  ```
+
+  这条用例的接线用假上游离线验过（见「验收记录」），真实上游仍未打。
 
 **批次 3**
 
@@ -1136,7 +1150,7 @@ head `df4146a7`：CI 七项全过，评审给了 1 条意见。
 
 ### 未验证（只在桩上验过，或根本没验）
 
-- **所有批次的付费 live 都没有执行**：本机没有任何可用密钥。「管理员加一条 LLM → 实际 run 走通」「音色端到端」「八能力各一条真实调用」的用例都写好了（`backend/tests/test_model_config_live.py`、`test_model_config_live_deepseek.py`、`test_model_config_live_volcengine.py`，`RUN_LIVE=1` 才跑），一次都没跑。同路径的假上游用例默认运行；「音色端到端」没有另写 opt-in 文件。
+- **所有批次的付费 live 都没有执行**：本机没有任何可用密钥。「管理员加一条 LLM → 实际 run 走通」「音色端到端」「八能力各一条真实调用」的用例都写好了（`backend/tests/test_model_config_live.py`、`test_model_config_live_deepseek.py`、`test_model_config_live_volcengine.py`、`test_model_config_live_voice.py`，`RUN_LIVE=1` 才跑），一次都没跑。同路径的假上游用例默认运行。
 - **十二个 adapter 的真实上游一次都没打**：请求构造与响应解析都是照文档写的。各家的出入点——360 智搜的响应信封、360 识别的本地文件输入、360 流式合成的成功码形态；DeepSeek OCR 的保活换行与版面标记、对静音的行为、REST 截断检测的阈值；豆包 `session.create` 的嵌套（文档平铺、官方示例嵌套，实现取示例）、对静音的行为、字词时间戳、连发模式。
 - **两条 WebSocket 路径只有打桩测试**（DeepSeek 语音合成的 `transport: ws`、豆包实时识别）：协议照文档与官方示例写，没真连过。
 - **探针没有打过真实上游**；`generate` 档固定发 `max_tokens=1`，只认 `max_completion_tokens` 的模型或思考型模型会被探成未通过（保守的假阴性，未处理）。
