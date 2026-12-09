@@ -53,8 +53,12 @@ class SearchVolcengineAdapter(FeedcoopAdapter):
 
     def _parse(self, query: str, payload: Any) -> SearchResult:
         results = self._result(payload, "搜索接口")
+        entries = results.get("WebResults")
+        if entries is not None and not isinstance(entries, list):
+            # 「没有结果」是空数组；结构坏了是失败——不当成一次成功的空搜索记进账本
+            raise AdapterError("搜索接口的响应里 WebResults 不是数组（响应结构与文档不符）。", status_code=502, retryable=True)
         items = []
-        for entry in results.get("WebResults") or []:
+        for entry in entries or []:
             if not isinstance(entry, dict):
                 continue
             url = _text(entry.get("Url"))
