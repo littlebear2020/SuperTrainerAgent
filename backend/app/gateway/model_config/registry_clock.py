@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -40,6 +41,9 @@ _TASK_ATTR = "model_registry_task"
 #: ``not_seeded`` 在这里是因为补种那一下库可能正好不可用（``seed_on_startup`` 自己吞掉异常、只记日志），
 #: 库恢复后下个周期就该补种成功——把它当成数据性的失败会让运行时一直停在 yaml 基线，直到库里下一次写入。
 _TRANSIENT_CODES = frozenset({"build_failed", "db_unavailable", "not_seeded"})
+#: 瞬态失败在版本戳没变时的重试间隔。seed 每次都失败（唯一索引冲突这类确定性故障）时，每个轮询周期都跑一遍
+#: 「物化 + 整个 seed 写事务 + 再物化」是白烧；版本戳变了（有人写库）则立刻试，不等退避。
+_TRANSIENT_RETRY_SECONDS = 30.0
 #: 给管理页的失败原因上限：基础设施异常的正文常带 SQL 片段与库地址，只回首行、超长截断；原文留在日志里
 PUBLIC_ERROR_LIMIT = 200
 
@@ -55,6 +59,9 @@ class _RegistryState:
     error: str | None = None
     #: 上一次「有定论」的构建对应的版本戳：数据性的失败在同一版本戳下重试也是一样的结果，不反复试
     attempted_version: int | None = None
+    #: 上一次瞬态失败时看到的版本戳，与「下次可重试的时刻」（单调钟）：版本戳没变就按 _TRANSIENT_RETRY_SECONDS 退避
+    transient_version: int | None = None
+    retry_not_before: float = 0.0
     #: 上一次构建对着哪一份生效配置（yaml 热重载后换人）：失败原因出在 yaml 上时，改完 yaml 要能触发重试
     attempted_config: AppConfig | None = None
     #: 进程启动那一刻物化出的生图 / 生视频字段：provider registry 叠的是它，之后不随库变（要重启才生效）
@@ -248,7 +255,10 @@ async def _rebuild(startup_config: AppConfig, *, first: bool) -> bool:
 
 
 async def refresh_if_stale(startup_config: AppConfig) -> bool:
-    """版本戳与上一次有定论的构建不同（或上次是基础设施抖动）才重建；返回这次是否重建了。"""
+    """版本戳与上一次有定论的构建不同（或上次是基础设施抖动）才重建；返回这次是否重建了。
+
+    瞬态失败在版本戳没变时按 ``_TRANSIENT_RETRY_SECONDS`` 退避，不每个轮询周期都重试。
+    """
     from deerflow.persistence.engine import get_session_factory
 
     session_factory = get_session_factory()
@@ -266,7 +276,12 @@ async def refresh_if_stale(startup_config: AppConfig) -> bool:
     # 模型之类）可能出在 yaml 上，管理员改完 config.yaml 也要能恢复，不能等到库里下一次写入
     if version == _state.attempted_version and (_state.error is None or (_state.error_code not in _TRANSIENT_CODES and get_app_config() is _state.attempted_config)):
         return False
-    return await _rebuild(startup_config, first=False)
+    if _state.error_code in _TRANSIENT_CODES and version == _state.transient_version and time.monotonic() < _state.retry_not_before:
+        return False
+    rebuilt = await _rebuild(startup_config, first=False)
+    if not rebuilt and _state.error_code in _TRANSIENT_CODES:
+        _state.transient_version, _state.retry_not_before = version, time.monotonic() + _TRANSIENT_RETRY_SECONDS
+    return rebuilt
 
 
 async def _poll_loop(startup_config: AppConfig) -> None:
