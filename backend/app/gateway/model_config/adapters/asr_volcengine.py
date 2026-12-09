@@ -267,7 +267,7 @@ class ASRVolcengineAdapter(Adapter):
             start, end = state.starts.get(item_id), state.stops.get(item_id)
             stamps = _words(words) if want_words else ()
             if stamps:
-                # 字词时间戳比句的边界细：句的起止以它为准
+                # 上游没给句的边界时才退到字词时间戳：字级戳没有实测过，有句级边界（VAD）就以它为准
                 start = stamps[0].start_ms if start is None else start
                 end = stamps[-1].end_ms if end is None else end
             start = cursor if start is None else start
