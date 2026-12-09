@@ -335,6 +335,19 @@ async def test_a_binding_whose_adapter_is_not_registered_probes_as_failed(db, up
     assert upstream.requests == []
 
 
+async def test_a_tts_binding_without_a_voice_id_probes_to_a_conclusion_instead_of_crashing(db, upstream: _Upstream) -> None:
+    """``upstream_model``（音色 id）在分发目标里按可选处理，``voice_id`` 那一行却直接取下标：缺了它是 KeyError，而探活
+    路由只兜 AdapterError / TimeoutError，原始异常会穿出探针变成 500。"""
+    with _client() as client:
+        channel, binding = await _tooled(client, "sse_tts")
+
+    headless = {key: value for key, value in binding.items() if key != "upstream_model"}
+    outcome = await probing._probe_via_adapter(store_mod.ModelConfigStore(db, actor="admin-1").session_factory, probe.ProbeTarget(channel=channel, binding=headless, secret=None, tier="generate"))
+
+    assert isinstance(outcome, probe.ProbeOutcome), "回的是一条探针结论，不是 KeyError"
+    assert probing._dispatch_target(probe.ProbeTarget(channel=channel, binding=headless, secret=None, tier="generate")).voice_id == "qihu:"
+
+
 async def test_a_hanging_upstream_fails_the_probe_instead_of_waiting_for_the_adapter_timeout(db, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(adapter_base, "_transport", httpx.MockTransport(_Upstream(delay=0.5)))
     monkeypatch.setattr(probe, "GENERATE_TIMEOUT_SECONDS", 0.05)

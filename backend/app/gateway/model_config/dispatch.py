@@ -16,7 +16,7 @@ from typing import Any
 
 from app.gateway._shared.llm_usage_sink import record_external_api_call
 from app.gateway.model_config import adapters
-from app.gateway.model_config.adapters.base import Adapter, AdapterError, FetchResult, OcrResult, SearchResult, Transcript
+from app.gateway.model_config.adapters.base import Adapter, AdapterError, EmptyResult, FetchResult, OcrResult, SearchResult, Transcript
 from app.gateway.model_config.materialize import DispatchTarget
 from app.gateway.model_config.registry_clock import capability_targets
 from app.gateway.model_config.schemas import CAPABILITY_ASR, CAPABILITY_COST_METHODS, CAPABILITY_FETCH, CAPABILITY_OCR, CAPABILITY_SEARCH, CAPABILITY_TTS
@@ -66,6 +66,15 @@ async def run[T](capability: str, call: Callable[[Adapter], Awaitable[T]], *, ma
         stopwatch = adapter._timed()
         try:
             value = await call(adapter)
+        except EmptyResult as exc:
+            # 上游调用是成功的、也计费（静音识别、没读到正文的网页分析、没有结果的搜索），只是没有内容：记一行成功并标上
+            # empty，不在账本里留一条并不存在的「上游错误」；成本估算只认成功行，这次调用的花费也才算得进去。
+            # 换不换下一条绑定照 retryable 来，降级事件照发
+            await _record(capability, target, adapter, "success", stopwatch.elapsed_ms, value=exc)
+            failures.append((target.name, exc))
+            if index + 1 < len(targets):
+                _emit_fallback_event(capability, target, targets[index + 1], exc)
+            continue
         except AdapterError as exc:
             await _record(capability, target, adapter, "error", stopwatch.elapsed_ms, error=exc)
             failures.append((target.name, exc))
@@ -83,7 +92,14 @@ async def _record(capability: str, target: DispatchTarget, adapter: Adapter, sta
     if target.pricing_provider is None or adapter.self_records_ledger:
         return
     extra: dict[str, Any] = {"capability": capability, "binding": target.name, "model": target.upstream_model}
-    if isinstance(value, SearchResult):
+    if isinstance(value, EmptyResult):
+        # 「调通了、没有内容」：标上 empty，计费用量照记（adapter 知道多少记多少），不挂错误文案
+        extra["empty"] = True
+        if value.pages is not None:
+            extra["page"] = value.pages
+        if value.duration_ms:
+            extra["duration"] = round(value.duration_ms / 1000, 3)
+    elif isinstance(value, SearchResult):
         extra["results"] = len(value.items)
     elif isinstance(value, (FetchResult, OcrResult)):
         extra["page"] = value.pages

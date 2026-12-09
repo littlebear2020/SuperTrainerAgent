@@ -101,7 +101,7 @@ def _dispatch_target(target: probe.ProbeTarget) -> DispatchTarget:
         params=params,
         visible_to_users=bool(binding.get("visible_to_users")),
         pricing_provider=resolve_pricing_provider(params, capability, family, preset),
-        voice_id=channel_voice_id(voice_namespace(preset, channel["id"]), binding["upstream_model"]) if capability == CAPABILITY_TTS else None,
+        voice_id=channel_voice_id(voice_namespace(preset, channel["id"]), binding.get("upstream_model") or "") if capability == CAPABILITY_TTS else None,
     )
 
 

@@ -11,7 +11,8 @@
   这条路径只有这一处重试）。
 
 既有工具把异常吞掉、回一个「错误形态」的输出（DuckDuckGo 回 ``{"error": …}``，Reader 回 ``Error: …``）。
-这里把它们翻成 ``AdapterError(retryable=True)``：既然分不清是网络、限流还是别的，就交给下一条绑定。
+这里把它们翻成 ``AdapterError(retryable=True)``：既然分不清是网络、限流还是别的，就交给下一条绑定；
+DuckDuckGo 的「No results found」是空结果（``EmptyResult``）：照样换下一条绑定，但不记成上游故障。
 adapter 只抛 ``AdapterError``：包裹的客户端冒出来的别的异常也在这里归一，不让它以原始形态穿出分发层。
 """
 
@@ -24,12 +25,14 @@ from typing import Any
 
 import httpx
 
-from app.gateway.model_config.adapters.base import Adapter, AdapterError, FetchResult, SearchItem, SearchResult, Speech
+from app.gateway.model_config.adapters.base import Adapter, AdapterError, EmptyResult, FetchResult, SearchItem, SearchResult, Speech
 from app.gateway.model_config.adapters.registry import register
 from app.gateway.model_config.schemas import DDG_SEARCH, OPENSPEECH_TTS, READER_FETCH
 
 _EXCERPT = 200
 _TIMEOUTS = (httpx.TimeoutException, asyncio.TimeoutError)
+#: DuckDuckGo 工具在「确实没有结果」时回的那一句（``ddg_search/tools.py``）
+_NO_RESULTS = "No results found"
 
 
 def _existing_tool(module: str, name: str) -> Any:
@@ -59,9 +62,13 @@ class DuckDuckGoSearchAdapter(Adapter):
             raise AdapterError(f"搜索返回了无法解析的内容：{str(raw)[:_EXCERPT]}", status_code=502, retryable=True) from exc
         if not isinstance(payload, dict):
             raise AdapterError(f"搜索返回了无法识别的内容：{str(raw)[:_EXCERPT]}", status_code=502, retryable=True)
-        if payload.get("error"):
-            # 它把网络失败与「确实没有结果」都回成同一句话：分不开，一律交给下一条绑定
-            raise AdapterError(f"搜索失败：{str(payload['error'])[:_EXCERPT]}", status_code=502, retryable=True)
+        error = payload.get("error")
+        if error and str(error).strip() == _NO_RESULTS:
+            # 既有工具的正常空结果形态。它把网络失败也吞成同一句话、分不开，所以照样交给下一条绑定；
+            # 但这是「调通了、没有内容」，不是上游故障——试过的绑定都空时，工具回的是「没有结果」而不是「服务不可用」
+            raise EmptyResult("没有找到任何结果。")
+        if error:
+            raise AdapterError(f"搜索失败：{str(error)[:_EXCERPT]}", status_code=502, retryable=True)
         return SearchResult(query=query, items=tuple(SearchItem(title=str(item.get("title", "")), url=str(item.get("url", "")), content=str(item.get("content", ""))) for item in payload.get("results") or [] if isinstance(item, dict)))
 
 

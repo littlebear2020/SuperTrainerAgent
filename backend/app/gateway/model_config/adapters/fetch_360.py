@@ -42,8 +42,9 @@ class Fetch360Adapter(Adapter):
         text = self._text(self._json(response))
         if not text.strip() or text.strip() == _EMPTY_REPLY:
             # 页面要动态加载、或本身没有正文：上游调用是成功的，只是没有内容——这是「网页分析」的已知损失，
-            # 交给下一条绑定（Reader）去抓。不记 502：账本里那会是一条并不存在的上游错误，探活也会把它误判成失败
-            raise EmptyResult("网页分析没有读到正文（页面可能需要动态加载，或本身没有正文）。")
+            # 交给下一条绑定（Reader）去抓。不记 502：账本里那会是一条并不存在的上游错误，探活也会把它误判成失败；
+            # 但这一页确实分析过了，按一页记账
+            raise EmptyResult("网页分析没有读到正文（页面可能需要动态加载，或本身没有正文）。", pages=1)
         return FetchResult(text=text[:MAX_CHARS], pages=1)
 
     def _text(self, payload: Any) -> str:

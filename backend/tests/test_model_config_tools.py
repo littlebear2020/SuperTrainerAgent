@@ -29,10 +29,10 @@ from fastapi import FastAPI
 from app.gateway.model_config import adapters, dispatch
 from app.gateway.model_config import registry_clock as clock
 from app.gateway.model_config import tools as mc_tools
-from app.gateway.model_config.adapters.base import Adapter, AdapterError, DocumentInput, FetchResult, OcrResult, SearchItem, SearchResult, Transcript, Utterance
+from app.gateway.model_config.adapters.base import Adapter, AdapterError, DocumentInput, EmptyResult, FetchResult, OcrResult, SearchItem, SearchResult, Transcript, Utterance
 from app.gateway.model_config.adapters.legacy import DuckDuckGoSearchAdapter, JinaFetchAdapter
 from app.gateway.model_config.materialize import DispatchTarget
-from app.gateway.model_config.schemas import CAPABILITY_OCR, JSON_ASR
+from app.gateway.model_config.schemas import CAPABILITY_OCR, JSON_ASR, JSON_SEARCH
 from app.gateway.model_config.store import ModelConfigStore
 from deerflow.config import registry_overlay as ro
 from deerflow.config.app_config import AppConfig, reset_app_config, set_app_config
@@ -409,6 +409,44 @@ async def test_web_search_failures_are_reported_not_swallowed(store: ModelConfig
 
 
 @pytest.mark.asyncio
+async def test_when_every_search_binding_came_back_empty_it_is_no_results_not_an_outage(store: ModelConfigStore, seeded: AppConfig, stub_legacy_adapters: None, clock_app: FastAPI, no_mcp: None) -> None:
+    """既有 DuckDuckGo 工具的「No results found」既有真没有结果、也有网络失败：adapter 抛 EmptyResult 交给下一条绑定；
+    试过的都空时模型拿到的仍是 yaml 时代那句话——不是「服务不可用」。"""
+    set_app_config(seeded)
+    await clock.start_registry_clock(clock_app, seeded)
+    REPLIES["search"] = EmptyResult("没有找到任何结果。")
+
+    out = await mc_tools.web_search.ainvoke({"query": "量子计算"})
+
+    assert json.loads(out) == {"error": "No results found", "query": "量子计算"}
+
+
+@pytest.mark.asyncio
+async def test_an_empty_first_binding_moves_on_and_a_real_failure_on_the_next_one_is_still_reported(
+    store: ModelConfigStore, seeded: AppConfig, stub_legacy_adapters: None, clock_app: FastAPI, no_mcp: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """空结果之后换下一条绑定；下一条真失败了就把原因交给模型——不因为前一条是空的就改口说「没有结果」。"""
+    channel = await store.create_channel(name="360 智搜", protocol_family=JSON_SEARCH, preset="qihu", base_url="https://api.360.cn/v1")
+    await store.add_credential(channel["id"], source="env", env_var="MC_TEST_360_KEY")
+    await store.create_binding(channel_id=channel["id"], capability="search", name="360 智搜", upstream_model="aiso-pro")
+
+    class _Broken(_Stub):
+        async def search(self, query: str, *, max_results: int = 5) -> SearchResult:
+            _Stub.calls.append(("search", self.target.name, query, max_results))
+            raise AdapterError("搜索接口返回错误：未开通这个档位")
+
+    monkeypatch.setitem(adapters.ADAPTERS, (JSON_SEARCH, "qihu"), _Broken)
+    set_app_config(seeded)
+    await clock.start_registry_clock(clock_app, seeded)
+    REPLIES["search"] = EmptyResult("没有找到任何结果。")
+
+    out = await mc_tools.web_search.ainvoke({"query": "量子计算"})
+
+    assert out.startswith("搜索失败：") and "未开通这个档位" in out
+    assert [call[1] for call in _Stub.calls] == ["DuckDuckGo 搜索", "360 智搜"], "空结果之后换下一条绑定"
+
+
+@pytest.mark.asyncio
 async def test_web_fetch_returns_the_page_text_and_an_error_line_like_the_reader_tools(store: ModelConfigStore, seeded: AppConfig, stub_legacy_adapters: None, clock_app: FastAPI, no_mcp: None) -> None:
     set_app_config(seeded)
     await clock.start_registry_clock(clock_app, seeded)
@@ -420,6 +458,18 @@ async def test_web_fetch_returns_the_page_text_and_an_error_line_like_the_reader
     assert page == "# Example Domain\n\nThis domain is for use in examples."
     assert _Stub.calls[0] == ("fetch", "Jina 抓取", "https://example.com")
     assert failed.startswith("Error: ") and "jina reader timed out" in failed, "与 Reader 工具同一个「Error: …」约定"
+
+
+@pytest.mark.asyncio
+async def test_when_every_fetch_binding_came_back_empty_it_is_an_empty_page_not_an_outage(store: ModelConfigStore, seeded: AppConfig, stub_legacy_adapters: None, clock_app: FastAPI, no_mcp: None) -> None:
+    """360 网页分析没读到正文（页面要动态加载）是 EmptyResult：试过的都空时是「这个页面没有正文」，不是「抓取服务不可用」。"""
+    set_app_config(seeded)
+    await clock.start_registry_clock(clock_app, seeded)
+    REPLIES["fetch"] = EmptyResult("网页分析没有读到正文（页面可能需要动态加载，或本身没有正文）。")
+
+    out = await mc_tools.web_fetch.ainvoke({"url": "https://example.com"})
+
+    assert out == "Error: 网页分析没有读到正文（页面可能需要动态加载，或本身没有正文）。"
 
 
 @pytest.mark.asyncio
@@ -501,9 +551,23 @@ async def test_transcribe_audio_reports_upstream_failures(store: ModelConfigStor
 
 
 @pytest.mark.asyncio
-async def test_ocr_document_reads_the_document_and_returns_the_recognized_text(
-    store: ModelConfigStore, seeded: AppConfig, stub_legacy_adapters: None, clock_app: FastAPI, no_mcp: None, thread_files: dict, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_a_silent_recording_is_an_empty_transcript_not_a_broken_service(store: ModelConfigStore, seeded: AppConfig, stub_legacy_adapters: None, clock_app: FastAPI, no_mcp: None, thread_files: dict) -> None:
+    """一段静音：上游调用成功且计费，只是没识别到东西。模型拿到的是「没有识别出任何内容」，不是「语音识别服务不可用」；
+    账本那一行是成功（这次调用确实花钱了），标着 empty。"""
+    asr = await _asr_channel(store)
+    await store.create_binding(channel_id=asr["id"], capability="asr", name="360 识别", upstream_model="volcengine/asr-turbo")
+    set_app_config(seeded)
+    await clock.start_registry_clock(clock_app, seeded)
+    REPLIES["transcribe"] = EmptyResult("没有识别出任何内容。", duration_ms=4000)
+
+    out = await mc_tools.transcribe_audio.coroutine(runtime=_runtime(thread_files), audio_path="/mnt/user-data/uploads/meeting.wav")
+
+    assert out == "没有识别出任何内容。"
+    rows = [row for row in await _rows(ExternalApiCallRow) if row.method == "transcribe"]
+    assert [(row.provider, row.status, row.metadata_json.get("empty"), row.metadata_json.get("error")) for row in rows] == [("qihu_asr", "success", True, None)]
+
+
+def _only_ocr(monkeypatch: pytest.MonkeyPatch) -> DispatchTarget:
     """文档识别的 adapter 随 DeepSeek 在批次 3 接入：这里直接给分发层一条识别目标，验工具这一段。"""
     target = DispatchTarget(
         binding_id="b-ocr",
@@ -519,6 +583,14 @@ async def test_ocr_document_reads_the_document_and_returns_the_recognized_text(
     )
     monkeypatch.setitem(adapters.ADAPTERS, ("multipart_ocr", "deepseek"), _Stub)
     monkeypatch.setattr(dispatch, "capability_targets", lambda capability: (target,) if capability == CAPABILITY_OCR else ())
+    return target
+
+
+@pytest.mark.asyncio
+async def test_ocr_document_reads_the_document_and_returns_the_recognized_text(
+    store: ModelConfigStore, seeded: AppConfig, stub_legacy_adapters: None, clock_app: FastAPI, no_mcp: None, thread_files: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _only_ocr(monkeypatch)
     set_app_config(seeded)
     await clock.start_registry_clock(clock_app, seeded)
 
@@ -528,6 +600,21 @@ async def test_ocr_document_reads_the_document_and_returns_the_recognized_text(
     assert text == "第一页的识别结果"
     assert _Stub.calls[0] == ("recognize", "DeepSeek 识别", ".pdf", b"%PDF-1.4 fake")
     assert rejected.startswith("Error: ") and len(_Stub.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_document_without_any_text_is_not_reported_as_a_broken_service(
+    store: ModelConfigStore, seeded: AppConfig, stub_legacy_adapters: None, clock_app: FastAPI, no_mcp: None, thread_files: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """一页空白 / 纯图片：上游调用成功，只是没识别到文字。模型拿到的是「没有识别出任何文字」，不是「文档识别服务不可用」。"""
+    _only_ocr(monkeypatch)
+    set_app_config(seeded)
+    await clock.start_registry_clock(clock_app, seeded)
+    REPLIES["recognize"] = EmptyResult("没有识别出任何文字。", pages=1)
+
+    out = await mc_tools.ocr_document.coroutine(runtime=_runtime(thread_files), file_path="/mnt/user-data/uploads/scan.pdf")
+
+    assert out == "没有识别出任何文字。"
 
 
 # ---------------------------------------------------------------------------

@@ -21,7 +21,7 @@ from langchain_core.tools import BaseTool
 from langgraph.typing import ContextT
 
 from app.gateway.model_config import dispatch
-from app.gateway.model_config.adapters.base import AdapterError, AudioInput, DocumentInput, Transcript
+from app.gateway.model_config.adapters.base import AdapterError, AudioInput, DocumentInput, EmptyResult, Transcript
 from app.gateway.model_config.dispatch import CapabilityUnavailable
 from app.gateway.model_config.schemas import CAPABILITY_ASR, CAPABILITY_FETCH, CAPABILITY_OCR, CAPABILITY_SEARCH
 from deerflow.agents.thread_state import ThreadState
@@ -34,6 +34,14 @@ _AUDIO_SUFFIXES: tuple[str, ...] = (".mp3", ".wav", ".m4a", ".aac", ".ogg", ".fl
 _DOCUMENT_SUFFIXES: tuple[str, ...] = (".pdf", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff")
 _MAX_AUDIO_BYTES = 50 * 1024 * 1024
 _MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
+
+
+def _all_empty(exc: CapabilityUnavailable) -> str | None:
+    """试过的绑定都是「调通了、只是没有内容」（没有结果 / 静音 / 没读到正文）：这不是服务故障，返回最后一条的说明，
+    好让模型知道发生了什么。混着真正的失败就还是 None——照「服务不可用」报，不因为前一条是空的就改口。"""
+    if not exc.failures or not all(isinstance(error, EmptyResult) for _, error in exc.failures):
+        return None
+    return str(exc.failures[-1][1])
 
 
 # ── 搜索 / 抓取：分发工具 ────────────────────────────────────────────────────
@@ -52,6 +60,9 @@ async def web_search(query: str, max_results: int = 5) -> str:
     except AdapterError as exc:
         return f"搜索失败：{exc}"
     except CapabilityUnavailable as exc:
+        if _all_empty(exc) is not None:
+            # 试过的绑定都是「调通了、没有结果」：不是服务不可用
+            return json.dumps({"error": "No results found", "query": query}, ensure_ascii=False)
         return f"搜索服务不可用：{exc}。请明确告知用户搜索功能当前不可用，并尝试用已有材料完成任务。"
     if not result.items:
         # 与 yaml 时代的 DuckDuckGo 工具同一句话、同一个形状
@@ -76,6 +87,8 @@ async def web_fetch(url: str) -> str:
         # 与 Reader 工具同一个「Error: …」约定
         return f"Error: {exc}"
     except CapabilityUnavailable as exc:
+        if (empty := _all_empty(exc)) is not None:
+            return f"Error: {empty}"
         return f"Error: 抓取服务不可用：{exc}"
     return result.text
 
@@ -138,6 +151,8 @@ async def transcribe_audio(audio_path: str, runtime: ToolRuntime[ContextT, Threa
     except AdapterError as exc:
         return f"识别失败：{exc}"
     except CapabilityUnavailable as exc:
+        if (empty := _all_empty(exc)) is not None:
+            return empty
         return f"语音识别服务不可用：{exc}"
     return _transcript_text(transcript)
 
@@ -160,6 +175,8 @@ async def ocr_document(file_path: str, runtime: ToolRuntime[ContextT, ThreadStat
     except AdapterError as exc:
         return f"识别失败：{exc}"
     except CapabilityUnavailable as exc:
+        if (empty := _all_empty(exc)) is not None:
+            return empty
         return f"文档识别服务不可用：{exc}"
     return result.text
 

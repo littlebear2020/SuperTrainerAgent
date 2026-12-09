@@ -39,11 +39,14 @@ class EmptyResult(AdapterError):
     """上游调用成功、信封也完整，只是这一段输入没有产生任何内容（比如一段静音）。
 
     值得换下一条绑定再试（所以 ``retryable`` 为真）；探活则把它算作「调通」——探活验的是这把 key、这个端点、
-    这个上游模型认不认，不是识别质量。
+    这个上游模型认不认，不是识别质量。``pages`` / ``duration_ms`` 是这次调用的计费用量：没有内容的调用照样计费
+    （静音按秒、没读到正文的网页分析按页），分发层按它记账。
     """
 
-    def __init__(self, message: str) -> None:
+    def __init__(self, message: str, *, pages: int | None = None, duration_ms: int | None = None) -> None:
         super().__init__(message, retryable=True)
+        self.pages = pages
+        self.duration_ms = duration_ms
 
 
 # ── 结果形状 ─────────────────────────────────────────────────────────────────
