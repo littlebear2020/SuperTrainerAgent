@@ -303,15 +303,29 @@ def _build_models(rows: _Rows, config: AppConfig, warnings: list[str]) -> tuple[
         if owner != model.name:
             warnings.append(f"对话模型 {owner} 与 {model.name} 共用同一个 provider model {model.model}：别名碰撞时这一组整体退出计费映射。")
 
-    by_id = {binding.id: binding for binding in enabled}
+    by_id = {binding.id: binding for binding in rows.bindings}
     fallbacks: dict[str, str] = {}
     for binding in ordered:
-        target = by_id.get(binding.fallback_binding_id or "")
-        if target is not None and binding.name in by_name and target.name in by_name:
-            if not fallback_uses_are_compatible(by_name[binding.name].use, by_name[target.name].use):
-                warnings.append(f"对话模型 {binding.name} 的回退目标 {target.name} 与它的工具调用形态不同，带工具调用时切不过去：这条回退未启用。")
-                continue
-            fallbacks[binding.name] = target.name
+        target_id = binding.fallback_binding_id
+        if not target_id or binding.name not in by_name:
+            # 引用者自己都没进名册（上面已提醒过原因）：它的回退设置本来就无从生效，不再单独报
+            continue
+        # 目标行一定在库里（fallback_binding_id 是外键，删目标会 SET NULL）；按全部绑定取，停用的目标才叫得出名字
+        target = by_id[target_id]
+        if target.capability != CAPABILITY_LLM or not target.enabled or target.name not in by_name:
+            # 目标不生效时这条回退是空配：管理页仍显示「已配回退」，必须出声，否则管理员以为切得过去
+            if target.capability != CAPABILITY_LLM:
+                reason = "不是对话模型绑定"
+            elif not target.enabled:
+                reason = "已停用"
+            else:
+                reason = skipped.get(target.name, "未进运行时名册")
+            warnings.append(f"对话模型 {binding.name} 的回退目标 {target.name} 当前不可用（{reason}），该回退未生效。")
+            continue
+        if not fallback_uses_are_compatible(by_name[binding.name].use, by_name[target.name].use):
+            warnings.append(f"对话模型 {binding.name} 的回退目标 {target.name} 与它的工具调用形态不同，带工具调用时切不过去：这条回退未启用。")
+            continue
+        fallbacks[binding.name] = target.name
     return models, fallbacks
 
 

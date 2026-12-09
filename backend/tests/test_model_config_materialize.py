@@ -397,6 +397,65 @@ async def test_a_fallback_into_another_tool_wire_family_is_dropped_with_a_warnin
 
 
 @pytest.mark.asyncio
+async def test_fallback_to_a_disabled_target_is_dropped_with_a_warning(store: ModelConfigStore) -> None:
+    """存量脏数据：目标停用时这条回退是空配——不进快照，但必须出声，否则管理页显示「已配回退」而运行时不会切。"""
+    config = await _seeded(store, {"models": [_model("m-a", "up-a"), _model("m-b", "up-b")]})
+    by_name = {binding["name"]: binding for binding in await store.list_bindings("llm")}
+    await store.update_binding(by_name["m-a"]["id"], version=by_name["m-a"]["version"], patch={"fallback_binding_id": by_name["m-b"]["id"]})
+    # 绕过写入口把目标停用：写入口会 409（未确认）或清掉引用（确认后），造不出这种存量脏数据
+    await _raw(f"UPDATE capability_bindings SET enabled = 0 WHERE id = '{by_name['m-b']['id']}'")
+
+    snapshot = await build_registry_snapshot(get_session_factory(), config)
+
+    assert dict(snapshot.fallbacks) == {}
+    assert any("m-a" in warning and "m-b" in warning and "已停用" in warning and "未生效" in warning for warning in snapshot.warnings), snapshot.warnings
+
+
+@pytest.mark.asyncio
+async def test_fallback_to_a_target_under_a_disabled_channel_is_dropped_with_a_warning(store: ModelConfigStore) -> None:
+    """目标绑定行仍 enabled，但所属渠道停用 → 物化时整条跳过，回退同样不生效，要出声。"""
+    config = await _seeded(store, {"models": [_model("m-a", "up-a"), _model("m-b", "up-b", endpoint="https://other.example/v1")]})
+    by_name = {binding["name"]: binding for binding in await store.list_bindings("llm")}
+    await store.update_binding(by_name["m-a"]["id"], version=by_name["m-a"]["version"], patch={"fallback_binding_id": by_name["m-b"]["id"]})
+    await _raw("UPDATE model_channels SET enabled = 0 WHERE base_url = 'https://other.example/v1'")
+
+    snapshot = await build_registry_snapshot(get_session_factory(), config)
+
+    assert dict(snapshot.fallbacks) == {}
+    assert any("m-a" in warning and "m-b" in warning and "所属渠道已停用" in warning and "未生效" in warning for warning in snapshot.warnings), snapshot.warnings
+
+
+@pytest.mark.asyncio
+async def test_fallback_to_a_target_whose_credential_cannot_be_resolved_is_dropped_with_a_warning(store: ModelConfigStore) -> None:
+    """目标凭据解不出来（env 被 unset / 主密钥换过）→ 目标不进名册，回退不生效，要出声。"""
+    config = await _seeded(store, {"models": [_model("m-a", "up-a"), _model("m-b", "up-b", endpoint="https://other.example/v1")]})
+    by_name = {binding["name"]: binding for binding in await store.list_bindings("llm")}
+    await store.update_binding(by_name["m-a"]["id"], version=by_name["m-a"]["version"], patch={"fallback_binding_id": by_name["m-b"]["id"]})
+    # 渠道有 active 凭据但环境变量没了：这是故障，不回落 yaml 的 key
+    await _raw(f"UPDATE model_channel_credentials SET env_var = 'MC_UNSET_KEY' WHERE channel_id = '{by_name['m-b']['channel_id']}'")
+
+    snapshot = await build_registry_snapshot(get_session_factory(), config)
+
+    assert dict(snapshot.fallbacks) == {}
+    assert any("m-a" in warning and "m-b" in warning and "MC_UNSET_KEY" in warning and "未生效" in warning for warning in snapshot.warnings), snapshot.warnings
+
+
+@pytest.mark.asyncio
+async def test_fallback_of_a_referrer_that_is_not_in_the_roster_is_not_reported(store: ModelConfigStore) -> None:
+    """引用者自己没进名册时不再单独报回退：它自己的「未进运行时名册」提醒已经说明了原因。"""
+    config = await _seeded(store, {"models": [_model("m-a", "up-a"), _model("m-b", "up-b", endpoint="https://other.example/v1")]})
+    by_name = {binding["name"]: binding for binding in await store.list_bindings("llm")}
+    await store.update_binding(by_name["m-b"]["id"], version=by_name["m-b"]["version"], patch={"fallback_binding_id": by_name["m-a"]["id"]})
+    await _raw("UPDATE model_channels SET enabled = 0 WHERE base_url = 'https://other.example/v1'")
+
+    snapshot = await build_registry_snapshot(get_session_factory(), config)
+
+    assert dict(snapshot.fallbacks) == {}
+    assert any("m-b" in warning and "未进运行时名册" in warning for warning in snapshot.warnings), snapshot.warnings
+    assert not any("回退目标" in warning for warning in snapshot.warnings), snapshot.warnings
+
+
+@pytest.mark.asyncio
 async def test_no_management_metadata_leaks_into_model_config(store: ModelConfigStore) -> None:
     """``ModelConfig`` 是 ``extra="allow"``：没被 ``create_chat_model`` 排除的键都会进 provider 构造函数、上 wire。"""
     config = await _seeded(store, {"models": [_model("m-a", "up-a", max_tokens=100), _model("m-b", "up-b")]})
