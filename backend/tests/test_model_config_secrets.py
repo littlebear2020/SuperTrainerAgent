@@ -93,9 +93,29 @@ class TestSecretKeyDetection:
     def test_ordinary_keys(self, key: str) -> None:
         assert mod.looks_like_secret_key(key) is False
 
+    @pytest.mark.parametrize("key", ["authorization", "Authorization", "x_authorization", "proxy-authorization", "bearer", "bearer_token", "auth", "x_auth", "basic_auth", "proxy_auth"])
+    def test_auth_header_names_are_secrets(self, key: str) -> None:
+        """鉴权头名当键名（``{"authorization": "Bearer sk-…"}`` / ``{"auth": "…"}``）以前按普通参数放行，
+        明文能写进绑定参数 / 渠道配置并回给前端。``auth`` 只在整键或末段时才算，``auth_header_name`` 不是。"""
+        assert mod.looks_like_secret_key(key) is True
+
+    @pytest.mark.parametrize("key", ["accessToken", "refreshToken", "authToken", "apiKey", "xApiKey", "APIKey", "clientSecret", "privateKey", "signingPrivateKey"])
+    def test_camel_case_spellings_are_secrets(self, key: str) -> None:
+        """驼峰写法与下划线写法是同一个字段的两种拼法：``access_token`` 拦、``accessToken`` 不拦就是绕过。"""
+        assert mod.looks_like_secret_key(key) is True
+
+    @pytest.mark.parametrize("key", ["maxTokens", "topP", "inputTokens", "tokenBudget", "displayName", "baseUrl", "monkey", "keyframe", "hotKeyboard", "auth_header_name", "auth_style", "authHeaderName", ""])
+    def test_camel_case_ordinary_keys(self, key: str) -> None:
+        """驼峰切段不改变预算 / 计数类参数的判定；``auth_header_name`` 是鉴权头名（渠道配置里的合法键），不是密钥。"""
+        assert mod.looks_like_secret_key(key) is False
+
     def test_find_is_recursive_and_reports_paths(self) -> None:
         value = {"a": {"api_key": 1, "b": [{"password": 2}], "max_tokens": 3, "token_budget": 4}, "description": {"nested": {"token": "x"}}}
         assert mod.find_secret_keys(value) == ["a.api_key", "a.b[0].password", "description.nested.token"]
+
+    def test_find_reports_auth_header_and_camel_case_paths(self) -> None:
+        value = {"extra": {"clientSecret": "x", "maxTokens": 1}, "headers": {"Authorization": "Bearer sk-x"}, "auth_header_name": "X-Api-Key"}
+        assert mod.find_secret_keys(value) == ["extra.clientSecret", "headers.Authorization"]
 
     def test_assert_raises_without_values(self) -> None:
         with pytest.raises(InvalidInput) as exc:

@@ -21,14 +21,23 @@ from app.gateway.model_config.errors import InvalidInput
 
 _MASTER_KEY_ENV = "CREDENTIAL_ENCRYPTION_KEY"
 
-# 参数 / 配置 JSON 里按「_」或「-」分段命中的密钥段。``max_tokens`` / ``top_p`` / ``token_budget`` / ``monkey``
-# 这类正常参数不含这些段，不会误伤；``api_key`` / ``x-api-key`` / ``openai_api_key`` / ``secret`` / ``password`` /
-# ``access_key`` / ``apikey`` 都会命中。前端的 ``SECRET_SEGMENTS``（``core/console/model-config/schema-form.ts``）逐项镜像。
-_SECRET_SEGMENTS = frozenset({"key", "apikey", "secret", "password", "passwd", "credential", "credentials"})
-#: ``token`` 只在作为最后一段时才是密钥（``token`` / ``access_token`` / ``refresh_token`` / ``auth-token``）：
-#: 放进上面的集合会把 ``token_budget`` / ``max_token`` 这类预算参数一并当成密钥。
-_SECRET_LAST_SEGMENT = "token"
+# 参数 / 配置 JSON 里按分段命中的密钥段。分段按 ``_`` / ``-`` 与驼峰边界切（``accessToken`` 与 ``access_token``
+# 是同一个字段的两种拼法，不能只拦一种）。``max_tokens`` / ``top_p`` / ``token_budget`` / ``monkey`` 这类正常参数
+# 不含这些段，不会误伤；``api_key`` / ``x-api-key`` / ``openai_api_key`` / ``secret`` / ``password`` /
+# ``access_key`` / ``apikey`` / ``authorization`` / ``bearer`` 都会命中。前端的 ``SECRET_SEGMENTS`` /
+# ``SECRET_LAST_SEGMENTS`` 与分段规则（``core/console/model-config/schema-form.ts``）逐项镜像。
+_SECRET_SEGMENTS = frozenset({"key", "apikey", "secret", "password", "passwd", "credential", "credentials", "authorization", "bearer"})
+#: 只在作为整键或最后一段时才是密钥的段：
+#: - ``token``：``token`` / ``access_token`` / ``refresh_token`` / ``auth-token`` 是密钥；放进上面的集合会把
+#:   ``token_budget`` / ``max_token`` 这类预算参数一并当成密钥。
+#: - ``auth``：``auth`` / ``x_auth`` / ``basic_auth`` / ``proxy_auth`` 这类鉴权字段是密钥；``auth_header_name``
+#:   （渠道配置里合法存在的鉴权头名，如 ``X-Api-Key``）不是。
+_SECRET_LAST_SEGMENTS = frozenset({"token", "auth"})
 _MASK = "***"
+
+#: 驼峰边界：``aB``（access|Token）与 ``ABc``（API|Key）两处，与前端 ``secretSegments`` 是同一套规则
+_CAMEL_LOWER_UPPER = re.compile(r"([a-z0-9])([A-Z])")
+_CAMEL_ACRONYM = re.compile(r"([A-Z]+)([A-Z][a-z])")
 
 
 def master_key_configured() -> bool:
@@ -66,9 +75,15 @@ def last4(value: str | None) -> str | None:
     return value[-4:] if len(value) >= 4 else _MASK
 
 
+def _segments(key: str) -> list[str]:
+    """键名切段：``_`` / ``-`` 与驼峰边界都切，大小写不敏感（``xApiKey`` → ``x`` / ``api`` / ``key``）。"""
+    spaced = _CAMEL_ACRONYM.sub(r"\1_\2", _CAMEL_LOWER_UPPER.sub(r"\1_\2", key.strip()))
+    return [segment for segment in re.split(r"[-_]+", spaced.lower()) if segment]
+
+
 def looks_like_secret_key(key: str) -> bool:
-    segments = re.split(r"[-_]+", key.lower().strip())
-    return bool(set(segments) & _SECRET_SEGMENTS) or segments[-1] == _SECRET_LAST_SEGMENT
+    segments = _segments(key)
+    return bool(set(segments) & _SECRET_SEGMENTS) or (bool(segments) and segments[-1] in _SECRET_LAST_SEGMENTS)
 
 
 def find_secret_keys(value: Any, *, path: str = "") -> list[str]:
