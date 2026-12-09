@@ -365,7 +365,8 @@ def _build_video_gen(rows: _Rows, config: AppConfig, warnings: list[str]) -> dic
 def _build_capabilities(rows: _Rows, warnings: list[str]) -> dict[str, tuple[DispatchTarget, ...]]:
     """启用的工具类绑定 → 按能力分组、组内按优先级排好的分发目标。"""
     out: dict[str, list[DispatchTarget]] = {}
-    taken_voices: dict[str, str] = {}
+    #: 音色 id → (先占住它的绑定 id, 显示名)。按 id 判重：显示名在库里不唯一，两条同名绑定会以为是自己而双双放行
+    taken_voices: dict[str, tuple[str, str]] = {}
     ordered = sorted((binding for binding in rows.bindings if binding.capability in DISPATCH_CAPABILITIES and binding.enabled), key=lambda binding: (binding.capability, binding.priority, binding.id))
     for binding in ordered:
         label = _DISPATCH_LABELS[binding.capability]
@@ -388,9 +389,9 @@ def _build_capabilities(rows: _Rows, warnings: list[str]) -> dict[str, tuple[Dis
         voice_id = None
         if binding.capability == CAPABILITY_TTS:
             voice_id = channel_voice_id(voice_namespace(channel.preset, channel.id), binding.upstream_model)
-            owner = taken_voices.setdefault(voice_id, binding.name)
-            if owner != binding.name:
-                warnings.append(f"{label} {binding.name} 未生效：音色 id {voice_id} 已被绑定 {owner} 使用。")
+            owner = taken_voices.setdefault(voice_id, (binding.id, binding.name))
+            if owner[0] != binding.id:
+                warnings.append(f"{label} {binding.name} 未生效：音色 id {voice_id} 已被绑定 {owner[1]}（id {owner[0]}）使用。")
                 continue
         endpoint = _binding_endpoint(params) or channel.base_url
         # 两种写法都要从参数里取走（与 ``_build_models`` 同一个口径）：留着就是与 ``target.base_url`` 并存的双份配置源

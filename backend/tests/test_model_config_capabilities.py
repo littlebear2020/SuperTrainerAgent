@@ -246,6 +246,21 @@ async def test_a_voice_id_already_taken_by_another_binding_keeps_the_first(store
     assert any("乙的 Vivi" in warning and "甲的 Vivi" in warning for warning in snapshot.warnings), "提醒要点名是哪两条"
 
 
+@pytest.mark.asyncio
+async def test_two_bindings_with_the_same_display_name_do_not_slip_past_the_voice_id_check(store: ModelConfigStore, seeded: AppConfig, key_env: str, stub_adapters: None) -> None:
+    """绑定的显示名在库里不唯一：两个渠道、同一个预设、同一个音色的两条绑定音色 id 相同，按名字判重会以为是自己而双双放行——
+    分发时只有先命中的那条能合成，另一条被静默吞掉。按绑定 id 判重，提醒里仍点名。"""
+    first = await _tool_channel(store, "360 语音合成-甲", "sse_tts")
+    second = await _tool_channel(store, "360 语音合成-乙", "sse_tts")
+    keeper = await store.create_binding(channel_id=first["id"], capability="tts", name="Vivi", upstream_model="zh_female_vv_uranus_bigtts", params={"gender": "female"})
+    await store.create_binding(channel_id=second["id"], capability="tts", name="Vivi", upstream_model="zh_female_vv_uranus_bigtts", params={"gender": "female"})
+
+    snapshot = await build_registry_snapshot(get_session_factory(), seeded)
+
+    assert [t.binding_id for t in snapshot.capabilities["tts"]] == [keeper["id"]]
+    assert any("Vivi" in warning and keeper["id"] in warning for warning in snapshot.warnings), "两条同名：提醒里带上先占住的那条的 id，才分得清是哪一条"
+
+
 def test_voice_ids_are_namespaced_by_preset_or_channel() -> None:
     """TTS 组合目前都带预设；将来有了「任意预设」的 TTS 组合，没填预设的渠道按渠道 id 取前缀，音色 id 之间不会撞。"""
     assert voice_namespace("qihu", "abcdef12-3456") == "qihu"
