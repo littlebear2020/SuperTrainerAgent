@@ -645,6 +645,7 @@ class ModelConfigStore:
         fallback_binding_id: str | None,
         enabled: bool,
         previous_model: str | None = None,
+        previous_fallback_binding_id: str | None = None,
     ) -> dict[str, Any]:
         if capability not in CAPABILITIES:
             raise InvalidInput("unknown_capability", "未知能力。", details={"capabilities": list(CAPABILITIES)})
@@ -691,6 +692,22 @@ class ModelConfigStore:
             target = await session.get(CapabilityBindingRow, fallback_binding_id)
             if target is None or target.id == exclude_id or target.capability != capability:
                 raise InvalidInput("invalid_fallback", "回退目标必须是同能力的另一条绑定。")
+            if fallback_binding_id != previous_fallback_binding_id:
+                # 只拦「新挂上 / 改成」：目标不生效（自身停用 / 渠道停用）时这条回退不会生效，管理页却会显示「已配回退」。
+                # 存量脏数据（引用者当时不生效、目标后来被停用）不挡无关编辑：物化层会出声提醒，前端把这类选项标成「已停用」。
+                if not target.enabled:
+                    raise Conflict(
+                        "fallback_target_inactive",
+                        "回退目标已停用：停用的绑定不进运行时名册，这条回退不会生效。请先启用目标绑定，或换一个启用中的回退目标。",
+                        details={"fallback_binding_id": fallback_binding_id, "reason": "binding_disabled"},
+                    )
+                target_channel = await session.get(ModelChannelRow, target.channel_id)
+                if target_channel is None or not target_channel.enabled:
+                    raise Conflict(
+                        "fallback_target_inactive",
+                        "回退目标所属渠道已停用：渠道停用期间其下的绑定不生效，这条回退不会生效。请先启用该渠道，或换一个启用中的回退目标。",
+                        details={"fallback_binding_id": fallback_binding_id, "reason": "channel_disabled"},
+                    )
         return {"capability": capability, "name": clean_name, "upstream_model": clean_model, "params_json": clean_params or None, "is_system_default": bool(is_system_default), "fallback_binding_id": fallback_binding_id or None}
 
     async def _resolve_priority(self, session: AsyncSession, capability: str, priority: int | None) -> int:
@@ -815,7 +832,7 @@ class ModelConfigStore:
                 "is_system_default": bool(patch.get("is_system_default", row.is_system_default)),
                 "fallback_binding_id": patch.get("fallback_binding_id", row.fallback_binding_id),
             }
-            clean = await self._validate_binding(session, channel, exclude_id=row.id, capability=row.capability, enabled=enabled, previous_model=row.upstream_model, **merged)
+            clean = await self._validate_binding(session, channel, exclude_id=row.id, capability=row.capability, enabled=enabled, previous_model=row.upstream_model, previous_fallback_binding_id=row.fallback_binding_id, **merged)
             before = (await self._binding_views(session, [row]))[0]
             if row.enabled and not enabled:
                 if row.capability == CAPABILITY_LLM:
