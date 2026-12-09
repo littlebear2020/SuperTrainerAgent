@@ -1615,6 +1615,81 @@ describe("model-config panels", () => {
     ).not.toBeNull();
   });
 
+  it("保存后探活在途时切走页签（面板被卸载）：链路照常走完，绑定最终启用并给出提示", async () => {
+    const created = makeBinding("b3", {
+      priority: 3,
+      enabled: false,
+      version: 1,
+      params: {},
+    });
+    mocks.api.createCapabilityBinding.mockResolvedValue(created);
+    let releaseProbe!: (value: unknown) => void;
+    mocks.api.probeCapabilityBinding.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releaseProbe = resolve;
+        }),
+    );
+    mocks.api.patchCapabilityBinding.mockResolvedValue({
+      ...created,
+      enabled: true,
+      version: 2,
+    });
+
+    await render(<ConsolePage />);
+    await click('[data-testid="console-tab-capabilities"]');
+    await click('[data-testid="mc-binding-new"]');
+    await act(async () => {
+      setValue(
+        one<HTMLInputElement>(
+          container,
+          '[data-testid="mc-binding-name-input"]',
+        ),
+        "m-new",
+      );
+      setValue(
+        one<HTMLInputElement>(
+          container,
+          '[data-testid="mc-binding-model-input"]',
+        ),
+        "up-new",
+      );
+    });
+    await click('[data-testid="mc-binding-save"]');
+    await tick(3);
+    expect(mocks.api.probeCapabilityBinding).toHaveBeenCalledTimes(1);
+
+    // 切到别的页签：console-page 只在选中该页签时渲染能力面板 → 面板被卸载
+    await click('[data-testid="console-tab-channels"]');
+    expect(
+      container.querySelector('[data-testid="model-capabilities-panel"]'),
+      "前提：切页签确实把能力面板卸载了",
+    ).toBeNull();
+
+    releaseProbe({
+      binding_id: "b3",
+      channel_id: "c1",
+      capability: "llm",
+      tier: "connect",
+      ok: true,
+      probe_status: "pass",
+      http_status: 200,
+      duration_ms: 5,
+      estimated_cost: null,
+      error: null,
+    });
+    await tick(6);
+
+    expect(
+      mocks.api.patchCapabilityBinding,
+      "面板卸载不能把链路掐掉：探活通过后仍要启用",
+    ).toHaveBeenCalledWith("b3", { version: 1, enabled: true });
+    expect(
+      mocks.toast.success,
+      "不能出现「探活通过、绑定却仍停用、还零提示」",
+    ).toHaveBeenCalled();
+  });
+
   it("停用的绑定不提供「设为系统默认」：后端会拒绝一条停用的默认", async () => {
     mocks.api.fetchCapabilityBindings.mockResolvedValue({
       bindings: [BINDINGS[0], makeBinding("b2", { enabled: false })],
