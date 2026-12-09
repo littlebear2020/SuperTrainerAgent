@@ -5,6 +5,8 @@
 - 这里直接打 adapter，不经 ``dispatch.run``：账本是分发层记的，探针绕开它；
 - ``openspeech_tts`` 不登记：它包裹的火山客户端自己会写账本，探活不该在成本页留一行。这条绑定照常可以不经探活启用。
 - 文档识别（批次 3）送的是一张现渲染的小图（写着「A」）：大多数时候什么也读不出来，按空结果算调通。
+- 实时语音识别（批次 4，WebSocket）送的也是这段 200 毫秒静音：会话正常收尾就算调通；按音频时长计费，所以这一档
+  的探活照样要等满 0.2 秒。
 
 只有「真实调用」一档：这几个协议没有「不出钱的只读端点」可打，``connect`` 档与渠道级（不带绑定）的探活
 在 ``probe.validate`` 里显式拒绝——不拿「连通 / 鉴权」的名义发计费请求。
@@ -43,6 +45,7 @@ from app.gateway.model_config.schemas import (
     READER_FETCH,
     SSE_TTS,
     STREAM_TTS,
+    WS_ASR,
 )
 
 if TYPE_CHECKING:
@@ -120,8 +123,9 @@ _MINIMAL: dict[str, _Minimal] = {
     CAPABILITY_OCR: _Minimal(_recognize, {"page": 1}),
 }
 
-#: 登记了探针的协议族（``probe.validate`` 据此拒绝它们的连通档与渠道级探活）
-PROBED_FAMILIES: frozenset[str] = frozenset({JSON_SEARCH, DDG_SEARCH, CHAT_BROWSER, READER_FETCH, JSON_ASR, SSE_TTS, JSON_FETCH, MULTIPART_OCR, MULTIPART_ASR, STREAM_TTS})
+#: 登记了探针的协议族（``probe.validate`` 据此拒绝它们的连通档与渠道级探活）。除了自己写账本的 ``openspeech_tts``，
+#: 每个 adapter 家族都在这里——``test_model_config_probing.py`` 守着这条完整性
+PROBED_FAMILIES: frozenset[str] = frozenset({JSON_SEARCH, DDG_SEARCH, CHAT_BROWSER, READER_FETCH, JSON_ASR, SSE_TTS, JSON_FETCH, MULTIPART_OCR, MULTIPART_ASR, STREAM_TTS, WS_ASR})
 
 
 def _dispatch_target(target: probe.ProbeTarget) -> DispatchTarget:
