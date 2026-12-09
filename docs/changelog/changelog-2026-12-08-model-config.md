@@ -730,6 +730,18 @@ PR 先开 draft，转正式之前请一个只读的评审方按接口契约、�
 - 陈旧断言两条：`test_forms_export_schema_and_enums` 拿 `ws_asr` 当「未登记 adapter 的协议族」的例子、`test_family_availability_follows_registered_combos` 断言 `ws_asr` 对前端不可建——批次 4 把能力表里最后一个协议族接上了，两条都改成「没有选得到却建不了的协议族」。
 - **变异测试首轮 107 处里 7 处存活**，逐条看过都是测试缺口，补了 6 条用例后复跑全杀：网页解析「正文自己以标题开头时不重复加标题」；二进制帧里装着合法 JSON 也要按「认不出的帧」处理（`json.loads` 本身收 bytes，不带类型判断就会把二进制帧当事件）；上游在建会话的确认之前就回 `session.failed`（要报上游给的原因，不是「等了 30 秒没确认」）；发包途中上游回 `error`（要当场停发，不能把整段录音的时长干等完）；`completed` 事件的 `transcript` 为空（不塞空行）；截断的 WAV 只按实际在的字节算时长；豆包抓取进成本账本。
 - 随「发包途中出错」那条用例做了一处实现调整：「接收侧是否已结束」的检查原先在等音频时钟**之前**，等完还会再多发一包——挪到每一包发出之前。
+- **本地评审处置**（见下）：结果列表那四条先红在 `DID NOT RAISE … AdapterError` 与 `TypeError: 'int' object is not iterable`（原始异常穿出，比评审说的更重一点）；预算那条先红在 `AttributeError: … has no attribute '_budget'`。清理与中途取消两条钉的是既有的正确行为，写出来就是绿的——它们咬不咬得住由变异验证：删掉清理之后两条都红。
+
+### 本地评审处置（draft PR 之前，2026-12-09）
+
+转正式之前请一个只读的评审方按上游契约、异常边界、密钥泄漏、计费 / 探活语义、`tts_deepseek` 的回归对照过了一遍 diff：没有 `high` / `medium`，4 条 `low`——两条成立已改、两条不改并说明。
+
+- **成立已改**
+  1. **搜索的结果列表不是数组时被当成空结果**：缺 `Result` 的信封已经拦成失败，`WebResults` 却只跳过不是对象的条目——上游回字符串或对象时被当成「没搜到」的成功答复记进账本（`results=0`），不换绑定。补用例时发现比评审说的更重一点：回数字或布尔时漏出的是原始 `TypeError`（分发层只接 `AdapterError`）。改成结构不符就是 502、可换绑定。
+  2. **监听任务的清理与会话预算没有断言**：删掉会话结束时对监听任务的取消与回收、或从预算里拿掉收尾等待 / 余量，原有用例全绿。补三条：预算超时后连接已关、不留挂起的任务；调用方中途取消时取消原样穿出、任务收干净（客户端断开就是这条路径）；预算 = 建会话 30 秒 + 收尾 60 秒 + 音频时长（连发按四分之一）+ 余量 10 秒。预算的算术抽成 `_budget()`，行为不变。
+- **不改并说明**
+  3. 搜索 adapter 对绑定参数的 `int()` 取用没有兜底：落库的参数经 pydantic 校验，现实路径到不了非数值；360 与 DeepSeek 的搜索 adapter 在 main 上就是同一写法，只改新的反而不一致。记 backlog，统一收口。
+  4. 连发模式（`send_mode: fast`）的时间预算没有给上传本身留时长：慢上行 + 上游慢处理时会先撞预算（504，可换绑定），失败有界、不挂死。这个模式本身没有实测过，等 live 数据再定，不凭推测调参。
 
 ## 验收记录
 
@@ -955,6 +967,16 @@ PR 先开 draft，转正式之前请一个只读的评审方按接口契约、�
 - `cd frontend && pnpm check` → `✖ 120 problems (0 errors, 120 warnings)` + `All matched files use Prettier code style!`（tsc 无输出）
 - 前端全量 `cd frontend && pnpm exec vitest run` → `Test Files 337 passed (337)` / `Tests 2844 passed (2844)`
 
+**批次 4 本地评审处置之后重跑**（2026-12-09）
+
+- 先红后绿：结果列表那四条先红在 `DID NOT RAISE … AdapterError` / `TypeError: 'int' object is not iterable`，预算那条先红在 `AttributeError: … has no attribute '_budget'`
+- 后端定向（17 个文件合跑）→ `740 passed, 1 skipped, 1 warning in 30.37s`：`test_model_config_adapters_volcengine.py` 130（多出 9 条：结果列表不是数组 ×4、调用方中途取消、预算 ×4），其余 15 个文件的条数不变
+- 变异核查（`/tmp/mc-b4/mutate6.py`）→ 新增 5 处全部被杀（结果列表的类型校验、预算拿掉收尾 / 余量 / 连发折算、监听任务的清理），累计 112 处全部被杀
+- 逐笔可二分：`c9512518`（搜索修复）`535 passed`、`9445b3ab`（预算与清理的用例）`540 passed`——各自单独检出跑 7 个相关文件，后一笔比前一笔多 5 条（另 4 条在第一笔里）
+- 后端全量 `cd backend && make test` → `12090 passed, 108 skipped, 634 warnings in 83.44s (0:01:23)`，退出码 0（比处置前多 9 条 passed = 新增的用例数）
+- 根 `make check` → 退出码 0：`All checks passed!` + `1450 files already formatted`、eslint `✖ 120 problems (0 errors, 120 warnings)`、prettier clean、knip 无未用导出（只有既有的 1 条 `.css knip.json` 配置提示）、`i18n key 存活检测通过：948 个叶子全活。`、`OK 仓库治理约定全过`
+- 前端本轮零改动，没有重跑前端套件；推送时 pre-push 钩子照常跑了前端测试与 typecheck
+
 付费调用 → 0 笔（1a、1b、2、3、4 都是）
 
 ## 未验证 / 待部署验证
@@ -1013,7 +1035,7 @@ PR 先开 draft，转正式之前请一个只读的评审方按接口契约、�
 - **三个 adapter 都只在 `httpx.MockTransport` 与打桩的 WebSocket 上验过**（本机没有豆包凭据）：请求构造与响应解析是照官方文档与官方的本地文件示例写的（文档 2026-12-09 下载），文档与实现之间有出入只有真调才看得出——搜索 / 解析的信封、实时识别的事件形态都未实测。
 - **`session.create` 的嵌套是照官方示例写的**：文档的请求说明把 `transcription` / `turn_detection` 写成与 `format` 平铺，官方示例嵌在 `session.audio.input` 下面——按示例实现，**待实测**。
 - **静音时上游的行为文档没写**：探活送的 200 毫秒静音，上游回空结果并正常收尾才算调通；回报错的话探活会把一条好绑定判成未通过。
-- **三个开关都没有实测过**：字词时间戳（`show_words_timestamps`）、连发（`send_mode: fast`，音频有没有被完整处理）、长音频（十几分钟）在默认节奏下的表现。
+- **三个开关都没有实测过**：字词时间戳（`show_words_timestamps`）、连发（`send_mode: fast`，音频有没有被完整处理；它的时间预算也没有给上传本身留时长，慢上行会先撞预算）、长音频（十几分钟）在默认节奏下的表现。
 - **同一把 openspeech Key 能不能调实时识别取决于开通情况**：实时识别是单独计费（按音频时长）的能力，要在语音控制台开通。
 - 归一化用例真跑了本机 ffmpeg；网关镜像里的那一份见批次 3 的说明。
 - opt-in 用例已写好，补跑命令（默认三条合计约 ¥0.024）：
