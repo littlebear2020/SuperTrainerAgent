@@ -185,13 +185,15 @@ export function ConsoleCapabilitiesPanel({
   const isLlm = activeCapability === "llm";
   const spec = capabilities.find((item) => item.name === activeCapability);
   // 任何写请求在途都锁住其余的行内写（启停 / 强制停用 / 探活 / 重排）：两个写各带各的 version，
-  // 后到的那个要么撞乐观锁，要么把先到的结果盖掉
+  // 后到的那个要么撞乐观锁，要么把先到的结果盖掉。列表重取在途也算：此刻行上的 version 与 id 序列
+  // 都还是旧的（写刚成功、另一条绑定可能刚被建出来），按旧数据发出去只会撞 409 / 422
   const busy =
     createMutation.isPending ||
     patchMutation.isPending ||
     disableMutation.isPending ||
     probeMutation.isPending ||
-    reorderMutation.isPending;
+    reorderMutation.isPending ||
+    bindingsQuery.isFetching;
 
   const updateDraft = (patch: Partial<BindingDraft>) =>
     setDraft((prev) => ({ ...prev, ...patch }));
@@ -819,7 +821,7 @@ export function ConsoleCapabilitiesPanel({
                             type="button"
                             aria-label={c.mcMoveUp}
                             data-testid={`mc-binding-up-${binding.id}`}
-                            disabled={index === 0 || reorderMutation.isPending}
+                            disabled={index === 0 || busy}
                             onClick={() => handleMove(index, -1)}
                           >
                             ↑
@@ -828,10 +830,7 @@ export function ConsoleCapabilitiesPanel({
                             type="button"
                             aria-label={c.mcMoveDown}
                             data-testid={`mc-binding-down-${binding.id}`}
-                            disabled={
-                              index === bindings.length - 1 ||
-                              reorderMutation.isPending
-                            }
+                            disabled={index === bindings.length - 1 || busy}
                             onClick={() => handleMove(index, 1)}
                           >
                             ↓
