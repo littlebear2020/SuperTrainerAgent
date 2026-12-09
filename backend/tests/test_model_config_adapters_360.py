@@ -651,6 +651,46 @@ async def test_an_sse_stream_that_drips_forever_is_cut_off_by_the_whole_call_bud
     assert (exc.value.retryable, exc.value.status_code) == (True, 504)
 
 
+@pytest.mark.asyncio
+async def test_an_sse_stream_without_line_breaks_is_cut_off_before_it_is_buffered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """累计上限不能被「没有换行的流」绕开：``aiter_lines`` 要先收齐一整行才交得出来，没有 ``\\n`` 的上游会在
+    httpx 的行缓冲里一直堆，计数那一步永远等不到。"""
+    monkeypatch.setattr(base, "MAX_STREAM_BYTES", 400)
+    produced = 0
+
+    async def without_newlines():
+        nonlocal produced
+        for _ in range(1000):
+            produced += 1
+            yield b"x" * 1024
+            await asyncio.sleep(0)
+
+    adapter = tts_360.TTS360Adapter(
+        _target("sse_tts", capability="tts", upstream_model="speaker-1", params={"gender": "male"}),
+        transport=_client(lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=without_newlines())),
+    )
+
+    with pytest.raises(AdapterError, match="超过") as exc:
+        await adapter.synthesize("你好")
+
+    assert (exc.value.retryable, exc.value.status_code) == (True, 502)
+    assert produced < 10, f"应该在第一块就中止，实际读了 {produced} 块（1 MB 全进了行缓冲）"
+
+
+@pytest.mark.asyncio
+async def test_a_final_event_without_a_trailing_newline_is_still_delivered() -> None:
+    """流尾那一行可以没有换行符（SSE 允许最后一条不带终止符）：仍然要交出去。"""
+    event = {"code": 0, "message": "OK", "data": _b64(b"MP3AUDIO"), "sentence": {"phonemes": [], "text": "你好", "words": []}}
+    body = f"data: {json.dumps(event, ensure_ascii=False)}".encode()
+
+    adapter = tts_360.TTS360Adapter(
+        _target("sse_tts", capability="tts", upstream_model="speaker-1", params={"gender": "male"}),
+        transport=_client(lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)),
+    )
+
+    assert (await adapter.synthesize("你好")).audio == b"MP3AUDIO"
+
+
 # ---------------------------------------------------------------------------
 # 既有实现：行为不变，只把「错误形态的输出」翻成可降级的错
 # ---------------------------------------------------------------------------
