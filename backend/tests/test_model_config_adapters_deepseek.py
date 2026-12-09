@@ -278,6 +278,18 @@ async def test_a_search_reply_without_a_result_list_fails_instead_of_looking_emp
     assert exc.value.retryable is retryable
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("code", "retryable"), [("gateway_timeout_error", True), ("server_error", True), ("invalid_request_error", False), ("content_filter", False)])
+async def test_a_transient_error_inside_a_200_reply_is_left_to_the_next_binding(code: str, retryable: bool) -> None:
+    """与抓取 / 文档识别 / 语音识别同一份口径：上游在 200 的 body 里回的超时、服务端临时故障值得换下一条绑定。"""
+    adapter = search_deepseek.SearchDeepSeekAdapter(_target("json_search", capability="search", upstream_model="x"), transport=_client(lambda request: httpx.Response(200, json={"error": {"code": code, "message": "upstream said no"}})))
+
+    with pytest.raises(AdapterError, match=code) as exc:
+        await adapter.search("q")
+
+    assert exc.value.retryable is retryable
+
+
 # ---------------------------------------------------------------------------
 # 网页抓取 POST /v1/tools/fetch
 # ---------------------------------------------------------------------------
