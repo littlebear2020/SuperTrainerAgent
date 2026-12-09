@@ -331,7 +331,7 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
     );
   };
 
-  /** 停用渠道会连带停用其下绑定：被别的绑定当作回退目标时要先确认。 */
+  /** 停用渠道 = 其下绑定不再生效（绑定行保持启用，恢复渠道即恢复）：被生效的绑定当作回退目标时要先确认。 */
   const handleToggle = (channel: ModelConfigChannel, enabledNext: boolean) => {
     patchMutation.mutate(
       {

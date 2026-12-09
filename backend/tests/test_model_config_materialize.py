@@ -152,6 +152,25 @@ async def test_new_binding_joins_and_a_disabled_one_drops_out(store: ModelConfig
 
 
 @pytest.mark.asyncio
+async def test_channel_disable_and_restore_switch_its_bindings_in_and_out_of_the_roster(store: ModelConfigStore) -> None:
+    """派生语义：渠道停用 = 其下绑定不生效（不进名册、只提醒），恢复后原样回来；绑定的 enabled 位始终不动。"""
+    config = await _seeded(store, {"models": [_model("m-a", "up-a"), _model("m-b", "up-b")]})
+    other = await store.create_channel(name="other", protocol_family="openai_chat")
+    await store.add_credential(other["id"], source="env", env_var="QIHU_TEST_KEY")
+    late = await store.create_binding(channel_id=other["id"], capability="llm", name="m-zzz", upstream_model="up-zzz")
+
+    off = await store.update_channel(other["id"], version=other["version"], patch={"enabled": False}, config=config)
+    snapshot = await build_registry_snapshot(get_session_factory(), config)
+    assert _names(snapshot) == ["m-a", "m-b"], "停用渠道下的绑定不进名册"
+    assert any("m-zzz" in warning and "所属渠道已停用" in warning for warning in snapshot.warnings)
+    assert (await store.get_binding(late["id"]))["enabled"] is True, "渠道停用不动绑定的 enabled 位"
+
+    await store.update_channel(other["id"], version=off["version"], patch={"enabled": True}, config=config)
+    snapshot = await build_registry_snapshot(get_session_factory(), config)
+    assert _names(snapshot) == ["m-a", "m-b", "m-zzz"], "渠道恢复后绑定原样回来"
+
+
+@pytest.mark.asyncio
 async def test_registration_name_and_provider_model_are_both_kept(store: ModelConfigStore) -> None:
     config = await _seeded(store, {"models": [_model("m-alias", "vendor/model-id")]})
 
@@ -462,6 +481,31 @@ async def test_two_bindings_writing_different_values_to_one_field_keep_the_first
     assert dict(snapshot.video_gen) == {"ark_api_key": key_a, "ark_base_url": "https://ark-a.example/api/v3", "seedream_image_model": "doubao-seedream-5-0-pro-260128"}
     assert any("ark video" in warning for warning in snapshot.warnings)
     assert all(key_b not in warning for warning in snapshot.warnings), "提醒里不出现密钥值"
+
+
+@pytest.mark.asyncio
+async def test_a_disabled_channel_hands_its_provider_slot_to_a_healthy_channel(store: ModelConfigStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    """停用渠道下的绑定不写 video_gen：同一槽位让给健康渠道的绑定；渠道恢复后两条都生效，先到的写、后到的提醒。"""
+    key_a, key_b = "sk-ark-a-" + pysecrets.token_hex(6), "sk-ark-b-" + pysecrets.token_hex(6)
+    monkeypatch.setenv("ARK_TEST_KEY_A", key_a)
+    monkeypatch.setenv("ARK_TEST_KEY_B", key_b)
+    config = await _seeded(store, {"models": [_model("m-a", "up-a")], "video_gen": _VIDEO_GEN})
+    old_channel = await _media_channel(store, "ark-old", env_var="ARK_TEST_KEY_A", base_url="https://ark-old.example/api/v3", gateway="ark")
+    new_channel = await _media_channel(store, "ark-new", env_var="ARK_TEST_KEY_B", base_url="https://ark-new.example/api/v3", gateway="ark")
+    await store.create_binding(channel_id=old_channel["id"], capability="image", name="old image", upstream_model="doubao-seedream-5-0-pro-260128", params={"provider": "seedream"})
+    off = await store.update_channel(old_channel["id"], version=old_channel["version"], patch={"enabled": False}, config=config)
+    await store.create_binding(channel_id=new_channel["id"], capability="image", name="new image", upstream_model="doubao-seedream-5-0-pro-260128", params={"provider": "seedream"})
+
+    snapshot = await build_registry_snapshot(get_session_factory(), config)
+
+    assert dict(snapshot.video_gen) == {"ark_api_key": key_b, "ark_base_url": "https://ark-new.example/api/v3", "seedream_image_model": "doubao-seedream-5-0-pro-260128"}
+    assert any("old image" in warning and "所属渠道已停用" in warning for warning in snapshot.warnings)
+
+    await store.update_channel(old_channel["id"], version=off["version"], patch={"enabled": True}, config=config)
+    snapshot = await build_registry_snapshot(get_session_factory(), config)
+
+    assert dict(snapshot.video_gen) == {"ark_api_key": key_a, "ark_base_url": "https://ark-old.example/api/v3", "seedream_image_model": "doubao-seedream-5-0-pro-260128"}
+    assert any("new image" in warning for warning in snapshot.warnings), "渠道恢复后同一槽位有两条生效绑定：后到的跳过并提醒，不能静默"
 
 
 @pytest.mark.asyncio
