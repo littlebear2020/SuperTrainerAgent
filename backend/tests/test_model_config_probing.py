@@ -248,6 +248,25 @@ async def test_a_browser_probe_that_reads_no_body_still_counts_as_reachable(db, 
     assert (response.status_code, response.json()["ok"], response.json()["probe_status"]) == (200, True, "pass")
 
 
+async def test_a_browser_probe_that_reads_no_body_is_still_billed_as_one_page(db, monkeypatch: pytest.MonkeyPatch) -> None:
+    """「无正文」这一页也分析过了：探活的估花费按一页记（网页分析的价目是 per_page，只读 ``page`` 键）。用量取
+    ``EmptyResult`` 带出来的 ``pages``，而不是探针给静音准备的那段时长——按它估，这一档的审计花费会一直是空的。"""
+
+    class _NoBody(_Upstream):
+        async def __call__(self, request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            return httpx.Response(200, json={"choices": [{"message": {"content": "无正文"}}]})
+
+    monkeypatch.setattr(adapter_base, "_transport", httpx.MockTransport(_NoBody()))
+    await _priced([("qihu_fetch", "360gpt-pro", "fetch", "per_page", 0.01)])
+    with _client() as client:
+        _, binding = await _tooled(client, "chat_browser")
+
+        assert _probe(client, binding).json()["estimated_cost"] == pytest.approx(0.01), "一页 × 0.01"
+
+    assert _probe_audit(client)[0]["estimated_cost"] == pytest.approx(0.01), "审计行里的估算花费与响应一致"
+
+
 async def test_asr_probe_sends_a_fifth_of_a_second_of_silence(db, upstream: _Upstream) -> None:
     """静音什么也识别不出来——只要信封完整就算调通：探活验的是「这把 key + 这个模型认不认」，不是识别质量。"""
     with _client() as client:

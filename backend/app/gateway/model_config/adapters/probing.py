@@ -128,8 +128,10 @@ async def _probe_via_adapter(session_factory, target: probe.ProbeTarget) -> prob
         adapter = adapters.build(dispatch_target)
         async with asyncio.timeout(probe.GENERATE_TIMEOUT_SECONDS):
             usage = await _MINIMAL[dispatch_target.capability](adapter)
-    except EmptyResult:
-        usage = {"duration": SILENCE_MS / 1000}
+    except EmptyResult as exc:
+        # adapter 知道这次调用的计费用量就用它的（没读到正文的网页分析按一页、静音按信封里的时长）；
+        # 它也不知道时才按探针自己发出去的静音时长估
+        usage = {"page": exc.pages} if exc.pages is not None else {"duration": (exc.duration_ms or SILENCE_MS) / 1000}
     except AdapterError as exc:
         return probe.ProbeOutcome(False, exc.status_code, _elapsed_ms(started), endpoint=adapter.endpoint if adapter else dispatch_target.base_url, error=str(exc))
     except TimeoutError:
