@@ -24,8 +24,6 @@ MAX_SECONDS = 120
 MAX_BYTES = 8 * 1024 * 1024
 #: 文档列出的采样率；不在这张表里的 WAV 也先归一
 _SAMPLE_RATES = frozenset({8000, 16000, 22050, 24000, 32000, 44100, 48000})
-#: 错误码里带这些字的是临时故障
-_TRANSIENT_CODES = ("timeout", "server_error", "unavailable", "temporar")
 
 
 def _uploadable(data: bytes) -> bool:
@@ -69,7 +67,7 @@ class AsrDeepSeekAdapter(DeepSeekToolsAdapter):
             raise AdapterError("语音识别的响应不是 JSON 对象。", status_code=502, retryable=True)
         error = payload.get("error")
         if isinstance(error, dict):
-            raise self._error_object("语音识别", error, transient=_TRANSIENT_CODES)
+            raise self._error_object("语音识别", error)
         if "text" not in payload:
             raise AdapterError("语音识别的响应里没有转写结果（响应结构与文档不符）。", status_code=502, retryable=True)
         billed = _duration(payload.get("duration_ms"))

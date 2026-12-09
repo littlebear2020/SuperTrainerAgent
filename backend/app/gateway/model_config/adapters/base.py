@@ -4,7 +4,8 @@ adapter 只依赖协议（搜索 / 抓取 / 识别 / 合成），不依赖具体
 一次调用建一个实例：它持有分发目标——包括解密后的凭据，所以不可跨调用复用、不进日志。
 
 错误语义（计划「回退与可见性」）：``AdapterError.retryable`` 为真表示值得换下一条绑定再试——408 / 429 /
-5xx / 超时 / 传输层失败；其余 4xx 是配置或请求本身的问题，换一条绑定也不会好，直接抛给调用方。
+5xx / 超时 / 传输层失败；其余 4xx 是配置或请求本身的问题，换一条绑定也不会好，直接抛给调用方。上游把限流或
+临时故障塞进 HTTP 200 的 body（或 WebSocket 事件）里时同一口径：``transient_error_code``。
 """
 
 from __future__ import annotations
@@ -149,6 +150,19 @@ def retryable_status(status: int) -> bool:
     return status in (408, 429) or status >= 500
 
 
+#: 上游在 HTTP 200 的 body（或 WebSocket 事件）里回的错误码 / 错误类型里，出现这些片段就值得换下一条绑定再试：
+#: 超时、服务端临时故障、限流与额度。限流与额度放在这里是为了和 HTTP 层同一口径（``retryable_status``：429 降级）——
+#: 上游把限流塞进 200 的 body 时不能反过来当成「换一条绑定也不会好」（下一条绑定是另一个渠道、另一把 key）。
+#: 各 adapter 不再各带一份：口径只认这一份。
+TRANSIENT_ERROR_MARKERS = ("timeout", "server_error", "unavailable", "temporar", "rate_limit", "ratelimit", "throttl", "too_many_requests", "quota", "429")
+
+
+def transient_error_code(*codes: object) -> bool:
+    """错误码 / 错误类型（``code`` 与 ``type`` 都看）里是否带临时故障或限流的片段。大小写不敏感。"""
+    haystack = " ".join(str(code) for code in codes if code).lower()
+    return any(marker in haystack for marker in TRANSIENT_ERROR_MARKERS)
+
+
 class Adapter:
     """按协议实现自己那一个方法，其余保持「不支持」。"""
 
@@ -216,14 +230,14 @@ class Adapter:
             head = f"上游返回 HTTP {status}"
         return AdapterError(head + suffix, status_code=status, retryable=retryable_status(status))
 
-    def _error_object(self, what: str, error: Mapping[str, Any], *, transient: tuple[str, ...] = ()) -> AdapterError:
+    def _error_object(self, what: str, error: Mapping[str, Any]) -> AdapterError:
         """上游在 HTTP 200 的 body 里回的错误对象（OpenAI 兼容形态：``message`` / ``type`` / ``code``）。
 
-        ``transient`` 是错误码里出现就值得换下一条绑定的片段（超时 / 服务端临时故障）；其余按「换一条绑定也
-        不会好」处理。
+        ``code`` 或 ``type`` 里带临时故障 / 限流片段的值得换下一条绑定（``transient_error_code``）；其余按
+        「换一条绑定也不会好」处理。
         """
         code = str(error.get("code") or error.get("type") or "").strip()
-        return AdapterError(f"{what}返回错误 {code}：{self._excerpt(str(error.get('message', '')))}", retryable=any(marker in code for marker in transient))
+        return AdapterError(f"{what}返回错误 {code}：{self._excerpt(str(error.get('message', '')))}", retryable=transient_error_code(error.get("code"), error.get("type")))
 
     async def _request(
         self,
@@ -380,6 +394,7 @@ def data_url(audio: AudioInput) -> str:
 
 
 __all__ = [
+    "TRANSIENT_ERROR_MARKERS",
     "Adapter",
     "AdapterError",
     "AudioInput",
@@ -395,4 +410,5 @@ __all__ = [
     "Word",
     "data_url",
     "retryable_status",
+    "transient_error_code",
 ]

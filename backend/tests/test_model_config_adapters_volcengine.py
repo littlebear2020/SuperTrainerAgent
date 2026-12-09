@@ -695,7 +695,11 @@ async def test_audio_is_sent_on_the_audio_clock_by_default_and_as_fast_as_possib
         ({"type": "error", "event_id": "srv-2", "error": {"type": "invalid_request_error", "code": "invalid_session", "message": "bad session", "param": "session"}}, False, "invalid_session"),
         ({"type": "error", "event_id": "srv-2", "error": {"type": "server_error", "code": "internal_error", "message": f"boom {KEY}"}}, True, "internal_error"),
         ({"type": "session.failed", "event_id": "srv-2", "error": {"type": "server_error", "code": "server_busy", "message": "busy"}}, True, "server_busy"),
-        ({"type": "session.failed", "event_id": "srv-2", "error": {"type": "invalid_request_error", "code": "quota_exceeded", "message": "no"}}, False, "quota_exceeded"),
+        # 限流与额度：这条 WS 没有 HTTP 状态可看，上游把限流放在事件里时与 200 body 同一份口径（换下一条绑定再试）
+        ({"type": "error", "event_id": "srv-2", "error": {"type": "invalid_request_error", "code": "rate_limit_exceeded", "message": "slow down"}}, True, "rate_limit_exceeded"),
+        ({"type": "session.failed", "event_id": "srv-2", "error": {"type": "rate_limit_error", "code": "429", "message": "slow down"}}, True, "429"),
+        ({"type": "session.failed", "event_id": "srv-2", "error": {"type": "invalid_request_error", "code": "quota_exceeded", "message": "no"}}, True, "quota_exceeded"),
+        ({"type": "session.failed", "event_id": "srv-2", "error": {"type": "invalid_request_error", "code": "invalid_authentication", "message": "bad key"}}, False, "invalid_authentication"),
     ],
 )
 async def test_an_error_event_fails_the_call_instead_of_leaving_a_gap(monkeypatch: pytest.MonkeyPatch, event: dict[str, Any], retryable: bool, code: str) -> None:

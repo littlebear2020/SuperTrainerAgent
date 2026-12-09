@@ -10,9 +10,11 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import httpx
 import pytest
 
 from app.gateway.model_config import adapters, dispatch
+from app.gateway.model_config.adapters import base as adapter_base
 from app.gateway.model_config.adapters.base import Adapter, AdapterError, DocumentInput, EmptyResult, FetchResult, OcrResult, SearchItem, SearchResult, Speech, Transcript
 from app.gateway.model_config.materialize import DispatchTarget
 
@@ -76,7 +78,7 @@ class _Raw(_Fake):
         raise self.raw
 
 
-def _target(name: str, *, family: str = "json_search", pricing_provider: str | None = "qihu_search", capability: str = "search") -> DispatchTarget:
+def _target(name: str, *, family: str = "json_search", pricing_provider: str | None = "qihu_search", capability: str = "search", preset: str | None = None, base_url: str | None = None, api_key: str | None = None) -> DispatchTarget:
     return DispatchTarget(
         binding_id=f"id-{name}",
         name=name,
@@ -84,9 +86,9 @@ def _target(name: str, *, family: str = "json_search", pricing_provider: str | N
         channel_id="c",
         channel_name="360",
         protocol_family=family,
-        preset="qihu" if family != "ddg_search" else "ddg",
-        base_url=None,
-        api_key=None,
+        preset=preset or ("qihu" if family != "ddg_search" else "ddg"),
+        base_url=base_url,
+        api_key=api_key,
         upstream_model="aiso-pro",
         params={},
         pricing_provider=pricing_provider,
@@ -155,6 +157,24 @@ async def test_a_retryable_failure_moves_to_the_next_binding_which_answers(targe
     assert [(row["status"], row["extra"]["binding"]) for row in ledger] == [("error", "360 智搜")], "DuckDuckGo 不进账本"
     assert (ledger[0]["extra"]["error"], ledger[0]["extra"]["status_code"]) == ("upstream 429", 429)
     assert [(event["type"], event["capability"], event["failed_binding"], event["next_binding"]) for event in events] == [("capability_fallback", "search", "360 智搜", "DuckDuckGo 搜索")], "降级要写 run 事件"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["rate_limit_exceeded", "429", "quota_exceeded"])
+async def test_a_rate_limit_inside_a_200_reply_moves_to_the_next_binding(targets, ledger, events, monkeypatch: pytest.MonkeyPatch, code: str) -> None:
+    """真 adapter + 分发层：上游把限流塞进 HTTP 200 的 body 时，与 HTTP 429 同一口径——换下一条绑定再试，
+    而不是当场把整个能力带倒（下一条绑定是另一个渠道、另一把 key，很可能没被限）。"""
+    monkeypatch.setattr(adapter_base, "_transport", httpx.MockTransport(lambda request: httpx.Response(200, json={"error": {"code": code, "message": "slow down"}})))
+    targets(
+        _target("DeepSeek 搜索", preset="deepseek", base_url="https://api.deepseek.com", api_key="test-key", pricing_provider="deepseek_search"),
+        _target("DuckDuckGo 搜索", family="ddg_search", pricing_provider=None),
+    )
+
+    result = await dispatch.run("search", lambda adapter: adapter.search("车厘子"))
+
+    assert result.items and [name for name, _ in _Fake.calls] == ["DuckDuckGo 搜索"], f"200 body 里的 {code}：第二条绑定接手（真 adapter 不进桩的调用表）"
+    assert [(row["status"], row["extra"]["binding"], code in row["extra"]["error"]) for row in ledger] == [("error", "DeepSeek 搜索", True)], "第一条打过上游：记一行 error"
+    assert [(event["type"], event["failed_binding"], event["next_binding"]) for event in events] == [("capability_fallback", "DeepSeek 搜索", "DuckDuckGo 搜索")], "降级要写 run 事件"
 
 
 @pytest.mark.asyncio

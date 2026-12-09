@@ -22,8 +22,6 @@ from app.gateway.model_config.schemas import JSON_FETCH
 PATH = "/v1/tools/fetch"
 #: 与 Jina / InfoQuest 的 ``web_fetch``、360 网页分析同一个上限
 MAX_CHARS = 4096
-#: 错误码里带这些字的是临时故障（如 ``gateway_timeout_error``）
-_TRANSIENT_CODES = ("timeout", "server_error", "unavailable")
 
 
 def _text(value: Any) -> str:
@@ -50,7 +48,7 @@ class FetchDeepSeekAdapter(DeepSeekToolsAdapter):
             raise AdapterError("抓取响应不是 JSON 对象。", status_code=502, retryable=True)
         error = payload.get("error")
         if isinstance(error, dict):
-            raise self._error_object("抓取接口", error, transient=_TRANSIENT_CODES)
+            raise self._error_object("抓取接口", error)
         content = payload.get("content")
         if not isinstance(content, str):
             # 200 却没有正文字段：响应结构与文档不符，交给下一条绑定（Reader）去抓

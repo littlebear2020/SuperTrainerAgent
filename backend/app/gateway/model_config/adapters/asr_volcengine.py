@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.gateway.model_config.adapters import media
-from app.gateway.model_config.adapters.base import Adapter, AdapterError, AudioInput, EmptyResult, Transcript, Utterance, Word
+from app.gateway.model_config.adapters.base import Adapter, AdapterError, AudioInput, EmptyResult, Transcript, Utterance, Word, transient_error_code
 from app.gateway.model_config.adapters.registry import register
 from app.gateway.model_config.adapters.ws import connect, frames, json_object, ws_failure, ws_url
 from app.gateway.model_config.schemas import WS_ASR
@@ -91,7 +91,8 @@ def _words(words: list[Any]) -> tuple[Word, ...]:
 def _event_error(event: dict[str, Any], adapter: ASRVolcengineAdapter, *, what: str) -> AdapterError:
     error = event.get("error") if isinstance(event.get("error"), dict) else {}
     kind = _text(error.get("type"))
-    return AdapterError(f"{what} {error.get('code') or kind or '未知错误'}：{adapter._excerpt(str(error.get('message', '')))}", retryable=kind == "server_error")
+    # 这条 WS 没有 HTTP 状态可看：上游把限流 / 临时故障放在事件里时与 200 body 同一份口径（base.transient_error_code）
+    return AdapterError(f"{what} {error.get('code') or kind or '未知错误'}：{adapter._excerpt(str(error.get('message', '')))}", retryable=transient_error_code(error.get("code"), kind))
 
 
 def _budget(seconds: float, realtime: bool) -> float:
