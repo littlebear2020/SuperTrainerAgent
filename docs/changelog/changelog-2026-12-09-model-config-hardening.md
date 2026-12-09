@@ -1,38 +1,38 @@
 # model-config 遗留缺陷核实与修复（Trae 评审）changelog
 
-> **状态**：**已执行**——27 笔改动 commit 落在分支 `model-config-hardening-findings`（基点 `71373401` = origin/main），PR #113：Trae 评审 22 条逐条处置 21 笔（另 1 笔是 backlog 登记），AI 评审第 1 轮 4 条 3 笔，第 2 轮 7 条修 2 条 2 笔（另 5 条 low 登记 backlog），第 3 轮 5 条修 1 条 1 笔（2 条 medium 核实不成立、2 条 low 登记 backlog），第 4 轮 8 条全 low 登记 backlog。评审 brief：Trae「核实并修复 model-config 的遗留缺陷」；被评审的批次见 `changelog-2026-12-08-model-config.md` 与 `docs/plans/2026-12-08-model-config-plan.md`。**未部署**；付费调用 0 笔；live 用例仍是 `RUN_LIVE=1` opt-in，本批没有触发。
+> **状态**：**已执行并合入 main**——27 笔改动 commit 经 PR #113 以 rebase 方式合入 main（基点 `71373401` = 合入前的 origin/main，合入后 tip `ce85cc58`）：Trae 评审 22 条逐条处置 21 笔（另 1 笔是 backlog 登记），AI 评审第 1 轮 4 条 3 笔，第 2 轮 7 条修 2 条 2 笔（另 5 条 low 登记 backlog），第 3 轮 5 条修 1 条 1 笔（2 条 medium 核实不成立、2 条 low 登记 backlog），第 4 轮 8 条全 low 登记 backlog，第 5 轮 4 条全 low 登记 backlog。**下文引用的 commit SHA 都是合入后 main 上的 SHA**（rebase 合入会重写 SHA，PR 分支上的旧 SHA 随分支删除后不可达；34 笔的主题行与顺序不变）。评审 brief：Trae「核实并修复 model-config 的遗留缺陷」；被评审的批次见 `changelog-2026-12-08-model-config.md` 与 `docs/plans/2026-12-08-model-config-plan.md`。**未部署**；付费调用 0 笔；live 用例仍是 `RUN_LIVE=1` opt-in，本批没有触发。
 > **TL;DR**：
 > - 做了什么：逐条核实 22 条评审意见——18 条成立已修（P2-17 只更正文档、无行为变更）、2 条部分成立已修（P2-16 / P2-19）、2 条按用户口径不修（P1-11 触 ViMax、P2-18 触声音分身）。每条独立 commit，先写会红的用例再改实现；另按 brief §5 更正原 changelog 与计划里「并发保存 → 第二个 409」的说法，10 条范围外发现登记 `docs/findings-backlog.md`。
 > - 关键决策：乐观锁改成条件更新（原子认领版本，认领不到即 409）；渠道停用保持「其下绑定不生效」的派生语义，不逐条改 `enabled` 位；PATCH 的非空字段在 schema 层拒绝显式 null；200 body 里的限流码与 HTTP 429 共用一份大小写不敏感的标记集合；TTS 并发上限取「告警」而不压到 3；必然 422 的渠道探活按钮隐藏而非禁用；定价面板读失败时有数据就保留表格与未保存的修改、只停用整表保存（AI 评审第 1 轮改掉了最初的「错误优先」）；seed 持续失败时按 30 秒退避重试、版本戳变了立刻试（AI 评审第 2 轮）；SSE 行缓冲改成攒片段、只在新解码的那一块里找换行（AI 评审第 3 轮）。
 > - 影响面：`backend/app/gateway/model_config/` 全域（store / dispatch / adapters / probe / refs / registry_clock / schemas / secrets / tts_bridge / bootstrap / router）+ `deerflow/config/registry_overlay.py` + 前端控制台四个面板、类型与 i18n。**无数据库迁移、无 `config.yaml` 改动（`config_version` 未动）**。行为变更集中在：真并发保存、PATCH 传 null、限流降级、渠道停用语义、流式响应上限、探活按钮与花费提示、定价面板错误态。
-> - 验证：每条都有先红后绿的定向证据（见「逐条结论」的「验证」列；第 3 轮那条是纯性能改动，红用例断言的是处理时间随块数线性增长）；AI 评审第 1、2、3 轮修完后四个门禁都重跑过，仍全绿——后端全量 `make test` → `12230 passed, 109 skipped`（第 3 轮第一次跑有 1 条与本批无关的顺序依赖用例失败，第二次全绿，见「验收记录」）、前端 `pnpm check` → 退出码 0（eslint 0 error）、根 `make check` → 退出码 0、`check_docs_convention.py` → `OK 仓库治理约定全过`；pre-commit 六项全 Passed。未部署——生图 / 生视频与真实上游行为不在本批验证范围内。
+> - 验证：每条都有先红后绿的定向证据（见「逐条结论」的「验证」列；第 3 轮那条是纯性能改动，红用例断言的是处理时间随块数线性增长）；AI 评审第 1、2、3 轮修完后四个门禁都重跑过，仍全绿——后端全量 `make test` → `12230 passed, 109 skipped`（第 3 轮第一次跑有 1 条与本批无关的顺序依赖用例失败，第二次全绿，见「验收记录」）、前端 `pnpm check` → 退出码 0（eslint 0 error）、根 `make check` → 退出码 0、`check_docs_convention.py` → `OK 仓库治理约定全过`；pre-commit 六项全 Passed。第 4、5 轮没有代码改动，门禁结果沿用第 3 轮；合入前的 PR 侧 CI（第 5 轮）七项全绿。未部署——生图 / 生视频与真实上游行为不在本批验证范围内。
 
 ## 逐条结论
 
 | 条目 | 结论 | commit | 改动（文件:行） | 验证（先红 → 后绿） |
 |---|---|---|---|---|
-| P0-1 乐观锁不是 CAS | 成立已修 | `919b96c9` | `store.py:381` `_claim_version`（`UPDATE … WHERE id=:id AND version=:expected`），四处写入点 `:472` / `:572` / `:603` / `:800` 改调它 | 红：两事务并发 `gather` 都成功（`assert (2 == 1)`）、过期快照四参全 `DID NOT RAISE Conflict`；绿：store / router / probe 146 passed |
-| P0-2 回退包裹层让「未实现流式」的模型失去 langchain 兜底 | 成立已修 | `7ea3be97` | `registry_overlay.py:245-256` 转发 `_streaming_disabled` / `_should_stream` / `_should_use_protocol_streaming` | 红：`NotImplementedError`（`chat_models.py:2245`）；绿：`test_registry_overlay.py` 29 passed |
-| P0-3 SSE / WebSocket 流式响应没有字节上限 | 成立已修（WS 墙钟预算原已有，只补字节上限；计数口径在 AI 评审第 1 轮又修两处，行缓冲复杂度在第 3 轮修） | `6633f59e`、`2ce9022d`、`ac462de9`、`c8522041` | `adapters/base.py:31` `MAX_STREAM_BYTES`、`:35` `MAX_STREAM_SECONDS`、`:268-336` 两处流式读；`adapters/ws.py:20` 单帧上限、`:30-38` 累计上限；`asr_volcengine.py` / `tts_deepseek.py` 改走带上限的 `frames`。第 1 轮：`ws.py:36` 文本帧改按 UTF-8 字节累计；`base.py` `_read_sse` 改 `aiter_bytes()` 逐块累计原始字节并自行切行。第 3 轮：`base.py:349-366` 行缓冲改成攒片段、只在新解码的那一段里找换行、遇到换行才 join | 红：SSE `DID NOT RAISE`、WS 缺常量与上限；第 1 轮红：4 个中文字符的文本帧在上限 10 字节时不中止、无换行的流读完 1000 块（1 MB）才在 EOF 报错；第 3 轮红：8000 块 × 8 KB 的单行花 8.8 秒（`assert 8.83 < 4.0`）。绿：三个 adapter 测试文件 343 passed；第 1 轮绿：ws + 360 + volcengine + deepseek 410 passed；第 3 轮绿：单行 0.65 秒、四个 adapter 文件 411 passed |
-| P0-4 分发层只兜两种异常 | 成立已修 | `fce49113` | `dispatch.py:86-89` 兜 `Exception` 并翻成可降级失败（不吞 `BaseException`）；`asr_360.py` 改抛 `AdapterError` | 红：原始 `ValueError` 穿出 `dispatch.run`（不记账、不降级）、`_int` 三参；绿：dispatch + 360 127 passed。`BaseException` 穿出的两条守卫用例修前修后都绿 |
-| P0-5 「保存后探活」链在面板卸载时被静默掐断 | 成立已修 | `e4abdfd6` | `console-capabilities-panel.tsx:350-431` 整条链改 `await mutateAsync` | 红：新 DOM 用例（切页签卸载面板后放行探活）`patchCapabilityBinding` 0 次调用、零 toast；绿：DOM 套件 61 passed、`tsc` exit 0 |
-| P1-6 引用守卫漏 `subagents.custom_agents.*.model` | 成立已修 | `ac2d8639` | `refs.py:123-128` | 红：`assert [] == ['subagents.custom_agents.analysis.model']`；绿：refs 21 passed + materialize / store / router / probe 172 passed |
-| P1-7 停用渠道不真的停用其下绑定 | 成立已修（保持派生语义） | `a952b50c` | `store.py:753` / `:807` / `:810` 三处 `channel_disabled` 守卫、`:859` 起回退引用者查询加「启用且渠道启用」；`console-channels-panel.tsx:342` 注释 | 红：slot_taken ×2、默认未拒、fallback_in_use；绿：store + materialize 79 passed、相邻 182 passed |
-| P1-8 PATCH 显式 null → 500 或静默改值 | 成立已修 | `0f0a9c1f` | `admin_model_config.py:73-79` `_PatchBody` 基类校验、`:99` 渠道、`:149` 绑定 | 红：`sort_order=null` → 500（`TypeError: int() argument … not 'NoneType'`）；`enabled` / `visible_to_users=null` → 200 且被改成 false；绿：router 77 passed + schemas 106 passed |
-| P1-9 200-body 限流码一律不可降级且各 adapter 口径不一致 | 成立已修 | `c07bd815` | `adapters/base.py:157-163` `TRANSIENT_ERROR_MARKERS` 一份（code 与 type 都看、忽略大小写）；四个 DeepSeek adapter 与 `asr_volcengine.py` 改用共享口径 | 红：adapter 24 例 `assert False is True`、共享集合 15 例 `AttributeError`、dispatch 3 例（`AdapterError: 搜索接口返回错误 rate_limit_exceeded` 穿出）；绿：三套 342 passed + 360 / tools / probing / probe_and_seed 546 passed。**改了既有断言**：火山 `quota_exceeded` 由 `retryable=False` 翻成 True |
-| P1-10 `not_seeded` 被当成数据性失败 | 成立已修（重试退避在 AI 评审第 2 轮补上） | `1b2b9212`、`9cecb726` | `registry_clock.py:39-42` 瞬时码集合、`:184-187` 补种、`:267` 重试条件；`bootstrap.py:42` 日志。第 2 轮：`registry_clock.py:44-46` `_TRANSIENT_RETRY_SECONDS`、`:62-64` 状态字段、`:279-283` 退避与「版本戳变了立刻试」 | 红：seed 持续失败 3 秒不恢复（`registry_error_code == "not_seeded"`）；第 2 轮红：0.15 秒内补种 3 次（`assert 3 <= 2`）。绿：clock + materialize + store + probe_and_seed 119 passed；第 2 轮绿：clock + materialize + probe_and_seed + store 124 passed。代价：seed 持续失败时原先每 3 秒一次写事务 + 一条 exception 日志，现在是每 30 秒一次 |
+| P0-1 乐观锁不是 CAS | 成立已修 | `6f93686c` | `store.py:381` `_claim_version`（`UPDATE … WHERE id=:id AND version=:expected`），四处写入点 `:472` / `:572` / `:603` / `:800` 改调它 | 红：两事务并发 `gather` 都成功（`assert (2 == 1)`）、过期快照四参全 `DID NOT RAISE Conflict`；绿：store / router / probe 146 passed |
+| P0-2 回退包裹层让「未实现流式」的模型失去 langchain 兜底 | 成立已修 | `a25612da` | `registry_overlay.py:245-256` 转发 `_streaming_disabled` / `_should_stream` / `_should_use_protocol_streaming` | 红：`NotImplementedError`（`chat_models.py:2245`）；绿：`test_registry_overlay.py` 29 passed |
+| P0-3 SSE / WebSocket 流式响应没有字节上限 | 成立已修（WS 墙钟预算原已有，只补字节上限；计数口径在 AI 评审第 1 轮又修两处，行缓冲复杂度在第 3 轮修） | `ce609274`、`45b77d21`、`54009bf2`、`e11127d8` | `adapters/base.py:31` `MAX_STREAM_BYTES`、`:35` `MAX_STREAM_SECONDS`、`:268-336` 两处流式读；`adapters/ws.py:20` 单帧上限、`:30-38` 累计上限；`asr_volcengine.py` / `tts_deepseek.py` 改走带上限的 `frames`。第 1 轮：`ws.py:36` 文本帧改按 UTF-8 字节累计；`base.py` `_read_sse` 改 `aiter_bytes()` 逐块累计原始字节并自行切行。第 3 轮：`base.py:349-366` 行缓冲改成攒片段、只在新解码的那一段里找换行、遇到换行才 join | 红：SSE `DID NOT RAISE`、WS 缺常量与上限；第 1 轮红：4 个中文字符的文本帧在上限 10 字节时不中止、无换行的流读完 1000 块（1 MB）才在 EOF 报错；第 3 轮红：8000 块 × 8 KB 的单行花 8.8 秒（`assert 8.83 < 4.0`）。绿：三个 adapter 测试文件 343 passed；第 1 轮绿：ws + 360 + volcengine + deepseek 410 passed；第 3 轮绿：单行 0.65 秒、四个 adapter 文件 411 passed |
+| P0-4 分发层只兜两种异常 | 成立已修 | `9086503e` | `dispatch.py:86-89` 兜 `Exception` 并翻成可降级失败（不吞 `BaseException`）；`asr_360.py` 改抛 `AdapterError` | 红：原始 `ValueError` 穿出 `dispatch.run`（不记账、不降级）、`_int` 三参；绿：dispatch + 360 127 passed。`BaseException` 穿出的两条守卫用例修前修后都绿 |
+| P0-5 「保存后探活」链在面板卸载时被静默掐断 | 成立已修 | `cf0ab9c1` | `console-capabilities-panel.tsx:350-431` 整条链改 `await mutateAsync` | 红：新 DOM 用例（切页签卸载面板后放行探活）`patchCapabilityBinding` 0 次调用、零 toast；绿：DOM 套件 61 passed、`tsc` exit 0 |
+| P1-6 引用守卫漏 `subagents.custom_agents.*.model` | 成立已修 | `229d4df6` | `refs.py:123-128` | 红：`assert [] == ['subagents.custom_agents.analysis.model']`；绿：refs 21 passed + materialize / store / router / probe 172 passed |
+| P1-7 停用渠道不真的停用其下绑定 | 成立已修（保持派生语义） | `3559e1e9` | `store.py:753` / `:807` / `:810` 三处 `channel_disabled` 守卫、`:859` 起回退引用者查询加「启用且渠道启用」；`console-channels-panel.tsx:342` 注释 | 红：slot_taken ×2、默认未拒、fallback_in_use；绿：store + materialize 79 passed、相邻 182 passed |
+| P1-8 PATCH 显式 null → 500 或静默改值 | 成立已修 | `6097b862` | `admin_model_config.py:73-79` `_PatchBody` 基类校验、`:99` 渠道、`:149` 绑定 | 红：`sort_order=null` → 500（`TypeError: int() argument … not 'NoneType'`）；`enabled` / `visible_to_users=null` → 200 且被改成 false；绿：router 77 passed + schemas 106 passed |
+| P1-9 200-body 限流码一律不可降级且各 adapter 口径不一致 | 成立已修 | `8ec081af` | `adapters/base.py:157-163` `TRANSIENT_ERROR_MARKERS` 一份（code 与 type 都看、忽略大小写）；四个 DeepSeek adapter 与 `asr_volcengine.py` 改用共享口径 | 红：adapter 24 例 `assert False is True`、共享集合 15 例 `AttributeError`、dispatch 3 例（`AdapterError: 搜索接口返回错误 rate_limit_exceeded` 穿出）；绿：三套 342 passed + 360 / tools / probing / probe_and_seed 546 passed。**改了既有断言**：火山 `quota_exceeded` 由 `retryable=False` 翻成 True |
+| P1-10 `not_seeded` 被当成数据性失败 | 成立已修（重试退避在 AI 评审第 2 轮补上） | `d2b5c790`、`76ab8729` | `registry_clock.py:39-42` 瞬时码集合、`:184-187` 补种、`:267` 重试条件；`bootstrap.py:42` 日志。第 2 轮：`registry_clock.py:44-46` `_TRANSIENT_RETRY_SECONDS`、`:62-64` 状态字段、`:279-283` 退避与「版本戳变了立刻试」 | 红：seed 持续失败 3 秒不恢复（`registry_error_code == "not_seeded"`）；第 2 轮红：0.15 秒内补种 3 次（`assert 3 <= 2`）。绿：clock + materialize + store + probe_and_seed 119 passed；第 2 轮绿：clock + materialize + probe_and_seed + store 124 passed。代价：seed 持续失败时原先每 3 秒一次写事务 + 一条 exception 日志，现在是每 30 秒一次 |
 | P1-11 ViMax 成本预估把未知 TTS 价目吞成 ¥0 | **不修** | — | 触 ViMax，用户口径：跳过 / 只记 backlog | 登记 `docs/findings-backlog.md` |
-| P1-12 360 智搜候选列表全为非 dict 时绕过结构守卫 | 成立已修 | `ab732ea4` | `search_360.py:103-105` | 红：两条新用例 `DID NOT RAISE`（`{"errno":0,"data":["boom"]}`、`{"data":{"result":["boom",1]}}` 被当成空结果成功返回）；绿：360 + dispatch + tools 158 passed |
-| P1-13 前端三处状态门控 | 成立已修 | `8a10fa7e` | `console-capabilities-panel.tsx:192` `busy`；`console-channels-panel.tsx:182` `formSession`、`:224` `busy`、`:276` / `:285` / `:395` 会话号自增 | 红：5 条新 DOM 用例（重排在探活在途时仍提交、两面板 refetch 在途时行内按钮仍可点、迟到回调关掉新表单）；绿：DOM 套件 66 passed、`tsc` exit 0 |
-| P2-14 密钥字段名守卫可绕过 | 成立已修 | `9e1fb64f` | `secrets.py:29-35` 段集合与末段集合、`:78-84`；前端镜像 `schema-form.ts:44-59` / `:101` | 红：后端 17 例、前端 1 例（`authorization` / `auth` / `bearer` / `accessToken` / `clientSecret` 都判不出是密钥）；绿：后端 276 passed、前端 90 passed、`check_i18n_keys.mjs` → `948 个叶子全活` |
-| P2-15 `reorder` 不 `_touch` / `record_probe` 抬 `registry_version` | 成立已修 | `f60a4de0` | `store.py:334-343` `_write(bump_version=…)`、`:884-904` 重排逐行 `_touch`、`:940` 起探活落库不抬戳 | 红：重排后旧 version 的 PATCH 未 409、探活触发名册重建；绿：291 passed。**改了既有断言**：`registry_version == version_before + 2` → `== version_before` |
-| P2-16 并发上限与注释矛盾 | 部分成立已修 | `80c150e7` | `schemas.py:232` `MAX_TTS_CONCURRENCY`、`:243` / `:288` 说明；`tts_bridge.py:36` / `:93-97` 钳位与告警 | 红：`test_concurrency_raised_above_the_default_tier_warns_but_is_not_capped`（档位断言全过，`len(messages) == 1` 失败）；绿：voices 30 passed、相邻 335 passed |
-| P2-17 `skill_env_exports` 只有 schema 校验、无运行时消费者 | 成立已修（文档更正） | `d3a173b4` | 原 changelog 与计划各加一段 2026-12-09 更正 | 纯文档、无行为变更（brief §5 豁免红用例）；`check_docs_convention.py` → `OK 仓库治理约定全过` |
+| P1-12 360 智搜候选列表全为非 dict 时绕过结构守卫 | 成立已修 | `f917bb28` | `search_360.py:103-105` | 红：两条新用例 `DID NOT RAISE`（`{"errno":0,"data":["boom"]}`、`{"data":{"result":["boom",1]}}` 被当成空结果成功返回）；绿：360 + dispatch + tools 158 passed |
+| P1-13 前端三处状态门控 | 成立已修 | `d4922b97` | `console-capabilities-panel.tsx:192` `busy`；`console-channels-panel.tsx:182` `formSession`、`:224` `busy`、`:276` / `:285` / `:395` 会话号自增 | 红：5 条新 DOM 用例（重排在探活在途时仍提交、两面板 refetch 在途时行内按钮仍可点、迟到回调关掉新表单）；绿：DOM 套件 66 passed、`tsc` exit 0 |
+| P2-14 密钥字段名守卫可绕过 | 成立已修 | `467b3a69` | `secrets.py:29-35` 段集合与末段集合、`:78-84`；前端镜像 `schema-form.ts:44-59` / `:101` | 红：后端 17 例、前端 1 例（`authorization` / `auth` / `bearer` / `accessToken` / `clientSecret` 都判不出是密钥）；绿：后端 276 passed、前端 90 passed、`check_i18n_keys.mjs` → `948 个叶子全活` |
+| P2-15 `reorder` 不 `_touch` / `record_probe` 抬 `registry_version` | 成立已修 | `64a742b6` | `store.py:334-343` `_write(bump_version=…)`、`:884-904` 重排逐行 `_touch`、`:940` 起探活落库不抬戳 | 红：重排后旧 version 的 PATCH 未 409、探活触发名册重建；绿：291 passed。**改了既有断言**：`registry_version == version_before + 2` → `== version_before` |
+| P2-16 并发上限与注释矛盾 | 部分成立已修 | `fcf8d933` | `schemas.py:232` `MAX_TTS_CONCURRENCY`、`:243` / `:288` 说明；`tts_bridge.py:36` / `:93-97` 钳位与告警 | 红：`test_concurrency_raised_above_the_default_tier_warns_but_is_not_capped`（档位断言全过，`len(messages) == 1` 失败）；绿：voices 30 passed、相邻 335 passed |
+| P2-17 `skill_env_exports` 只有 schema 校验、无运行时消费者 | 成立已修（文档更正） | `bc9989c1` | 原 changelog 与计划各加一段 2026-12-09 更正 | 纯文档、无行为变更（brief §5 豁免红用例）；`check_docs_convention.py` → `OK 仓库治理约定全过` |
 | P2-18 试听缓存键碰撞 | **不修** | — | 触 voice_twin，用户口径同上 | 登记 `docs/findings-backlog.md` |
-| P2-19 迁移测试与约束兜底 | 部分成立已修 | `b919c3e0` | `test_model_channel_migration.py:170` 比上索引与外键；`test_model_config_store.py:339` `integrity_conflict` | 两条新用例改前即绿（纯补覆盖），变异验证会红：摘掉映射 → `sqlite3.IntegrityError: UNIQUE constraint failed: capability_bindings.channel_id, capability_bindings.capability, capability_bindings.upstream_model`；迁移库 `DROP INDEX uq_capability_bindings_capability_priority` → 索引判不同。绿：migration + store + router 142 passed。`deerflow_pg_schema` 死配置记 backlog |
-| P2-20a 工具类协议族的渠道「探活」按钮恒 422 | 成立已修 | `f8f46d8a` | `probe.py:194` `channel_probe_families()`；`admin_model_config.py:242-244` forms 导出；`console-channels-panel.tsx:988` 条件渲染；`types.ts:147` | 红：`AttributeError: module 'app.gateway.model_config.probe' has no attribute 'channel_probe_families'`、`KeyError: 'channel_probe_families'`、DOM `expected <button data-testid="mc-channel-probe-c2"> to be null`；绿：后端 161 passed、前端 91 passed |
-| P2-20b 探活花费提示无币种 / 无格式化 | 成立已修 | `a2c5d33c` | `probe.py:54-62` / `:148` / `:179`；`adapters/probing.py:160` `_cost`、`:196`；`admin_model_config.py:229`；`console-capabilities-panel.tsx:13` / `:63-69`；`types.ts:203`；三处 i18n | 红：后端 10 例 `KeyError: 'estimated_cost_currency'`；前端 `expected '探活通过 估算花费 0.012' to contain '¥0.0120'`、`'… 1.5' to contain '$1.50'`；绿：后端 163 passed、前端 92 passed |
-| P2-20c 定价面板读失败仍渲染旧价目表 | 成立已修（取舍在 AI 评审第 1 轮调整） | `aab388b2`、`af266789`、`b08202dd` | `console-pricing-panel.tsx:495` / `:688` 去掉附加条件（初版：读失败即落错误面板）；第 1 轮改成「有数据时保留表格与未保存的修改 + 行内提示 + 停用整表保存，首次读失败才落错误面板」，模型区与媒体区同一口径，i18n 增 `pricingRefetchError`；第 2 轮把行内提示提到空态分支之前（空列表也是「有数据」），三处共用一个渲染函数 | 红：两条新 DOM 用例（真实 react-query + `refetchQueries()` 触发重读失败）`expected null not to be null`；第 1 轮红 2 条（`2 failed \| 26 passed`）、改后 `28 passed (28)`；第 2 轮红 1 条（`expected null not to be null`）、改后 `29 passed (29)`、相邻 console 套件 167 passed |
+| P2-19 迁移测试与约束兜底 | 部分成立已修 | `aa32c61f` | `test_model_channel_migration.py:170` 比上索引与外键；`test_model_config_store.py:339` `integrity_conflict` | 两条新用例改前即绿（纯补覆盖），变异验证会红：摘掉映射 → `sqlite3.IntegrityError: UNIQUE constraint failed: capability_bindings.channel_id, capability_bindings.capability, capability_bindings.upstream_model`；迁移库 `DROP INDEX uq_capability_bindings_capability_priority` → 索引判不同。绿：migration + store + router 142 passed。`deerflow_pg_schema` 死配置记 backlog |
+| P2-20a 工具类协议族的渠道「探活」按钮恒 422 | 成立已修 | `6d226d58` | `probe.py:194` `channel_probe_families()`；`admin_model_config.py:242-244` forms 导出；`console-channels-panel.tsx:988` 条件渲染；`types.ts:147` | 红：`AttributeError: module 'app.gateway.model_config.probe' has no attribute 'channel_probe_families'`、`KeyError: 'channel_probe_families'`、DOM `expected <button data-testid="mc-channel-probe-c2"> to be null`；绿：后端 161 passed、前端 91 passed |
+| P2-20b 探活花费提示无币种 / 无格式化 | 成立已修 | `b1a660ab` | `probe.py:54-62` / `:148` / `:179`；`adapters/probing.py:160` `_cost`、`:196`；`admin_model_config.py:229`；`console-capabilities-panel.tsx:13` / `:63-69`；`types.ts:203`；三处 i18n | 红：后端 10 例 `KeyError: 'estimated_cost_currency'`；前端 `expected '探活通过 估算花费 0.012' to contain '¥0.0120'`、`'… 1.5' to contain '$1.50'`；绿：后端 163 passed、前端 92 passed |
+| P2-20c 定价面板读失败仍渲染旧价目表 | 成立已修（取舍在 AI 评审第 1 轮调整） | `f6c498fb`、`a8a77b6f`、`dfce9cab` | `console-pricing-panel.tsx:495` / `:688` 去掉附加条件（初版：读失败即落错误面板）；第 1 轮改成「有数据时保留表格与未保存的修改 + 行内提示 + 停用整表保存，首次读失败才落错误面板」，模型区与媒体区同一口径，i18n 增 `pricingRefetchError`；第 2 轮把行内提示提到空态分支之前（空列表也是「有数据」），三处共用一个渲染函数 | 红：两条新 DOM 用例（真实 react-query + `refetchQueries()` 触发重读失败）`expected null not to be null`；第 1 轮红 2 条（`2 failed \| 26 passed`）、改后 `28 passed (28)`；第 2 轮红 1 条（`expected null not to be null`）、改后 `29 passed (29)`、相邻 console 套件 167 passed |
 
 ## 不修与部分成立的依据
 
@@ -47,10 +47,10 @@
 
 | 严重度 | 位置 | 问题 | 处置 | commit |
 |---|---|---|---|---|
-| medium | `console-pricing-panel.tsx` 模型区 | 编辑中后台重读失败（react-query 保留旧 data、只置 error）时错误面板替换表单，丢未保存的修改 | 已修 | `af266789` |
-| medium | `console-pricing-panel.tsx` 媒体区 | 同上 | 已修（同笔） | `af266789` |
-| low | `adapters/ws.py:36` | 文本帧按字符累计，中文这类多字节内容被低估 3~4 倍 | 已修：按 UTF-8 字节累计 | `2ce9022d` |
-| low | `adapters/base.py` `_read_sse` | `aiter_lines()` 要收齐一整行才交出，没有换行的流在行缓冲里无限增长、绕过累计上限 | 已修：`aiter_bytes()` 逐块累计原始字节并自行切行 | `ac462de9` |
+| medium | `console-pricing-panel.tsx` 模型区 | 编辑中后台重读失败（react-query 保留旧 data、只置 error）时错误面板替换表单，丢未保存的修改 | 已修 | `a8a77b6f` |
+| medium | `console-pricing-panel.tsx` 媒体区 | 同上 | 已修（同笔） | `a8a77b6f` |
+| low | `adapters/ws.py:36` | 文本帧按字符累计，中文这类多字节内容被低估 3~4 倍 | 已修：按 UTF-8 字节累计 | `45b77d21` |
+| low | `adapters/base.py` `_read_sse` | `aiter_lines()` 要收齐一整行才交出，没有换行的流在行缓冲里无限增长、绕过累计上限 | 已修：`aiter_bytes()` 逐块累计原始字节并自行切行 | `54009bf2` |
 
 两条 medium 合并成一笔 commit：同一处缺陷在两个区块的同一修法，拆开会让中间态只修一半。
 
@@ -58,8 +58,8 @@
 
 | 严重度 | 位置 | 问题 | 处置 | commit |
 |---|---|---|---|---|
-| medium | `registry_clock.py:42` | `not_seeded` 归为瞬态后，seed 每次都失败（确定性故障）时每 3 秒跑一遍「物化 + 整个 seed 写事务 + 再物化」，没有退避 | 已修：版本戳没变时按 30 秒退避，版本戳变了立刻试；启动失败后首轮仍立刻重试一次 | `9cecb726` |
-| low | `console-pricing-panel.tsx` 媒体区 | 重读失败的行内提示挂在「有行」分支之后，缓存里是空列表时会被空态吞掉 | 已修：提示提到空态分支之前 | `b08202dd` |
+| medium | `registry_clock.py:42` | `not_seeded` 归为瞬态后，seed 每次都失败（确定性故障）时每 3 秒跑一遍「物化 + 整个 seed 写事务 + 再物化」，没有退避 | 已修：版本戳没变时按 30 秒退避，版本戳变了立刻试；启动失败后首轮仍立刻重试一次 | `76ab8729` |
+| low | `console-pricing-panel.tsx` 媒体区 | 重读失败的行内提示挂在「有行」分支之后，缓存里是空列表时会被空态吞掉 | 已修：提示提到空态分支之前 | `dfce9cab` |
 | low | `schema-form.ts:52-53` / `secrets.py:29` | `authorization` 段命中会误伤 `authorization_url` / `authorization_endpoint` | 不修（仓库现有渠道配置里没有这类字段）→ backlog | — |
 | low | `adapters/base.py` `_read_sse` | 没有换行的超长流里 `pending += …` + 全文扫行尾是 O(n²) | 不修（被 100 MB 上限兜住，只有坏上游会触发；纯性能改动写不出会红的用例）→ backlog | — |
 | low | `console-capabilities-panel.tsx:192-198` | `busy` 含 `bindingsQuery.isFetching`，窗口聚焦触发的后台重取会让行内按钮周期性禁用 | 不修（闪断，代价是 P1-13 要防的「按旧数据发写请求」）→ backlog | — |
@@ -70,7 +70,7 @@
 
 | 严重度 | 位置 | 问题 | 处置 | commit |
 |---|---|---|---|---|
-| medium | `adapters/base.py:357` | 没有换行的超长流里每来一块就把整段行缓冲复制并重扫一遍（O(n²)），同步 CPU 卡住事件循环（第 2 轮同一问题报 low，当时记 backlog） | 已修：攒片段、只在新解码的那一段里找换行、遇到换行才 join 一次 | `c8522041` |
+| medium | `adapters/base.py:357` | 没有换行的超长流里每来一块就把整段行缓冲复制并重扫一遍（O(n²)），同步 CPU 卡住事件循环（第 2 轮同一问题报 low，当时记 backlog） | 已修：攒片段、只在新解码的那一段里找换行、遇到换行才 join 一次 | `e11127d8` |
 | medium | `adapters/base.py:368` | 内层 `except (httpx.TimeoutException, TimeoutError)` 会捕获外层 `asyncio.timeout` 的 `TimeoutError`，整体预算超时被报成单次读超时、外层分支成死代码 | 不成立（依据见下） | — |
 | medium | `console-capabilities-panel.tsx:400` | 探活链 `await` 之后才读 `draft.systemDefault`，链在途时表单被另开一张草稿替换，会按另一张草稿的默认位提交 | 不成立（依据见下） | — |
 | low | `tts_bridge.py:96-104` | 并发档位高于默认档位时，每次合成调用都打一条 WARNING（一段视频几十个小节就刷几十条） | 不修（评审建议的 `%s` 参数化已是现状）→ backlog | — |
@@ -96,10 +96,21 @@
 
 第 4 轮时 PR 侧 CI 全绿：quick-checks / perf-budgets / lint-frontend / frontend-unit-tests / backend-unit-tests（4m15s）/ e2e-tests（11m18s）/ review（9m58s）。
 
+第 5 轮 4 条（全部 low：maintainability ×3、bug ×1），已过 3 轮上限，同样全部登记、不改代码。逐条处置见 PR 评论 `#issuecomment-7554179591`；两条复现项在 backlog 条目上标注再次提出，两条新增：
+
+| 严重度 | 位置 | 问题 | 处置 |
+|---|---|---|---|
+| low | `console-channels-panel.tsx:988-990` | `formsQuery` 失败 / 未加载时探活按钮消失（第 4 轮已登记） | 不修 → backlog（标注再次提出；这轮给的 `(formsQuery.isError || …)` 是空操作——`isError` 时组件在 `:486-504` 提前 return，按钮的渲染条件走不到，未加载窗口里 `isError` 又是 false） |
+| low | `console-pricing-panel.tsx:104-108` | 名册错误横幅与 `refetchErrorBanner` 重复（第 3、4 轮已登记） | 不修 → backlog（标注再次提出） |
+| low | `console-pricing-panel.tsx:115-122` | 重读失败后的重试按钮在重试在途时仍可点（`error` 保留到下一次成功），连点会触发多次 refetch | 不修 → backlog（新增） |
+| low | `console-capabilities-panel.tsx:66-69` | `probePassedMessage` 的 `cost` 形参只是把 `formatCost(...)` 的结果再套进模板，间接层没有意义 | 不修 → backlog（新增） |
+
+第 5 轮无 `high`、无 `medium`，PR 侧 CI 全绿：quick-checks（52s）/ perf-budgets（1m3s）/ lint-frontend（1m36s）/ frontend-unit-tests（2m47s）/ backend-unit-tests（4m39s）/ e2e-tests（12m13s）/ review（3m16s）→ 按 AGENTS.md `gh pr merge --rebase` 合入。
+
 ## 文档更正（brief §5）
 
-- 原 changelog「与计划的偏差」与计划验证清单里的「两个管理员并发保存 → 第二个 409」各加一段 2026-12-09 更正（`06a2c973`）：本批用例是先后发两次带同一份旧 `version` 的 PATCH，只对顺序保存成立；真并发当时两边都 200，已由 P0-1 修成条件更新。
-- `skill_env_exports`：计划与原 changelog 各加一段「只有 schema 校验、运行时无消费方」（`d3a173b4`）。
+- 原 changelog「与计划的偏差」与计划验证清单里的「两个管理员并发保存 → 第二个 409」各加一段 2026-12-09 更正（`08d15090`）：本批用例是先后发两次带同一份旧 `version` 的 PATCH，只对顺序保存成立；真并发当时两边都 200，已由 P0-1 修成条件更新。
+- `skill_env_exports`：计划与原 changelog 各加一段「只有 schema 校验、运行时无消费方」（`bc9989c1`）。
 - P1-7 的语义落点：前端渠道面板注释（`console-channels-panel.tsx:342`）与实现一致；`backend/AGENTS.md` 没有相关表述，无需改。
 
 ## 需要知情的取舍
@@ -109,14 +120,14 @@
 - **P2-16**：见上——真把档位调过上游限流的管理员只会拿到一条日志 + 表单提示，不会被 422 拦住。
 - **P2-20a**：隐藏而非禁用，且 `channel_probe_families` 设为必填字段。滚动发布期间（新前端 + 旧后端）所有渠道的探活按钮都不渲染，直到后端升级；本地无法验证线上是否已有这类窗口。
 - **P2-20b**：按 brief 用 `formatCost` 而非 `formatUsageCost`（后者对 <0.0001 显示 `<¥0.0001`）。代价是单价极低时显示 `¥0.0000`（现有价目 0.12 元 / 千字符 → ¥0.0001，不会触发）；旧后端没给币种时只格式化数字、不加符号。
-- **P2-20c**：初版（`aab388b2`）是错误优先——读失败即用错误面板替换表格。AI 评审第 1 轮指出它在编辑中会丢未保存的修改，改成现在的口径（`af266789`）：有数据时保留表格与表单、显示行内提示、整表保存停用，重试成功后恢复；只有首次读失败才落错误面板。代价是后台重读失败期间仍显示旧价目——所以整表保存被停用，不让它把可能过期的数据写回去；媒体区的行级 PATCH / DELETE 仍按行提交，没有一并停用。
+- **P2-20c**：初版（`f6c498fb`）是错误优先——读失败即用错误面板替换表格。AI 评审第 1 轮指出它在编辑中会丢未保存的修改，改成现在的口径（`a8a77b6f`）：有数据时保留表格与表单、显示行内提示、整表保存停用，重试成功后恢复；只有首次读失败才落错误面板。代价是后台重读失败期间仍显示旧价目——所以整表保存被停用，不让它把可能过期的数据写回去；媒体区的行级 PATCH / DELETE 仍按行提交，没有一并停用。
 - **P2-19**：纯补覆盖那笔 commit 用 `test(model-config):` 而非 brief 字面的 `fix(model-config):`——它不改任何实现，按 AGENTS.md 的 type 语义是 test。
 - **P1-10 退避**（第 2 轮）：版本戳没变时瞬态失败按 30 秒退避。代价是恢复最多晚 30 秒被发现（库从不可用恢复、seed 不再冲突而版本戳没动）；有人写库抬了版本戳则立刻试。启动失败后首轮仍立刻重试一次，不让「启动时库抖了一下」等 30 秒。
 - **第 3 轮 SSE 行缓冲**：纯性能改动、行为不变，所以红用例只能断言复杂度——`test_one_very_long_line_is_buffered_in_linear_time` 用 8000 块 × 8 KB 的单行量墙钟：旧实现 8.5~8.8 秒、新实现 0.65 秒，阈值取 4 秒（两侧各留 2 倍以上余量）。代价是它是墙钟断言，机器极慢或并行负载很重时理论上可能误报；绿态只占 0.65 秒、不做真实等待，没有标 `slow`。
 
 ## 范围外发现
 
-22 条已登记 `docs/findings-backlog.md`（`78eed845` 10 条 + AI 评审第 2 轮 5 条 low + 第 3 轮 2 条 low + 第 4 轮 4 条新 low + 本地全量跑测暴露的 1 条测试隔离问题；第 2 轮那条 `_read_sse` O(n²) 已在第 3 轮修掉，条目标了 `[x]`），按 brief 不顺手改：ViMax 成本预估、声音分身试听缓存、`deerflow_pg_schema` 死配置、`skill_env_exports` 的界面文案与沙箱注释、探活审计行缺币种列、其余面板卸载后丢 toast 的写操作、回退目标未校验渠道启用、TTS WebSocket `finish` 限流码、密钥名守卫对 `OAuth` 这类以 auth 结尾的误伤、泛化的 `integrity_conflict`；第 2 轮：`authorization_url` 误伤、`_read_sse` 的 O(n²) 拼接（已修）、行内按钮周期性禁用、分发层兜底一律可降级、`_claim_version` 与 `_touch` 的隐式耦合；第 3 轮：并发档位告警每次合成都打、名册错误横幅 JSX 重复；第 4 轮：`CredentialPatch` 的显式 null、凭据 `onSuccess` 清空草稿、表单元数据未返回时探活按钮消失、helper 夹在 hook 调用之间；测试隔离：`test_empty_environment_does_not_warn` 依赖同进程里先跑过哪些测试（`app/gateway/app.py:58` import 时 `logging.basicConfig(level=INFO)`）。
+24 条已登记 `docs/findings-backlog.md`（`005aea64` 10 条 + AI 评审第 2 轮 5 条 low + 第 3 轮 2 条 low + 第 4 轮 4 条新 low + 第 5 轮 2 条新 low + 本地全量跑测暴露的 1 条测试隔离问题；第 2 轮那条 `_read_sse` O(n²) 已在第 3 轮修掉，条目标了 `[x]`），按 brief 不顺手改：ViMax 成本预估、声音分身试听缓存、`deerflow_pg_schema` 死配置、`skill_env_exports` 的界面文案与沙箱注释、探活审计行缺币种列、其余面板卸载后丢 toast 的写操作、回退目标未校验渠道启用、TTS WebSocket `finish` 限流码、密钥名守卫对 `OAuth` 这类以 auth 结尾的误伤、泛化的 `integrity_conflict`；第 2 轮：`authorization_url` 误伤、`_read_sse` 的 O(n²) 拼接（已修）、行内按钮周期性禁用、分发层兜底一律可降级、`_claim_version` 与 `_touch` 的隐式耦合；第 3 轮：并发档位告警每次合成都打、名册错误横幅 JSX 重复；第 4 轮：`CredentialPatch` 的显式 null、凭据 `onSuccess` 清空草稿、表单元数据未返回时探活按钮消失、helper 夹在 hook 调用之间；第 5 轮：重读失败横幅的重试按钮在途不禁用、`probePassedMessage` 的 `cost` 间接层；测试隔离：`test_empty_environment_does_not_warn` 依赖同进程里先跑过哪些测试（`app/gateway/app.py:58` import 时 `logging.basicConfig(level=INFO)`）。
 
 ## 验收记录
 
