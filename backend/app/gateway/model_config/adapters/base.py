@@ -25,6 +25,9 @@ if TYPE_CHECKING:
 #: 测试钩子：换成 ``httpx.MockTransport`` 就不必打真实上游（与 ``probe.py`` 同一手法）。
 _transport: httpx.AsyncBaseTransport | None = None
 
+#: 整段流式响应体的上限。上游单会话最长 30 分钟的 24 kHz、16 位、单声道音频约 86 MB，再大的响应不是正常音频
+MAX_STREAM_BYTES = 100 * 1024 * 1024
+
 
 class AdapterError(Exception):
     """adapter 调用失败。``status_code`` 是上游的 HTTP 状态（超时 / 传输层失败时是网关侧的等效码）。"""
@@ -251,7 +254,14 @@ class Adapter:
                     if response.is_error:
                         await response.aread()
                         raise self._http_error(response)
-                    chunks = [chunk async for chunk in response.aiter_bytes()]
+                    chunks = []
+                    received = 0
+                    async for chunk in response.aiter_bytes():
+                        received += len(chunk)
+                        if received > MAX_STREAM_BYTES:
+                            # 上游异常（比如停不下来的流）：不把它整段读进内存
+                            raise AdapterError(f"上游的流式响应超过 {MAX_STREAM_BYTES // 1024 // 1024} MB，不是正常的音频：已中止读取。", status_code=502, retryable=True)
+                        chunks.append(chunk)
                     return b"".join(chunks), response.headers.get("content-type", "")
         except AdapterError:
             raise
