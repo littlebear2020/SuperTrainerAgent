@@ -328,14 +328,14 @@
 
 批次 4：豆包新增能力 + 收尾
 
-- [ ] `model_config/adapters/search_volcengine.py`（`POST https://open.feedcoopapi.com/search_api/web_search`，`Authorization: Bearer <豆包搜索独立 Key>`；`Query` ≤100 字、`Count` ≤50、10 QPS、0.020 元/次）
-- [ ] `model_config/adapters/fetch_volcengine.py`（`POST https://open.feedcoopapi.com/search_api/fetch`，同上 Bearer；单 URL、返回 `ContentText` 纯文本 ≤50000 字符、不执行 JS、0.003 元/次）
-- [ ] `model_config/adapters/asr_volcengine.py`（`wss://openspeech.bytedance.com/api/v3/speech-to-text/realtime`，仅 `X-Api-Key`，音频 Base64 分包 20–100ms，段级时间戳）
-- [ ] **不接**方舟内置联网搜索（复用 Ark Key 但由模型自主决定、额外收工具费），记 backlog
-- [ ] **不接**录音文件识别 submit/query 异步版（`audio.url` 必须公网可达，本仓文件在工作区），记 backlog
-- [ ] changelog（含付费真调的花费记录）
-- [ ] 沙箱宿主密钥白名单补 `ASR_360_API_KEY`（`backend/packages/harness/deerflow/sandbox/tools.py` 的 `_ALLOWED_HOST_SKILL_SECRET_NAMES` 一行；差集核对增补）
-- [ ] 文档：`backend/docs/BACKEND_MODULE_NOTES.md`（清单原文写 `docs/…`，实际路径在 `backend/docs/`）补 model_config 模块；`backend/AGENTS.md` 的 TTS 红线文案更新；`docs/findings-backlog.md` 登记越界项（vimax 渠道音色、`websockets` 显式声明依赖等）
+- [x] `model_config/adapters/search_volcengine.py`（`POST https://open.feedcoopapi.com/search_api/web_search`，`Authorization: Bearer <豆包搜索独立 Key>`；`Query` ≤100 字、`Count` ≤50、10 QPS、0.020 元/次）（批次 4，2026-12-09）——回空列表是空结果、不换绑定；搜索词超 100 字符在发请求之前拦下并交给下一条绑定
+- [x] `model_config/adapters/fetch_volcengine.py`（`POST https://open.feedcoopapi.com/search_api/fetch`，同上 Bearer；单 URL、返回 `ContentText` 纯文本 ≤50000 字符、不执行 JS、0.003 元/次）（批次 4，2026-12-09）——接口错误 / 目标网页状态码 / 空正文三种结果分开看
+- [x] `model_config/adapters/asr_volcengine.py`（`wss://openspeech.bytedance.com/api/v3/speech-to-text/realtime`，仅 `X-Api-Key`，音频 Base64 分包 20–100ms，段级时间戳）（批次 4，2026-12-09）——分包取上限 100 毫秒；时间戳默认按句，字级是绑定参数且没有实测过；默认按音频时钟发包、上限 15 分钟；没有真连过上游
+- [x] **不接**方舟内置联网搜索（复用 Ark Key 但由模型自主决定、额外收工具费），记 backlog（已记 backlog，2026-12-09）
+- [x] **不接**录音文件识别 submit/query 异步版（`audio.url` 必须公网可达，本仓文件在工作区），记 backlog（已记 backlog，2026-12-09）
+- [x] changelog（含付费真调的花费记录）——批次 4 节已写；付费真调 0 笔（本机没有豆包凭据，live 用例 opt-in、未执行）
+- [x] 沙箱宿主密钥白名单补 `ASR_360_API_KEY`（`backend/packages/harness/deerflow/sandbox/tools.py` 的 `_ALLOWED_HOST_SKILL_SECRET_NAMES` 一行；差集核对增补）（批次 4，2026-12-09）
+- [x] 文档：`backend/docs/BACKEND_MODULE_NOTES.md`（清单原文写 `docs/…`，实际路径在 `backend/docs/`）补 model_config 模块；`backend/AGENTS.md` 的 TTS 红线文案更新；`docs/findings-backlog.md` 登记越界项（vimax 渠道音色、`websockets` 显式声明依赖等）（批次 4，2026-12-09；`backend/AGENTS.md` 的 TTS 红线文案已在批次 2 更新）
 
 **执行边界**
 
@@ -366,7 +366,7 @@
 - [x] 音色准入：渠道音色不被 `visible_doubao_voice_ids()` 判为「不在目录」；`preset:` / `edge:` / 裸 Neural id 仍抛 `RETIRED_VOICE_ERROR`（批次 2，2026-12-09）
 - [x] 视频链计价归因：doubao / qihu 音色命中对应渠道价目；未知音色显式 unpriced，**不落** `edge` 兜底桶冒充真实渠道（批次 2，2026-12-09）
 - [x] `_tts_concurrency`：渠道音色不落 5（按渠道限流档位取值）；带冒号与不带冒号两种前缀写法都能被 `_tts_concurrency` 与 `_cost_resolve_prices` 同时匹配（批次 2，2026-12-09）
-- [ ] adapter：每个协议族的请求构造与响应解析（mock + 录制的响应样本）——**部分完成（2026-12-09）**：360 的四个协议族已覆盖（`backend/tests/test_model_config_adapters_360.py`）；DeepSeek 的五个协议族已覆盖（`backend/tests/test_model_config_adapters_deepseek.py`，批次 3）；豆包的随批次 4
+- [x] adapter：每个协议族的请求构造与响应解析（mock + 录制的响应样本）——**部分完成（2026-12-09）**：360 的四个协议族已覆盖（`backend/tests/test_model_config_adapters_360.py`）；DeepSeek 的五个协议族已覆盖（`backend/tests/test_model_config_adapters_deepseek.py`，批次 3）；豆包的三个协议族已覆盖（`backend/tests/test_model_config_adapters_volcengine.py`，批次 4；WebSocket 是打桩的，没有真连过上游）
 - [x] 前端：面板渲染、表单 schema 驱动、仅管理员可见、CSRF 头
 
 行为级：
@@ -378,7 +378,7 @@
 - [x] 停用被 `summarization.model_name` / `mode_defaults` 引用的模型 → 拒绝并给出引用点
 - [ ] 音色端到端：新增渠道 + 上架音色后，用户侧选择器可见、可作默认音色、合成走通（`RUN_LIVE=1`，最小 1 帧）——**部分完成（2026-12-09）**：进程内桩 adapter 下「写库 → 名册时钟周期 → 选择器可见 → 作默认 → 合成走通」已落并默认运行（`backend/tests/test_model_config_voices.py`）；真实合成未执行——本机没有 360 凭据
 - [x] 两个管理员并发保存 → 第二个 409
-- [ ] 八能力各一条真实调用断言：六种热生效能力（LLM / TTS / ASR / OCR / 搜索 / 抓取）在网关进程内直接断言（`RUN_LIVE=1`，最小付费，记录花费）；生图 / 生视频按 AGENTS.md 允许的形态——保存后断言「待重启」标记与 provider registry 落盘，真实生成调用列为「生效验证（部署侧）」条目，不在本计划内伪装成已验。完成定义维持「八能力」，其中两条以重启生效断言计。——**部分完成（2026-12-09）**：360 的 TTS / ASR / 搜索 / 抓取四项已在 `httpx.MockTransport` 上断言请求与解析（批次 2）；DeepSeek 的五项（含文档识别）同（批次 3），opt-in 用例 `backend/tests/test_model_config_live_deepseek.py` 已写好未执行；豆包三项随批次 4
+- [ ] 八能力各一条真实调用断言：六种热生效能力（LLM / TTS / ASR / OCR / 搜索 / 抓取）在网关进程内直接断言（`RUN_LIVE=1`，最小付费，记录花费）；生图 / 生视频按 AGENTS.md 允许的形态——保存后断言「待重启」标记与 provider registry 落盘，真实生成调用列为「生效验证（部署侧）」条目，不在本计划内伪装成已验。完成定义维持「八能力」，其中两条以重启生效断言计。——**部分完成（2026-12-09）**：360 的 TTS / ASR / 搜索 / 抓取四项已在 `httpx.MockTransport` 上断言请求与解析（批次 2）；DeepSeek 的五项（含文档识别）同（批次 3），opt-in 用例 `backend/tests/test_model_config_live_deepseek.py` 已写好未执行；豆包三项同（批次 4），opt-in 用例 `backend/tests/test_model_config_live_volcengine.py` 已写好未执行。**所有批次的付费 live 都没有执行**（本机没有任何可用密钥），待部署侧补跑
 - [x] `MODEL_REGISTRY_SOURCE=yaml` 时：名册 = yaml、搜索/抓取回到 DDG+Jina、ASR/OCR 工具不挂载（批次 2，2026-12-09）
 
 **风险与回滚**

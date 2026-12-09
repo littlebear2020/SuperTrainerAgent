@@ -88,6 +88,38 @@ voice_twin/
 
 - `create_chat_model(name, thinking_enabled)` 反射实例化；`thinking_enabled` + per-model `when_thinking_enabled` 覆盖；vLLM 风格 `chat_template_kwargs.enable_thinking` 与旧 `thinking` 别名归一；`supports_vision` 旗标；`$` 前缀值走环境变量；缺 provider 模块时给可操作安装提示。
 - **vLLM Provider**（`models/vllm_provider.py`）：`VllmChatModel` 继承 `langchain_openai:ChatOpenAI`，保留 vLLM 非标 `reasoning` 字段（full/delta/tool-call 轮次）。
+- **名册 overlay 与绑定级回退**（2026-12，管理员端模型配置）：`AppConfig.models` 上叠 `config/registry_overlay.py` 的库内名册；`create_chat_model` 构造出的对话模型包一层回退 wrapper——产生输出之前出错时换到绑定的 `fallback_binding_id` 试一次（只有这一行钩子）。`MODEL_REGISTRY_SOURCE=yaml` 时 overlay 不生效。全貌见下文「Model Config」。
+
+## Model Config（管理员端「八能力多渠道模型配置」，`app/gateway/model_config/`）
+
+管理员在控制台里管理模型渠道 / 渠道凭据 / 能力绑定（对话、生图、生视频、语音合成、语音识别、文档识别、搜索、抓取），运行时名册取自库。来历、五轮评审修订与各批次的决定见 `docs/changelog/changelog-2026-12-08-model-config.md` 与 `docs/plans/` 下的 `2026-12-08-model-config-plan.md`（执行期间在 `pending/`）。
+
+**数据与写入口**：
+
+- 持久化 `packages/harness/deerflow/persistence/model_channel/`（渠道 / 凭据 / 绑定 + 审计 / baseline / 版本戳，迁移 `s2b3c4d5e6f7`）；`store.py` 每次写入给 `registry_version` 原子 +1、PATCH / DELETE 乐观锁（409 `version_conflict`）、不提供硬删（DELETE = 停用）、系统默认强制 `models[0]`。
+- `secrets.py`：凭据只存 env 变量名或 AES-GCM 密文（`CREDENTIAL_ENCRYPTION_KEY`）；读视图没有 `secret_enc`；参数 / 渠道配置里出现密钥样的字段名直接拒绝写入。
+- `schemas.py`：能力 / 协议族 / 预设的枚举与 `COMBOS`（可建组合，带价目键 `pricing_provider`、是否标签型 `model_is_label`、给管理员看的说明）；`form_schemas()` 导出 JSON Schema 给前端渲染表单。**新增协议族 = adapter + `COMBOS` 一条 + `PROBED_FAMILIES` 一处**，漏登记由 `test_model_config_probing.py` 守着。
+- 管理员 API `app/gateway/routers/admin_model_config.py`（`/api/admin/model-channels`、`/api/admin/capability-bindings`、`/api/admin/model-config/{forms,registry,audit}`）：router 级 `require_admin`，422 不回显输入。
+- 探针 `probe.py` + `adapters/probing.py`：对话族有 `connect`（不出钱的只读端点）与 `generate` 两档；工具类协议只有「真实调用」一档（最小调用，**不写** `external_api_calls`，写审计表 + 日志），10 秒冷却在进程内、每日上限按审计表计。`openspeech_tts` 不登记探针（它包裹的火山客户端自己写账本）。
+
+**运行时物化**（名册从「只读 yaml」变成「读库」）：
+
+- `bootstrap.py` 首启把 `config.yaml` 的名册 seed 进库（幂等，失败不阻断启动）；`materialize.py` 把库里的绑定搭成快照——对话模型名册 + `capability_targets`（启用的工具类绑定按优先级排好的分发目标，含解密后的凭据）；`registry_clock.py` 在 lifespan `yield` 之前 await 第一份快照，之后每 3 秒对一次版本戳；构建失败显式降级到 yaml 基线（`yaml-degraded`），不让启动失败。`MODEL_REGISTRY_SOURCE=yaml` 是回滚开关。
+- `dispatch.py`：一次调用按绑定优先级最多试 2 条，`AdapterError.retryable` 决定换不换下一条绑定；每次尝试写一行 `external_api_calls`（`EmptyResult` 记成功并标 `empty`，带计费用量）。**语音合成不走分发**——音色属于渠道，选了音色即选了渠道（`tts_bridge.py`）。
+- `tools.py`：搜索 / 抓取 / 识别 / 文档识别挂成 agent 工具；`yaml` 模式下不挂。成本账本的媒体类型在 `app/gateway/_shared/media_constants.py`（`method` → `media_type`）。
+
+**adapter**（`adapters/`；登记处 `registry.py`：协议族 × 预设 → 实现，公共底座 `base.py`）：
+
+- 360：`search_360` / `fetch_360` / `tts_360` / `asr_360`。
+- DeepSeek：`search_deepseek` / `fetch_deepseek` / `ocr_deepseek` / `tts_deepseek` / `asr_deepseek`，共用 `deepseek_base.py`。
+- 豆包：`search_volcengine` / `fetch_volcengine`（共用 `volcengine_base.py`，搜索控制台的 Bearer Key）、`asr_volcengine`（WebSocket realtime，语音控制台的 `X-Api-Key`，默认按音频时钟发包——一段录音要等满全长，上限 15 分钟）。
+- 共用件：`ws.py`（WebSocket 连接 / 拼地址 / 异常归一，按需 import `websockets`——它只是 `uv.lock` 里的传递依赖，没装时报「网关里没有安装 websockets」）、`media.py`（WAV 头解析、经 ffmpeg 管道归一与转码，跑在专用线程池）；`legacy.py` 是本期不写新协议的既有实现（DuckDuckGo、Jina / InfoQuest、火山 openspeech TTS）。
+- 错误语义（写新 adapter 时照这个口径）：**`retryable=True` 的含义是「换下一条绑定」**——429 / 5xx / 超时、这条渠道自己的上限（超长搜索词、超长录音）、空结果都是；请求本身不合法、鉴权失败、缺依赖、端点配置错、参数 / 额度类的业务错误都不是。`EmptyResult` 要带上计费用量（`pages` / `duration_ms`），账本才知道这一笔花了多少。搜索回空列表是确定性答复（直接回空结果，不换绑定）；抓取 / 识别的空结果交给下一条绑定再试。
+- 长连接（WebSocket）的三条不变式：成功只认显式的结束事件（`session.closed` / `finish`），连接先断就是失败；`except Exception` 兜底把第三方库的异常归一成 `AdapterError`（这条路径只有桥的重试环兜着），已有的 `AdapterError` 原样抛出；端点不带 scheme 时在拼地址处报配置错误。
+
+**前端**：`frontend/src/core/console/` + `frontend/src/components/workspace/console/`——「模型渠道」「能力配置」两个管理员页签。表单由后端导出的 JSON Schema 驱动（参数 schema 里只放标量与枚举，数组 / 对象表单渲染不了）；成本页的 provider 显示名在 `provider-labels.ts`，新价目键要补映射与 i18n（`provider-labels.test.ts` 守着）。
+
+**回归覆盖**：`tests/test_model_config_*.py`、`test_admin_model_config_router.py`；live 用例 `tests/test_model_config_live*.py`（`RUN_LIVE=1` 才跑）。改音色相关先读 `backend/AGENTS.md` 的 TTS 红线（静态 `CURATED_VOICES` 不动，渠道音色走合并视图、经 `tts_bridge` 合成）。
 
 ## IM Channels System (`app/channels/`)
 
