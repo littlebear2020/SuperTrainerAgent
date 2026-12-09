@@ -100,6 +100,7 @@
   - 读接口只回 `last4`、来源、更新时间；密钥字段永不回读明文或密文。
   - 未配置主密钥时禁止新建 `encrypted` 凭据并给出提示；`env` 引用不受影响。
   - 技能通道：新增「把某渠道凭据导出为技能认得的 env 名」的配置项，可注入 `QIHU_API_KEY`、`VOLCENGINE_VOICE_ACCESS_KEY`、`ASR_360_API_KEY`；界面标注「技能内供应商由技能决定」。宿主自动注入白名单目前只有前两个，第三个属于技能 `required-secrets` 通道，`ASR_360_BASE_URL` 这类非密钥变量不注入。
+    - **2026-12-09 更正（评审 P2-17）**：「可注入」不成立——这一项只做到了 schema 校验与界面配置。`skill_env_exports` 存在渠道 `extra_json` 里，写入时经 `SkillExports.parse` 校验（`store.py:_clean_extra_json`），前端据此渲染勾选项；运行时没有任何消费方：`materialize.py` 不读 `extra_json`，沙箱宿主注入（`sandbox/tools.py:_ALLOWED_HOST_SKILL_SECRET_NAMES`）取的是**网关进程 env** 里的值，与渠道凭据无关。勾上它不会让技能拿到该渠道的密钥，技能实际读到的是网关进程环境变量。
 
 - **接口与页面**
 

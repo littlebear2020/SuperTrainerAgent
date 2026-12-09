@@ -699,6 +699,7 @@ PR 先开 draft，转正式之前请一个只读的评审方按接口契约、�
   - `asr_volcengine.py`：`wss://openspeech.bytedance.com/api/v3/speech-to-text/realtime`。整段录音当成一路实时音频推给上游：建会话 → 100 毫秒一包发 base64 的原始 PCM → 关会话，收到 `session.closed` 才算完。本来就是单声道 16 位 PCM WAV（8000–48000 Hz 的七个档）的原样发，别的（mp3 / 视频 / 立体声 / 不在表里的采样率）先归一成 16 kHz。按音频时长计费（`usage.audio_duration_ms`），上游没报就按送出去那段音频的时长。时间戳默认按句（`speech_started` / `speech_stopped` 给的音频位置）。
 - **探活**：`ws_asr` 登记探针，送的也是 200 毫秒静音——会话正常收尾就算调通，按 200 毫秒估花费；审计里记的是真正连的 ws 地址。至此除了自己写账本的 `openspeech_tts`，每个 adapter 家族都有探针（有用例守着这条完整性）。
 - **沙箱宿主密钥白名单**补 `ASR_360_API_KEY`（计划「差集核对增补」的一行）：video-dl 技能声明了这个 required secret，渠道凭据可以导出成它；白名单里没有它时这项导出是死配置。
+  - **2026-12-09 更正（评审 P2-17）**：「渠道凭据可以导出成它」不成立。`skill_env_exports` 只有写入时的 schema 校验（`store.py:_clean_extra_json` → `SkillExports.parse`）和前端勾选项，运行时没有消费方：沙箱宿主注入取的是网关进程 env 里的值，与渠道凭据无关。勾上它不改变技能能读到的密钥；白名单补不补 `ASR_360_API_KEY` 只影响网关进程已有该变量时 video-dl 能否拿到它。
 - **前端**：成本页的 provider 显示名补三个键（豆包搜索 / 豆包网页解析 / 豆包实时识别）。表单是 schema 驱动的，新预设、新组合、新参数不用改前端代码。
 - **opt-in live 用例**：`tests/test_model_config_live_volcengine.py`（`RUN_LIVE=1` + 两把 Key 的 env 名）——2026-12-09 已执行：实时识别 3 条 `passed`；搜索 / 网页解析 2 条因 Key 被上游在鉴权层拒掉（`700901 invalid api key`）未实测，见「验收记录」的「付费 live 补跑」。
 - **文档**：`backend/docs/BACKEND_MODULE_NOTES.md` 补 model_config 模块（计划清单原文写 `docs/…`，实际路径在 `backend/docs/`）。
