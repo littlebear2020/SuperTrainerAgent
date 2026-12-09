@@ -336,6 +336,26 @@ async def test_llm_name_and_model_unique_across_channels(store: ModelConfigStore
 
 
 @pytest.mark.asyncio
+async def test_a_database_constraint_violation_becomes_an_integrity_conflict(store: ModelConfigStore) -> None:
+    """应用层没先查出来的唯一键冲突由库层兜住，翻成 409 ``integrity_conflict``，而不是把 ``IntegrityError`` 漏成 500。
+
+    对话模型的注册名 / model 在应用层先查过（``name_taken`` / ``model_taken``），其余能力没有这一层：
+    同渠道、同能力、同上游模型的第二条绑定只有库里的唯一约束拦得住。
+    """
+    channel = await _channel(store, "360 TTS", protocol_family="sse_tts", preset="qihu")
+    first = await store.create_binding(channel_id=channel["id"], capability="tts", name="女声 A", upstream_model="zh_female_a", params={"gender": "female"})
+    version_before = await store.registry_version()
+
+    with pytest.raises(Conflict) as exc:
+        await store.create_binding(channel_id=channel["id"], capability="tts", name="女声 A（重复）", upstream_model="zh_female_a", params={"gender": "female"})
+    assert exc.value.code == "integrity_conflict"
+    assert exc.value.status == 409
+    # 整笔回滚：第二条没留下，名册版本戳也没被抬
+    assert [b["id"] for b in await store.list_bindings("tts")] == [first["id"]]
+    assert await store.registry_version() == version_before
+
+
+@pytest.mark.asyncio
 async def test_binding_validation(store: ModelConfigStore) -> None:
     channel = await _channel(store)
     with pytest.raises(Missing):
