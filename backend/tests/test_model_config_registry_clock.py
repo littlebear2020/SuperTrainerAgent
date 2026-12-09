@@ -146,6 +146,22 @@ async def test_a_write_is_only_picked_up_by_the_poller(db, clock_app, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_a_probe_does_not_rebuild_the_roster(db, clock_app, monkeypatch: pytest.MonkeyPatch) -> None:
+    """探活只写绑定的探活三列 + 审计行，运行时名册里没有它们：一次探活不该让时钟整份重建。"""
+    monkeypatch.setattr(clock, "POLL_SECONDS", 3600.0)
+    store = ModelConfigStore(db)
+    config = await _seeded(store, {"models": [_model("m-a", "up-a")]})
+    set_app_config(config)
+    await clock.start_registry_clock(clock_app, config)
+
+    binding = (await store.list_bindings("llm"))[0]
+    await store.record_probe(channel_id=binding["channel_id"], binding_id=binding["id"], ok=True, endpoint="https://api.360.cn/v1/models", http_status=200, duration_ms=5)
+
+    assert await clock.refresh_if_stale(config) is False, "探活不抬版本戳：名册不用重建"
+    assert (await store.get_binding(binding["id"]))["probe_status"] == "pass", "结论照样落库，管理页读得到"
+
+
+@pytest.mark.asyncio
 async def test_a_write_becomes_visible_within_three_seconds_without_a_request_or_restart(db, clock_app, fast_poll: None) -> None:
     store = ModelConfigStore(db)
     config = await _seeded(store, {"models": [_model("m-a", "up-a")]})

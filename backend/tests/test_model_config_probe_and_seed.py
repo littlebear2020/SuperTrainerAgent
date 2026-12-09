@@ -231,7 +231,7 @@ async def test_record_probe_updates_binding_and_writes_audit_only(store: ModelCo
     assert len(probe_rows) == 2 and {row["http_status"] for row in probe_rows} == {200, 401}
     assert secret not in str(probe_rows)
     assert await _count("external_api_calls") == 0, "探针不写成本账本"
-    assert await store.registry_version() == version_before + 2
+    assert await store.registry_version() == version_before, "探活只写探活三列 + 审计行：不抬名册版本戳（否则每次探活都触发一次名册重建）"
 
 
 async def test_record_probe_for_channel_only(store: ModelConfigStore) -> None:

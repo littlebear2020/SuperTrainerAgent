@@ -519,6 +519,30 @@ async def test_concurrent_saves_of_the_same_version_lose_no_update(store: ModelC
     assert final["params"] == winners[0]["params"] and final["version"] == version + 1
 
 
+@pytest.mark.asyncio
+async def test_reorder_touches_every_row_so_a_stale_edit_is_rejected(store: ModelConfigStore) -> None:
+    """重排是写：每一行的 version / updated_by / updated_at 都要跟着走。
+
+    不抬版本的话，另一位管理员拿着重排前的快照来 PATCH，乐观锁认不出「这行已经被别人动过」，
+    会按旧顺序的心智模型静默改掉。
+    """
+    channel = await _channel(store)
+    a = await _llm(store, channel, "a", "up-a")
+    b = await _llm(store, channel, "b", "up-b")
+    before = {a["id"]: a["version"], b["id"]: b["version"]}
+
+    ordered = await store.reorder("llm", [b["id"], a["id"]])
+    assert [(item["id"], item["priority"]) for item in ordered] == [(b["id"], 1), (a["id"], 2)]
+    assert [(item["id"], item["version"]) for item in ordered] == [(b["id"], before[b["id"]] + 1), (a["id"], before[a["id"]] + 1)]
+    assert all(item["updated_by"] == ADMIN and item["updated_at"] for item in ordered)
+
+    with pytest.raises(Conflict) as stale:
+        await store.update_binding(a["id"], version=before[a["id"]], patch={"visible_to_users": True})
+    assert stale.value.code == "version_conflict"
+    fresh = await store.update_binding(a["id"], version=before[a["id"]] + 1, patch={"visible_to_users": True})
+    assert fresh["visible_to_users"] is True
+
+
 class _PinnedSession:
     """把 store 的会话接到一个已经读过数据的会话上：模拟「读发生在别人提交之前、写发生在之后」。"""
 
