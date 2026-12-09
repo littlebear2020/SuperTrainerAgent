@@ -303,6 +303,50 @@ describe("高级参数 JSON 区", () => {
       expect(isSecretLikeKey(key), key).toBe(false);
     }
   });
+
+  it("isSecretLikeKey 与后端 secrets 同口径：鉴权头名当键名也算密钥、驼峰写法按段切", () => {
+    for (const key of [
+      "authorization",
+      "Authorization",
+      "x_authorization",
+      "proxy-authorization",
+      "bearer",
+      "bearer_token",
+      "auth",
+      "x_auth",
+      "basic_auth",
+      "proxy_auth",
+      "accessToken",
+      "refreshToken",
+      "authToken",
+      "apiKey",
+      "xApiKey",
+      "APIKey",
+      "clientSecret",
+      "privateKey",
+      "signingPrivateKey",
+    ]) {
+      expect(isSecretLikeKey(key), key).toBe(true);
+    }
+    // 驼峰切段不改变预算 / 计数类参数的判定；auth_header_name 是鉴权头名（渠道配置里的合法键），不是密钥
+    for (const key of [
+      "maxTokens",
+      "topP",
+      "inputTokens",
+      "tokenBudget",
+      "displayName",
+      "baseUrl",
+      "monkey",
+      "keyframe",
+      "hotKeyboard",
+      "auth_header_name",
+      "auth_style",
+      "authHeaderName",
+      "",
+    ]) {
+      expect(isSecretLikeKey(key), key).toBe(false);
+    }
+  });
 });
 
 const FORMS: ModelConfigForms = {

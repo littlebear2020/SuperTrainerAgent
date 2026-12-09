@@ -37,8 +37,8 @@ export interface SchemaField {
 }
 
 /**
- * 后端 `secrets._SECRET_SEGMENTS` / `_SECRET_LAST_SEGMENT` 的镜像：段集合与分段规则（下划线、连字符）
- * 都必须一致，改一处要同步另一处。
+ * 后端 `secrets._SECRET_SEGMENTS` / `_SECRET_LAST_SEGMENTS` 与切段规则的镜像：段集合、分段规则（下划线、连字符、
+ * 驼峰边界）都必须一致，改一处要同步另一处。
  * 前端比后端严，管理员会遇到「表单不让填、后端其实收」；比后端松，则提交后才被 422 拒绝。
  */
 const SECRET_SEGMENTS = new Set([
@@ -49,9 +49,14 @@ const SECRET_SEGMENTS = new Set([
   "passwd",
   "credential",
   "credentials",
+  "authorization",
+  "bearer",
 ]);
-/** `token` 只在作为最后一段时才是密钥：`token_budget` / `max_tokens` 这类预算、计数参数不是。 */
-const SECRET_LAST_SEGMENT = "token";
+/**
+ * 只在作为整键或最后一段时才是密钥的段：`token`（`token_budget` / `max_tokens` 这类预算、计数参数不是）
+ * 与 `auth`（`auth_header_name` 是鉴权头名，不是密钥）。
+ */
+const SECRET_LAST_SEGMENTS = new Set(["token", "auth"]);
 
 export function isPlainObject(
   value: unknown,
@@ -78,12 +83,24 @@ export function isEmptyValue(value: unknown): boolean {
   );
 }
 
-/** 参数名看起来是不是密钥（`api_key` / `x-api-key` / `access_token` / `password` …）。 */
+/** 键名切段：`_` / `-` 与驼峰边界都切（`xApiKey` → x / api / key），与后端 `secrets._segments` 同一套规则。 */
+function secretSegments(key: string): string[] {
+  return key
+    .trim()
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+    .toLowerCase()
+    .split(/[-_]+/)
+    .filter(Boolean);
+}
+
+/** 参数名看起来是不是密钥（`api_key` / `x-api-key` / `access_token` / `accessToken` / `password` …）。 */
 export function isSecretLikeKey(key: string): boolean {
-  const segments = key.toLowerCase().trim().split(/[-_]+/);
+  const segments = secretSegments(key);
   return (
     segments.some((segment) => SECRET_SEGMENTS.has(segment)) ||
-    segments[segments.length - 1] === SECRET_LAST_SEGMENT
+    (segments.length > 0 &&
+      SECRET_LAST_SEGMENTS.has(segments[segments.length - 1]!))
   );
 }
 
