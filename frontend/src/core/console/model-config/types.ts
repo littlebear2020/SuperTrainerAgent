@@ -143,6 +143,8 @@ export interface ModelConfigForms {
   probe_statuses: string[];
   credential_sources: string[];
   skill_export_env_names: string[];
+  /** 能在渠道行上直接「探活」的协议族（渠道级只有连通档）；不在列表里的渠道不渲染按钮。 */
+  channel_probe_families: string[];
   master_key_configured: boolean;
 }
 

@@ -188,6 +188,19 @@ def register_prober(protocol_family: str, prober: Callable[[Any, ProbeTarget], A
 PROBERS: dict[str, Callable[[Any, ProbeTarget], Awaitable[ProbeOutcome]]] = {OPENAI_CHAT: _probe_openai_chat}
 
 
+def channel_probe_families() -> list[str]:
+    """能在渠道行上直接「探活」的协议族——前端据此决定渠道行渲不渲染那个按钮。
+
+    渠道级探针只有连通档、不带绑定，所以「登记了探针」还不够：工具类协议族（``probing.PROBED_FAMILIES``）
+    没有不出钱的只读端点，``validate`` 会显式拒绝——它们只该在具体绑定上用「真实调用」档探活。
+    口径与 ``validate`` 的两条 ``probe_unsupported`` 同源，``test_model_config_probing.py`` 守着这条一致性。
+    """
+    # 这个 import 就是工具类探针的登记动作（见 ``PROBERS`` 上方）：不 import 的话列表里只剩对话协议族
+    from app.gateway.model_config.adapters import probing
+
+    return sorted(set(PROBERS) - set(probing.PROBED_FAMILIES))
+
+
 def validate(channel: dict[str, Any], binding: dict[str, Any] | None, secret: ResolvedSecret | None, tier: str) -> None:
     """探针前的不变量。先于冷却校验执行：被拒的请求不占冷却额度。"""
     if tier not in TIERS:
@@ -231,6 +244,7 @@ __all__ = [
     "ProbeOutcome",
     "ProbeTarget",
     "auth_headers",
+    "channel_probe_families",
     "register_prober",
     "run",
     "validate",

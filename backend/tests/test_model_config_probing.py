@@ -532,6 +532,23 @@ def test_every_adapter_family_has_a_prober_except_the_one_that_writes_the_ledger
     assert set(probing.PROBED_FAMILIES) <= set(probe.PROBERS)
 
 
+def test_channel_probe_families_match_what_channel_level_validation_accepts() -> None:
+    """前端按 ``channel_probe_families`` 决定渠道行渲不渲染「探活」按钮，所以这个列表必须与 ``validate`` 同口径。
+
+    多导出一个族 = 按钮点下去必然 422；少导出一个族 = 本来能探的渠道没有按钮。
+    """
+    families = probe.channel_probe_families()
+    assert families == ["openai_chat"]
+    for family in {family for family, _preset in adapters.ADAPTERS} | set(probe.PROBERS):
+        channel = {"id": "c1", "protocol_family": family, "preset": None, "base_url": "https://up.example/v1", "auth_style": "none", "extra_json": {}}
+        code = None
+        try:
+            probe.validate(channel, None, None, probe.TIER_CONNECT)
+        except ModelConfigError as exc:
+            code = exc.code
+        assert (code == "probe_unsupported") == (family not in families), f"{family}: validate={code}"
+
+
 def test_every_cost_method_reverse_looks_up_to_its_media_type() -> None:
     assert set(CAPABILITY_COST_METHODS) == {CAPABILITY_TTS, CAPABILITY_SEARCH, CAPABILITY_FETCH, CAPABILITY_ASR, CAPABILITY_OCR}
     assert {method: METHOD_TO_MEDIA_TYPE[method] for method in CAPABILITY_COST_METHODS.values()} == {"synthesize_sse": "tts", "web_search": "search", "web_fetch": "fetch", "transcribe": "asr", "recognize": "ocr"}
