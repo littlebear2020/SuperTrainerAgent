@@ -326,6 +326,23 @@ async def test_capability_targets_follow_the_clock(store: ModelConfigStore, seed
 
 
 @pytest.mark.asyncio
+async def test_a_binding_endpoint_override_is_taken_out_of_the_dispatch_params(store: ModelConfigStore, seeded: AppConfig, key_env: str, stub_adapters: None, clock_app: FastAPI) -> None:
+    """绑定参数里的端点覆盖只落在 ``target.base_url`` 上：两种写法都从参数里取走（与对话模型那条路径同一个口径），
+    不留一份与 ``target.base_url`` 并存的配置源。"""
+    search = await _tool_channel(store, "360 搜索", "json_search")
+    await store.create_binding(
+        channel_id=search["id"], capability="search", name="360 智搜", upstream_model="aiso-pro", params={"base_url": "https://proxy.example/v1", "api_base": "https://stale.example/v1", "pricing_provider": "qihu_search"}
+    )
+    set_app_config(seeded)
+    await clock.start_registry_clock(clock_app, seeded)
+
+    (target,) = clock.capability_targets("search")
+
+    assert target.base_url == "https://proxy.example/v1"
+    assert target.params == {"pricing_provider": "qihu_search"}, "端点键不再留在参数里；别的参数原样带过去"
+
+
+@pytest.mark.asyncio
 async def test_the_yaml_switch_exposes_no_dispatch_targets(store: ModelConfigStore, seeded: AppConfig, key_env: str, stub_adapters: None, clock_app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> None:
     """回滚开关是整个名册的开关：yaml 模式下库里配了搜索 / 抓取 / 语音识别也不分发（工具回到 tools 段、ASR 不挂载）。"""
     monkeypatch.setenv("MODEL_REGISTRY_SOURCE", "yaml")

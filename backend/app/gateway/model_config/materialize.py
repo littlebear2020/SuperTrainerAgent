@@ -392,6 +392,10 @@ def _build_capabilities(rows: _Rows, warnings: list[str]) -> dict[str, tuple[Dis
             if owner != binding.name:
                 warnings.append(f"{label} {binding.name} 未生效：音色 id {voice_id} 已被绑定 {owner} 使用。")
                 continue
+        endpoint = _binding_endpoint(params) or channel.base_url
+        # 两种写法都要从参数里取走（与 ``_build_models`` 同一个口径）：留着就是与 ``target.base_url`` 并存的双份配置源
+        for key in _ENDPOINT_KEYS:
+            params.pop(key, None)
         pricing_provider = resolve_pricing_provider(params, binding.capability, channel.protocol_family, channel.preset)
         out.setdefault(binding.capability, []).append(
             DispatchTarget(
@@ -402,7 +406,7 @@ def _build_capabilities(rows: _Rows, warnings: list[str]) -> dict[str, tuple[Dis
                 channel_name=channel.name,
                 protocol_family=channel.protocol_family,
                 preset=channel.preset,
-                base_url=_binding_endpoint(params) or channel.base_url,
+                base_url=endpoint,
                 api_key=secret,
                 upstream_model=binding.upstream_model,
                 params=params,
