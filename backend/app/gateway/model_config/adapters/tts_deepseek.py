@@ -21,9 +21,10 @@ from typing import Any
 from urllib.parse import urlencode
 
 from app.gateway.model_config.adapters import media
-from app.gateway.model_config.adapters.base import AdapterError, Speech, retryable_status
+from app.gateway.model_config.adapters.base import AdapterError, Speech
 from app.gateway.model_config.adapters.deepseek_base import DeepSeekToolsAdapter
 from app.gateway.model_config.adapters.registry import register
+from app.gateway.model_config.adapters.ws import connect, json_object, ws_failure, ws_url
 from app.gateway.model_config.schemas import STREAM_TTS
 
 PATH = "/v1/tools/tts"
@@ -75,16 +76,9 @@ def spoken_units(text: str) -> float:
     return _speech_units(_MARKDOWN_RE.sub("", text))
 
 
-def _connect(url: str, headers: dict[str, str]):
-    """按需 import：``websockets`` 目前只是 uv.lock 里的传递依赖，默认的 REST 路径不依赖它。"""
-    from websockets.asyncio.client import connect
-
-    return connect(url, additional_headers=headers, open_timeout=20.0, close_timeout=5.0, max_size=None)
-
-
 def _ws_url(root: str, voice_id: str) -> str:
     """``https://`` 升到 ``wss://``、``http://`` 升到 ``ws://``；鉴权走握手头，密钥不进 URL。"""
-    return "ws" + root[len("http") :] + PATH + "?" + urlencode({"voice_id": voice_id, "format": "pcm"})
+    return ws_url(root, PATH + "?" + urlencode({"voice_id": voice_id, "format": "pcm"}))
 
 
 class TTSDeepSeekAdapter(DeepSeekToolsAdapter):
@@ -131,11 +125,9 @@ class TTSDeepSeekAdapter(DeepSeekToolsAdapter):
         chunks: list[bytes] = []
         finish: dict[str, Any] | None = None
         try:
-            # 按需 import：``websockets`` 只是 uv.lock 里的传递依赖，网关里没装时这里就是 ImportError，同样要归一
-            from websockets.exceptions import InvalidStatus, WebSocketException
-
+            # ``websockets`` 只是 uv.lock 里的传递依赖：连接按需 import，没装时的 ImportError 一并归一（见 ``ws``）
             async with asyncio.timeout(WS_TIMEOUT_SECONDS):
-                async with _connect(_ws_url(self.root, self.upstream_model), {"Authorization": f"Bearer {self.api_key}"}) as socket:
+                async with connect(_ws_url(self.root, self.upstream_model), {"Authorization": f"Bearer {self.api_key}"}) as socket:
                     await socket.send(json.dumps({"event": "text", "text": text}, ensure_ascii=False))
                     await socket.send(json.dumps({"event": "finish_text"}))
                     async for message in socket:
@@ -143,24 +135,17 @@ class TTSDeepSeekAdapter(DeepSeekToolsAdapter):
                             chunks.append(bytes(message))
                             continue
                         # 文本帧不都是事件：解析不了的对象帧跳过，不当成结束，也不让解析异常穿出
-                        event = _json_object(message)
+                        event = json_object(message)
                         if event is not None and event.get("event") == "finish":
                             finish = event
                             break
-        except ImportError as exc:
-            # 环境里缺依赖：重试、换一条同样走 WS 的绑定都不会好（REST 传输不受影响）
-            raise AdapterError("网关里没有安装 websockets，无法使用 WebSocket 传输。") from exc
-        except InvalidStatus as exc:
-            status = exc.response.status_code
-            raise AdapterError(f"上游拒绝了 WebSocket 握手（HTTP {status}）", status_code=status, retryable=retryable_status(status)) from exc
-        except WebSocketException as exc:
-            # 含 ConnectionClosed：连接被关掉——音频不完整，不能当成功
-            raise AdapterError(f"语音合成的 WebSocket 连接中断：{type(exc).__name__}", status_code=502, retryable=True) from exc
-        except (OSError, TimeoutError) as exc:
-            raise AdapterError("语音合成的 WebSocket 连接超时或失败。", status_code=504, retryable=True) from exc
+        except AdapterError:
+            # 端点配置不合法（拼不出 ws 地址）这类：已经带着正确的错误语义，不重新包装成「可降级的连接失败」
+            raise
         except Exception as exc:
-            # ``websockets`` 是第三方库：它冒出来的别的异常（坏帧的解码错误之类）也归一——这条路径只有桥的重试环兜着
-            raise AdapterError(f"语音合成的 WebSocket 会话失败：{type(exc).__name__}: {self._excerpt(str(exc))}", status_code=502, retryable=True) from exc
+            # ``websockets`` 是第三方库：它冒出来的异常（握手被拒、连接中断、坏帧的解码错误…）统一归一，不让原始形态
+            # 穿出桥的重试环；缺依赖同样是 AdapterError
+            raise ws_failure(exc, "语音合成", self._excerpt) from exc
         if finish is None:
             raise AdapterError("语音合成的 WebSocket 流提前结束（没等到 finish 事件）：音频不完整。", status_code=502, retryable=True)
         code = str(finish.get("code") or "")
@@ -170,16 +155,6 @@ class TTSDeepSeekAdapter(DeepSeekToolsAdapter):
             raise AdapterError("语音合成没有返回音频。", status_code=502, retryable=True)
         audio = b"".join(chunks)
         return audio if raw else media.pcm16_to_wav(audio, sample_rate=PCM_SAMPLE_RATE)
-
-
-def _json_object(message: Any) -> dict[str, Any] | None:
-    if not isinstance(message, str):
-        return None
-    try:
-        event = json.loads(message)
-    except ValueError:
-        return None
-    return event if isinstance(event, dict) else None
 
 
 def _require_wav(audio: bytes, adapter: TTSDeepSeekAdapter) -> bytes:
