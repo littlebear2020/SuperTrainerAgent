@@ -106,6 +106,7 @@
 - 计划 1a 清单写「`app.py` 注册 router；lifespan 注入 overlay provider 与 seed」：本批只做 router 注册与 seed，overlay provider 属批次 1b。
 - 探针「真实生成」档只对绑定开放；渠道级探针只有 `connect` 档。
 - 计划验证清单里本批落实的是：迁移幂等、store 约束、secrets、422 脱敏与日志 / 审计不含密钥、`/reorder`、探针三则、前端四则、「两个管理员并发保存 → 第二个 409」「停用被引用的模型 → 拒绝并给出引用点」的 HTTP 层。其余条目随 1b–4。
+- **2026-12-09 更正**：上面那句「两个管理员并发保存 → 第二个 409」当时只对**顺序**保存成立——用例是先后发两次带同一份旧 `version` 的 PATCH，第二次 409。**真并发当时不成立**：两个事务都先读到 `version=N` 时各自通过 Python 侧的比较，后写的把先写的盖掉，两边都拿到 200。已由 `changelog-2026-12-09-model-config-hardening.md` 的 P0-1 改成条件更新（`UPDATE … WHERE id=:id AND version=:expected`，认领不到即 409），更正后这条在真并发下也成立。
 
 ### 全量门禁抓到的缺陷：网关在裸解释器里起不来
 
