@@ -218,7 +218,8 @@ async def test_an_empty_search_is_an_empty_result() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_query_over_the_limit_is_refused_before_the_call() -> None:
+async def test_a_query_over_the_limit_is_left_to_the_next_binding() -> None:
+    """超长是这条渠道的上限：别的搜索渠道上限不同（甚至没有），值得换下一条绑定——不拦着整个搜索。"""
     seen: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -230,7 +231,7 @@ async def test_a_query_over_the_limit_is_refused_before_the_call() -> None:
     with pytest.raises(AdapterError, match="128") as refused:
         await adapter.search("长" * 129)
 
-    assert refused.value.retryable is False, "请求本身超长，换一条同样上限的绑定也不会好"
+    assert refused.value.retryable is True, "超了这条渠道的上限，但在发请求之前就拦下"
     assert seen == []
     await adapter.search("短" * 128)
     assert seen == ["短" * 128], "刚好到上限不拦"
