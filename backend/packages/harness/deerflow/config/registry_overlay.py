@@ -245,6 +245,16 @@ class FallbackChatModel(BaseChatModel):
     def _streaming_disabled(self, **kwargs: Any) -> bool:
         return self.primary._streaming_disabled(**kwargs)
 
+    def _should_stream(self, *, async_api: bool, run_manager: Any = None, **kwargs: Any) -> bool:
+        # langchain 靠「子类没覆写 _stream / _astream」判断模型有没有实现流式。本层覆写了这两个钩子，
+        # 不转发的话主模型会被一律当成「已实现」，没实现流式的主模型（如 CodexChatModel）在 stream() 里
+        # 直接抛 NotImplementedError。探测一律按主模型答
+        return self.primary._should_stream(async_api=async_api, run_manager=run_manager, **kwargs)
+
+    def _should_use_protocol_streaming(self, *, async_api: bool, run_manager: Any = None, **kwargs: Any) -> bool:
+        # 同上：v2 事件路径也按「本类覆写了 _stream / _astream」判断有没有事件源
+        return self.primary._should_use_protocol_streaming(async_api=async_api, run_manager=run_manager, **kwargs)
+
     def bind_tools(self, tools: Sequence[Any], *, tool_choice: str | None = None, **kwargs: Any):
         # 工具的线上形态由主模型的类决定：借它的 bind_tools 转一遍，再把转好的参数绑回本层
         return self.bind(**self.primary.bind_tools(tools, tool_choice=tool_choice, **kwargs).kwargs)

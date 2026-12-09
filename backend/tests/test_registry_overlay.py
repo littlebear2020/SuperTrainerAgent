@@ -125,11 +125,36 @@ class ScriptedChatModel(BaseChatModel):
 TEST_MODULE = "mc_test_models"
 
 
+class GenerateOnlyChatModel(BaseChatModel):
+    """只实现 ``_generate`` / ``_agenerate`` 的模型（``CodexChatModel`` 就是这种）：没实现流式。
+
+    langchain 的 ``stream()`` / ``astream()`` 靠「子类没覆写 ``_stream`` / ``_astream``」识别出这一点，
+    回落到一次性分片；谁覆写了这两个钩子，这层探测就失效。
+    """
+
+    model: str = ""
+    replies: list[str] = Field(default_factory=lambda: ["主模型的回答"])
+    calls: list[str] = Field(default_factory=list)
+
+    @property
+    def _llm_type(self) -> str:
+        return "generate-only"
+
+    def _generate(self, messages: list[BaseMessage], stop: list[str] | None = None, run_manager: Any = None, **kwargs: Any) -> ChatResult:
+        self.calls.append("generate")
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=self.replies[0]))])
+
+    async def _agenerate(self, messages: list[BaseMessage], stop: list[str] | None = None, run_manager: Any = None, **kwargs: Any) -> ChatResult:
+        self.calls.append("agenerate")
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=self.replies[0]))])
+
+
 @pytest.fixture()
 def scripted_model_module(monkeypatch: pytest.MonkeyPatch):
     """把测试模型登记进 ``sys.modules``，名册里就能用类路径 ``mc_test_models:ScriptedChatModel`` 引用它。"""
     module = types.ModuleType(TEST_MODULE)
     module.ScriptedChatModel = ScriptedChatModel  # type: ignore[attr-defined]
+    module.GenerateOnlyChatModel = GenerateOnlyChatModel  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, TEST_MODULE, module)
 
 
@@ -268,6 +293,27 @@ async def test_async_invoke_and_stream_fall_back_too(scripted_model_module, clea
     chunks = [chunk.content async for chunk in model.astream("hi")]
     assert "".join(chunks) == "备用模型的回答"
     assert model.fallback.calls == ["astream"], "流式回退走的是流式路径"
+
+
+@pytest.mark.asyncio
+async def test_a_generate_only_model_still_streams_through_langchains_fallback_when_wrapped(scripted_model_module, clean_overlay) -> None:
+    """主模型没实现流式时，``stream()`` / ``astream()`` 回落成一次性分片——包了回退层也必须如此。
+
+    包裹层自己覆写了 ``_stream`` / ``_astream``，langchain 靠「子类没覆写」做的探测就会把主模型误判成
+    「实现了流式」，直接调主模型的 ``_stream``：抛 ``NotImplementedError``，回退模型同样没有流式，兜不住。
+    """
+    ro.set_fallback_resolver(lambda name: {"primary": "backup"}.get(name))
+    config = _config(
+        ModelConfig(name="primary", use=f"{TEST_MODULE}:GenerateOnlyChatModel", model="up-primary"),
+        ModelConfig(name="backup", use=f"{TEST_MODULE}:GenerateOnlyChatModel", model="up-backup", replies=["备用模型的回答"]),
+    )
+    model = create_chat_model("primary", app_config=config)
+    assert isinstance(model, ro.FallbackChatModel)
+
+    assert "".join(chunk.content for chunk in model.stream("hi")) == "主模型的回答"
+    assert model.primary.calls == ["generate"] and model.fallback.calls == []
+    assert "".join([chunk.content async for chunk in model.astream("hi")]) == "主模型的回答"
+    assert model.primary.calls == ["generate", "agenerate"] and model.fallback.calls == []
 
 
 @pytest.mark.asyncio
