@@ -561,7 +561,7 @@ async def test_tts_transcodes_when_the_caller_wants_another_container(monkeypatc
 async def test_a_long_text_is_refused_before_synthesizing(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[str] = []
 
-    async def fake_over_http(self: tts_deepseek.TTSDeepSeekAdapter, text: str) -> bytes:
+    async def fake_over_http(self: tts_deepseek.TTSDeepSeekAdapter, text: str, **kwargs: bool) -> bytes:
         seen.append(text)
         return _wav(1)
 
@@ -649,6 +649,64 @@ async def test_a_stream_that_ends_early_is_a_failure_not_a_short_clip() -> None:
 
 
 @pytest.mark.asyncio
+async def test_markdown_links_do_not_inflate_the_truncation_check() -> None:
+    """上游默认先滤掉 markdown（``filter_markdown``）再朗读：链接里的地址不会被读出来。按原文估音节数会把一段完整的音频判成
+    「被掐断」——那是可换绑定的失败，桥会重试三次、每次都计费，最后整段配音失败。"""
+    links = "\n".join(f"- [第{i}篇](https://example.com/articles/2026/{i:04d}/a-fairly-long-slug-name?utm_source=rss&utm_medium=feed)" for i in range(60))
+    text = links + "\n\n" + "字" * 100
+    whole = tts_deepseek.TTSDeepSeekAdapter(
+        _target("stream_tts", capability="tts", upstream_model="stella", params={"gender": "female"}), transport=_client(lambda request: httpx.Response(200, content=_wav(13), headers={"content-type": "audio/wav"}))
+    )
+
+    assert (await whole.synthesize(text, output_format="wav")).audio == _wav(13), "要读的是那 100 个字：13 秒是完整的"
+
+    cut = tts_deepseek.TTSDeepSeekAdapter(
+        _target("stream_tts", capability="tts", upstream_model="stella", params={"gender": "female"}), transport=_client(lambda request: httpx.Response(200, content=_wav(3), headers={"content-type": "audio/wav"}))
+    )
+    with pytest.raises(AdapterError, match="提前结束"):
+        await cut.synthesize(text, output_format="wav"), "链接不读了，该拦的照样拦：100 个字只有 3 秒"
+
+
+@pytest.mark.asyncio
+async def test_raw_pcm_comes_from_the_channel_itself_not_from_ffmpeg(monkeypatch: pytest.MonkeyPatch) -> None:
+    """这条上游自己就能出原始 PCM（24 kHz、16 位、单声道）：要 pcm 时直接向它要。``pcm`` 不是 ffmpeg 的封装格式名（那里叫
+    ``s16le``），交给 ``convert_audio`` 只会得到一句难排查的报错。"""
+    monkeypatch.setattr(media, "convert_audio", lambda *args: pytest.fail("原始 PCM 不该再过 ffmpeg"))
+    pcm = b"\x00\x01" * (24000 * 3)  # 3 秒
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(json.loads(request.content)["format"])
+        return httpx.Response(200, content=pcm, headers={"content-type": "audio/pcm"})
+
+    adapter = tts_deepseek.TTSDeepSeekAdapter(_target("stream_tts", capability="tts", upstream_model="stella", params={"gender": "female"}), transport=_client(handler))
+
+    speech = await adapter.synthesize("字" * 20, output_format="pcm")
+
+    assert asked == ["pcm"] and (speech.audio, speech.audio_format) == (pcm, "pcm")
+    short = tts_deepseek.TTSDeepSeekAdapter(
+        _target("stream_tts", capability="tts", upstream_model="stella", params={"gender": "female"}), transport=_client(lambda request: httpx.Response(200, content=pcm[: 24000 * 2 * 8 // 5], headers={"content-type": "audio/pcm"}))
+    )
+    with pytest.raises(AdapterError, match="提前结束"):
+        # 1.6 秒：20 个字至少要读 2.5 秒。时长按「字节数 ÷（采样率 × 2）」算——少除一个 2 就成了 3.2 秒，这段被掐断的流会放过去
+        await short.synthesize("字" * 20, output_format="pcm"), "原始 PCM 没有头：时长按字节数算，被掐断的流照样拦"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [b"", b'{"error": {"message": "Content Exists Risk", "type": "invalid_request_error"}}'])
+async def test_pcm_that_is_not_audio_fails_instead_of_returning_the_error_bytes(body: bytes) -> None:
+    """原始 PCM 没有魔数可认：空响应、或 200 里回了 JSON，都不能当成音频交出去。"""
+    adapter = tts_deepseek.TTSDeepSeekAdapter(
+        _target("stream_tts", capability="tts", upstream_model="stella", params={"gender": "female"}), transport=_client(lambda request: httpx.Response(200, content=body, headers={"content-type": "application/json"}))
+    )
+
+    with pytest.raises(AdapterError, match="没有返回音频|不是音频") as exc:
+        await adapter.synthesize("字" * 20, output_format="pcm")
+
+    assert (exc.value.retryable, exc.value.status_code) == (True, 502) and KEY not in str(exc.value)
+
+
+@pytest.mark.asyncio
 async def test_wav_from_the_channel_becomes_an_mp3_the_video_pipeline_can_use() -> None:
     """行为级：上游的 wav → 视频链落盘要的 mp3，真跑一遍 ffmpeg（CI 镜像里有）。"""
     adapter = tts_deepseek.TTSDeepSeekAdapter(
@@ -731,6 +789,17 @@ async def test_tts_over_websocket_reads_until_the_finish_event(monkeypatch: pyte
     assert headers == {"Authorization": f"Bearer {KEY}"}, "握手时就带鉴权头"
     assert [json.loads(frame) for frame in socket.sent] == [{"event": "text", "text": "你好"}, {"event": "finish_text"}], "整段文字一次发完就收尾，然后只收不发"
     assert speech == Speech(audio=media.pcm16_to_wav(pcm, sample_rate=24000), audio_format="wav", words=(), billable_chars=4), "收齐到 finish 为止；WS 默认的 pcm 是 24 kHz、16 位、单声道，按这个包头"
+    assert tts_deepseek.WS_TIMEOUT_SECONDS >= 30 * 60, "上游单次 / 单会话允许 30 分钟音频：总时长上限不能比它短，否则最长的那段合法文本在 WS 上必然超时"
+
+
+@pytest.mark.asyncio
+async def test_raw_pcm_over_websocket_is_returned_as_it_arrived(monkeypatch: pytest.MonkeyPatch) -> None:
+    pcm = b"\x00\x01" * 24000
+    _patch_connect(monkeypatch, _FakeSocket([pcm[:4000], pcm[4000:], json.dumps({"event": "finish", "code": "success"})]))
+
+    speech = await _ws_adapter().synthesize("你好", output_format="pcm")
+
+    assert (speech.audio, speech.audio_format) == (pcm, "pcm"), "WS 收到的本来就是原始 PCM：调用方要 pcm 就原样给，不包 WAV 头"
 
 
 @pytest.mark.asyncio
