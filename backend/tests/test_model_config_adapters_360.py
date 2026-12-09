@@ -182,6 +182,18 @@ async def test_an_empty_result_is_an_empty_search_not_a_failure(payload: dict) -
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [{"errno": 0, "data": ["boom"]}, {"data": {"result": ["boom", 1]}}])
+async def test_a_result_list_without_any_object_entry_fails_loudly_and_degrades(payload: dict) -> None:
+    """列表里有东西、却一条都不是对象：结构与文档不符，报可降级的错交给下一条绑定——只有空列表才是「没搜到」。"""
+    adapter = search_360.Search360Adapter(_target("json_search", capability="search", upstream_model="aiso-pro"), transport=_client(lambda request: httpx.Response(200, json=payload)))
+
+    with pytest.raises(AdapterError) as exc:
+        await adapter.search("q")
+
+    assert (exc.value.retryable, exc.value.status_code) == (True, 502)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("payload", [{"foo": "bar"}, {"items": [{"x": 1}]}, ["not", "a", "dict"]])
 async def test_an_unrecognizable_search_envelope_fails_loudly_and_degrades(payload) -> None:
     """结构不认识不等于没有结果：报可降级的错，交给下一条绑定，不把「没看懂」当成「没搜到」。"""
