@@ -40,8 +40,8 @@ class WavFacts:
     data_bytes: int
 
 
-def wav_facts(data: bytes) -> WavFacts | None:
-    """读 WAV 头：不是 RIFF/WAVE、``fmt `` 不是常见形态、或 ``data `` 排在 ``fmt `` 前面时返回 None。"""
+def _scan(data: bytes) -> tuple[WavFacts, int] | None:
+    """读出 ``fmt `` 与 ``data`` 两个块里的事实，外加 ``data`` 块正文的起始偏移。"""
     if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
         return None
     offset = 12
@@ -60,9 +60,15 @@ def wav_facts(data: bytes) -> WavFacts | None:
                 return None
             available = max(len(data) - body, 0)
             data_bytes = size if 0 < size <= available else available
-            return WavFacts(*fmt, data_bytes)
+            return WavFacts(*fmt, data_bytes), body
         offset = body + size + size % 2
     return None
+
+
+def wav_facts(data: bytes) -> WavFacts | None:
+    """读 WAV 头：不是 RIFF/WAVE、``fmt `` 不是常见形态、或 ``data `` 排在 ``fmt `` 前面时返回 None。"""
+    scanned = _scan(data)
+    return None if scanned is None else scanned[0]
 
 
 def is_pcm16_wav(data: bytes) -> bool:
@@ -75,6 +81,21 @@ def wav_duration_ms(data: bytes) -> int | None:
     if facts is None or facts.byte_rate <= 0:
         return None
     return facts.data_bytes * 1000 // facts.byte_rate
+
+
+def pcm16_mono(data: bytes) -> tuple[bytes, int] | None:
+    """单声道 16 位 PCM WAV → (去掉头的原始 PCM, 采样率)；不是这种形态（或没有数据）返回 None。
+
+    ``data`` 块的起始偏移按头里实际的块算：ffmpeg 从管道写出的 WAV 在 ``fmt `` 与 ``data `` 之间还有 ``LIST`` 块，
+    不能按固定的 44 字节切。
+    """
+    scanned = _scan(data)
+    if scanned is None:
+        return None
+    facts, body = scanned
+    if facts.audio_format != 1 or facts.bits != 16 or facts.channels != 1 or facts.data_bytes <= 0:
+        return None
+    return data[body : body + facts.data_bytes], facts.sample_rate
 
 
 def pcm16_to_wav(data: bytes, *, sample_rate: int, channels: int = 1) -> bytes:
@@ -102,12 +123,15 @@ def _run_ffmpeg(argv: list[str], data: bytes) -> bytes:
     return proc.stdout
 
 
-async def to_pcm16_wav(data: bytes) -> bytes:
-    """任意容器（mp3 / m4a / ogg / 视频…）→ 16 kHz 单声道 16 位 PCM WAV，输出封顶在 ``MAX_SECONDS`` 秒。
+async def to_pcm16_wav(data: bytes, *, max_seconds: float = MAX_SECONDS) -> bytes:
+    """任意容器（mp3 / m4a / ogg / 视频…）→ 16 kHz 单声道 16 位 PCM WAV，输出封顶在 ``max_seconds`` 秒。
 
-    封顶只是为了让几小时的录音不至于把整段 PCM 灌进内存；时长上限由调用方按自己的渠道在转码后校验。
+    封顶只是为了让几小时的录音不至于把整段 PCM 灌进内存；时长上限由调用方按自己的渠道在转码后校验——默认值
+    比各家渠道最严的时长上限略大，超限的录音转码后仍然超限。渠道自己的上限更宽时把封顶一起放宽，否则长录音会被
+    悄悄截掉一截。
     """
-    return await run_ffmpeg(_run_ffmpeg, _NORMALISE_ARGV, data)
+    argv = _NORMALISE_ARGV if max_seconds == MAX_SECONDS else [*_HEAD, "-t", f"{max_seconds:g}", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav", "pipe:1"]
+    return await run_ffmpeg(_run_ffmpeg, argv, data)
 
 
 async def convert_audio(data: bytes, output_format: str) -> bytes:
@@ -118,4 +142,4 @@ async def convert_audio(data: bytes, output_format: str) -> bytes:
     return await run_ffmpeg(_run_ffmpeg, [*_HEAD, "-f", output_format, "pipe:1"], data)
 
 
-__all__ = ["MAX_SECONDS", "TIMEOUT_SECONDS", "WavFacts", "convert_audio", "is_pcm16_wav", "pcm16_to_wav", "to_pcm16_wav", "wav_duration_ms", "wav_facts"]
+__all__ = ["MAX_SECONDS", "TIMEOUT_SECONDS", "WavFacts", "convert_audio", "is_pcm16_wav", "pcm16_mono", "pcm16_to_wav", "to_pcm16_wav", "wav_duration_ms", "wav_facts"]

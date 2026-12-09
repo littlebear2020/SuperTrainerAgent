@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -280,6 +281,16 @@ class TTSDeepSeekVoiceParams(ParamsModel):
     gender: Literal["male", "female"] = Field(description="性别")
     concurrency: int | None = Field(default=None, ge=1, le=10, description="该渠道的并发上限；留空用 3")
     transport: Literal["rest", "ws"] = Field(default="rest", description="HTTP 流式（rest，默认）/ WebSocket（ws：有显式的结束事件；经代理出网时流式响应被掐断的话换它）")
+
+
+#: 站点过滤里最多几个站点（上游限制）
+MAX_SITES = 20
+_SITES_SPLIT = re.compile(r"[,，\s]+")
+
+
+def split_sites(value: str | None) -> tuple[str, ...]:
+    """绑定参数 ``sites``（逗号 / 空白分隔的一个字符串——控制台表单渲染不了字符串数组）→ 去掉空白项的元组。"""
+    return tuple(site for site in _SITES_SPLIT.split(value if isinstance(value, str) else "") if site)
 
 
 @dataclass(frozen=True)
