@@ -79,6 +79,27 @@ class TestPerAgentEntryPoints:
         assert _fields(find_model_references("research-m", config)) == ["subagents.researcher.model"]
         assert find_model_references("inherit", config) == []
 
+    def test_custom_subagent_pinned_model_counts(self) -> None:
+        """``subagents.custom_agents.*.model`` 钉住的模型同样是引用点：运行期它会进 ``create_chat_model``。"""
+        config = _config(
+            subagents={
+                "custom_agents": {
+                    "analysis": {"description": "d", "system_prompt": "p", "model": "custom-m"},
+                    "writer": {"description": "d", "system_prompt": "p", "model": "inherit"},
+                }
+            }
+        )
+        assert _fields(find_model_references("custom-m", config)) == ["subagents.custom_agents.analysis.model"]
+        assert find_model_references("inherit", config) == []
+
+    def test_referenced_model_names_covers_custom_subagents(self) -> None:
+        """物化名册核对引用用的 ``referenced_model_names`` 与停用守卫看的是同一份枚举。"""
+        from app.gateway.model_config.refs import referenced_model_names
+
+        config = _config(subagents={"custom_agents": {"analysis": {"description": "d", "system_prompt": "p", "model": "custom-m"}}})
+        grouped = referenced_model_names(config)
+        assert _fields(grouped["custom-m"]) == ["subagents.custom_agents.analysis.model"]
+
     def test_builtin_subagent_pinned_model_counts(self, monkeypatch) -> None:
         monkeypatch.setattr(mod, "_builtin_subagents", lambda: {"general_purpose": SimpleNamespace(model="inherit"), "pinned": SimpleNamespace(model="pinned-m")})
         assert _fields(find_model_references("pinned-m", _config())) == ["subagents.builtin.pinned.model"]

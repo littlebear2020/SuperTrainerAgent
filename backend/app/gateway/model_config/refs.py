@@ -4,8 +4,9 @@
 + ``mode_defaults``。凡被其中任何一处引用的模型都**不能停用**——停用后 ``AppConfig`` 的
 加载期校验（``validate_mode_defaults``）会直接抛错，或运行期 ``create_chat_model`` 找不到模型。
 
-三套「按 agent 指定模型」的入口彼此独立，都要覆盖：子代理覆盖（``subagents.*.model``）、
-ACP agent（``acp_agents.*.model``）、受管 agent（``.deer-flow/agents/*/config.yaml`` 的 ``model``）。
+三套「按 agent 指定模型」的入口彼此独立，都要覆盖：子代理（覆盖 ``subagents.agents.*.model``
+与自定义子代理 ``subagents.custom_agents.*.model``）、ACP agent（``acp_agents.*.model``）、
+受管 agent（``.deer-flow/agents/*/config.yaml`` 的 ``model``）。
 """
 
 from __future__ import annotations
@@ -118,6 +119,13 @@ def iter_model_references(config: AppConfig | None) -> Iterator[ModelReference]:
         model = getattr(override, "model", None)
         if model and model != INHERIT:
             refs.append(ModelReference(f"subagents.{agent_name}.model", model, "config.yaml subagents 段"))
+
+    # 自定义子代理（config.yaml 的 subagents.custom_agents）自带 model：非 inherit 时运行期进 create_chat_model，
+    # 停用后同样会找不到模型——漏了它就是「守卫放行、运行时才炸」
+    for agent_name, custom in sorted((getattr(config.subagents, "custom_agents", None) or {}).items()):
+        model = getattr(custom, "model", None)
+        if model and model != INHERIT:
+            refs.append(ModelReference(f"subagents.custom_agents.{agent_name}.model", model, "config.yaml subagents.custom_agents 段"))
 
     for agent_name, spec in sorted(_builtin_subagents().items()):
         model = getattr(spec, "model", None)
