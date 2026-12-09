@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 from app.gateway.model_config.adapters.base import Adapter, AdapterError, AudioInput, EmptyResult, Transcript, Utterance, Word, data_url
@@ -23,6 +24,9 @@ def _int(value: Any, default: int = 0) -> int:
     try:
         number = float(value)
     except (TypeError, ValueError):
+        return default
+    if not math.isfinite(number):
+        # NaN / Infinity 不是整数：``int()`` 会抛 ValueError / OverflowError，不能让上游 200 里的一个坏数字把整条能力带倒
         return default
     return int(number)
 

@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -63,6 +64,16 @@ class _Backup(Adapter):
     async def _ok(self, method: str, value: Any) -> Any:
         _Fake.calls.append((self.target.name, method))
         return value
+
+
+class _Raw(_Fake):
+    """抛出原始异常（不是 AdapterError）的 adapter：上游 200 里的坏形状、第三方库的解析错误。"""
+
+    raw: BaseException = ValueError("cannot convert float NaN to integer")
+
+    async def _act(self, method: str, ok: Any) -> Any:
+        _Fake.calls.append((self.target.name, method))
+        raise self.raw
 
 
 def _target(name: str, *, family: str = "json_search", pricing_provider: str | None = "qihu_search", capability: str = "search") -> DispatchTarget:
@@ -170,6 +181,48 @@ async def test_other_client_errors_stop_right_there(targets, ledger, events, sta
     assert exc.value.status_code == status
     assert [name for name, _ in _Fake.calls] == ["360 智搜"], "鉴权 / 参数问题是配置或请求本身的事：换一条绑定也不会好"
     assert [row["status"] for row in ledger] == ["error"] and events == []
+
+
+@pytest.mark.asyncio
+async def test_a_raw_exception_from_an_adapter_is_recorded_and_degrades_to_the_next_binding(targets, ledger, events, monkeypatch: pytest.MonkeyPatch) -> None:
+    """adapter 冒出来的原始异常（上游 200 里的坏形状、第三方库的解析错误）不能以原始形态穿出：记一行 error、换下一条绑定。"""
+    monkeypatch.setitem(adapters.ADAPTERS, ("json_search", "qihu"), _Raw)
+    targets(_target("360 智搜"), _target("DuckDuckGo 搜索", family="ddg_search", pricing_provider=None))
+
+    result = await dispatch.run("search", lambda adapter: adapter.search("q"))
+
+    assert result.items, "第二条绑定照常接手"
+    assert [name for name, _ in _Fake.calls] == ["360 智搜", "DuckDuckGo 搜索"]
+    assert [(row["status"], row["extra"]["binding"]) for row in ledger] == [("error", "360 智搜")], "这一条绑定打过上游：账本要记一行"
+    assert "ValueError" in ledger[0]["extra"]["error"]
+    assert [event["type"] for event in events] == ["capability_fallback"]
+
+
+@pytest.mark.asyncio
+async def test_raw_exceptions_from_every_binding_end_in_capability_unavailable(targets, ledger, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(adapters.ADAPTERS, ("json_search", "qihu"), _Raw)
+    targets(_target("一"), _target("二"))
+
+    with pytest.raises(dispatch.CapabilityUnavailable) as exc:
+        await dispatch.run("search", lambda adapter: adapter.search("q"))
+
+    assert [name for name, _ in _Fake.calls] == ["一", "二"]
+    assert [row["status"] for row in ledger] == ["error", "error"]
+    assert all(isinstance(error, AdapterError) and error.retryable for _, error in exc.value.failures), "原始异常翻成可降级的 AdapterError 再往外报"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw", [asyncio.CancelledError(), KeyboardInterrupt()])
+async def test_base_exceptions_are_not_swallowed(targets, ledger, monkeypatch: pytest.MonkeyPatch, raw: BaseException) -> None:
+    """取消与中断不是「这条绑定调不通」：CancelledError / KeyboardInterrupt 必须照常穿出，不记账、不换绑定。"""
+    monkeypatch.setitem(adapters.ADAPTERS, ("json_search", "qihu"), _Raw)
+    monkeypatch.setattr(_Raw, "raw", raw)
+    targets(_target("一"), _target("二"))
+
+    with pytest.raises(type(raw)):
+        await dispatch.run("search", lambda adapter: adapter.search("q"))
+
+    assert [name for name, _ in _Fake.calls] == ["一"] and ledger == []
 
 
 @pytest.mark.asyncio

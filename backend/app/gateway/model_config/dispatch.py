@@ -83,6 +83,18 @@ async def run[T](capability: str, call: Callable[[Adapter], Awaitable[T]], *, ma
             if index + 1 < len(targets):
                 _emit_fallback_event(capability, target, targets[index + 1], exc)
             continue
+        except Exception as exc:
+            # adapter 冒出来的原始异常（上游 200 里的坏形状、第三方库的解析错误）不能以原始形态穿出：这一条绑定
+            # 记一行 error、翻成可降级的 AdapterError 换下一条；都失败就照常抛 CapabilityUnavailable。
+            # BaseException（CancelledError / KeyboardInterrupt / SystemExit）不在这条分支里：取消与中断不是
+            # 「这条绑定调不通」，照常穿出。
+            wrapped = AdapterError(f"绑定 {target.name} 的调用以 {type(exc).__name__} 失败：{adapter._excerpt(str(exc))}", status_code=502, retryable=True)
+            logger.warning("model-config: 绑定 %s 的调用抛出 %s，换下一条绑定", target.name, type(exc).__name__, exc_info=True)
+            await _record(capability, target, adapter, "error", stopwatch.elapsed_ms, error=wrapped)
+            failures.append((target.name, wrapped))
+            if index + 1 < len(targets):
+                _emit_fallback_event(capability, target, targets[index + 1], wrapped)
+            continue
         await _record(capability, target, adapter, "success", stopwatch.elapsed_ms, value=value)
         return value
     raise CapabilityUnavailable(capability, tuple(failures))

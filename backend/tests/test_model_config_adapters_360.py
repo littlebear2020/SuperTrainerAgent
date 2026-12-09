@@ -391,6 +391,21 @@ async def test_an_empty_transcript_without_a_duration_in_the_envelope_carries_no
     assert recognized_nothing.value.duration_ms is None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("number", ["NaN", "Infinity", "-Infinity"])
+async def test_non_finite_numbers_in_the_envelope_do_not_crash_the_capability(number: str) -> None:
+    """上游 200 里的 NaN / Infinity 不是整数：``int()`` 会抛 ValueError / OverflowError，不能让它把整条能力带倒。"""
+    extra = json.dumps(
+        {"audio_info": {"duration": number}, "result": {"text": "你好", "utterances": [{"start_time": number, "end_time": number, "text": "你好", "words": [{"start_time": number, "end_time": number, "text": "你", "confidence": 0.9}]}]}}
+    )
+    adapter = asr_360.ASR360Adapter(_target("json_asr", capability="asr", upstream_model="volcengine/asr-turbo"), transport=_client(lambda request: httpx.Response(200, json={"data": {"id": "x", "status": "", "extra_data": extra}})))
+
+    result = await adapter.transcribe(AudioInput(data=b"x"))
+
+    assert result.text == "你好", "转写本身是好的：坏数字只当它没给"
+    assert result.duration_ms is None and (result.utterances[0].start_ms, result.utterances[0].end_ms) == (0, 0)
+
+
 def test_the_data_url_mime_type_does_not_depend_on_the_platform(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(base.mimetypes, "guess_type", lambda *_args, **_kwargs: ("audio/x-wav", None))
 
