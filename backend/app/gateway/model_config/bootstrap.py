@@ -39,7 +39,7 @@ async def seed_on_startup(config: AppConfig | None) -> SeedReport | None:
     try:
         report = await ModelConfigStore(session_factory).seed_if_needed(config=config)
     except Exception:
-        logger.exception("model-config seed failed (non-fatal); it will be retried on the next startup")
+        logger.exception("model-config seed failed (non-fatal); it will be retried on the next startup, and by the registry clock while the roster is still unseeded")
         return None
     if not report.seeded:
         return report
