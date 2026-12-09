@@ -27,7 +27,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.http11 import Response
 
 from app.gateway.model_config import adapters
-from app.gateway.model_config.adapters import asr_volcengine, fetch_volcengine, media, search_volcengine
+from app.gateway.model_config.adapters import asr_volcengine, fetch_volcengine, media, search_volcengine, ws
 from app.gateway.model_config.adapters.base import AdapterError, AudioInput, EmptyResult, FetchResult, SearchItem, SearchResult, Transcript, Utterance, Word
 from app.gateway.model_config.materialize import DispatchTarget
 from app.gateway.model_config.schemas import JSON_FETCH, JSON_SEARCH, WS_ASR
@@ -787,6 +787,18 @@ async def test_a_connection_that_ends_before_session_closed_is_a_failure(monkeyp
         await _asr().transcribe(AudioInput(data=_wav(0.5), suffix=".wav"))
 
     assert (exc.value.retryable, exc.value.status_code) == (True, 502), "定稿文字到了也不算完：只有 session.closed 才算成功"
+
+
+@pytest.mark.asyncio
+async def test_a_realtime_session_that_keeps_sending_is_cut_off_instead_of_buffered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """WS 累计收下的帧也要有上限：上游异常（停不下来的事件流）不能一直占着内存。"""
+    monkeypatch.setattr(ws, "MAX_STREAM_BYTES", 200)
+    _patch_realtime(monkeypatch, replies=[{**_SPEECH[-1], "transcript": "字" * 100}, {**_SPEECH[-1], "transcript": "字" * 100}])
+
+    with pytest.raises(AdapterError, match="超过") as exc:
+        await _asr().transcribe(AudioInput(data=_wav(0.5), suffix=".wav"))
+
+    assert (exc.value.retryable, exc.value.status_code) == (True, 502)
 
 
 @pytest.mark.asyncio

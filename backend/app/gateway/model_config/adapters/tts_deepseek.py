@@ -24,7 +24,7 @@ from app.gateway.model_config.adapters import media
 from app.gateway.model_config.adapters.base import AdapterError, Speech
 from app.gateway.model_config.adapters.deepseek_base import DeepSeekToolsAdapter
 from app.gateway.model_config.adapters.registry import register
-from app.gateway.model_config.adapters.ws import connect, json_object, ws_failure, ws_url
+from app.gateway.model_config.adapters.ws import connect, frames, json_object, ws_failure, ws_url
 from app.gateway.model_config.schemas import STREAM_TTS
 
 PATH = "/v1/tools/tts"
@@ -130,7 +130,7 @@ class TTSDeepSeekAdapter(DeepSeekToolsAdapter):
                 async with connect(_ws_url(self.root, self.upstream_model), {"Authorization": f"Bearer {self.api_key}"}) as socket:
                     await socket.send(json.dumps({"event": "text", "text": text}, ensure_ascii=False))
                     await socket.send(json.dumps({"event": "finish_text"}))
-                    async for message in socket:
+                    async for message in frames(socket, what="语音合成"):
                         if isinstance(message, (bytes, bytearray)):
                             chunks.append(bytes(message))
                             continue

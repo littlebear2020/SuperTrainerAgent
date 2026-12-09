@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets as pysecrets
 import struct
@@ -23,7 +24,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.http11 import Response
 
 from app.gateway.model_config import adapters
-from app.gateway.model_config.adapters import asr_deepseek, fetch_deepseek, media, ocr_deepseek, search_deepseek, tts_deepseek
+from app.gateway.model_config.adapters import asr_deepseek, fetch_deepseek, media, ocr_deepseek, search_deepseek, tts_deepseek, ws
 from app.gateway.model_config.adapters import base as adapter_base
 from app.gateway.model_config.adapters.base import AdapterError, AudioInput, DocumentInput, EmptyResult, FetchResult, OcrResult, SearchItem, SearchResult, Speech, Transcript
 from app.gateway.model_config.materialize import DispatchTarget
@@ -739,6 +740,27 @@ async def test_a_stream_that_keeps_coming_is_cut_off_instead_of_buffered(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_a_byte_stream_that_drips_forever_is_cut_off_by_the_whole_call_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """httpx 的 timeout 是「两次读之间的间隔」：上游稳稳地滴水就能一直占着连接与内存，整体墙钟预算要拦得住。"""
+    monkeypatch.setattr(adapter_base, "MAX_STREAM_SECONDS", 0.2)
+
+    async def drip():
+        while True:
+            yield b"\x00\x01" * 100
+            await asyncio.sleep(0.02)
+
+    adapter = tts_deepseek.TTSDeepSeekAdapter(
+        _target("stream_tts", capability="tts", upstream_model="stella", params={"gender": "female"}),
+        transport=_client(lambda request: httpx.Response(200, content=drip(), headers={"content-type": "audio/pcm"})),
+    )
+
+    with pytest.raises(AdapterError, match="分钟") as exc:
+        await adapter.synthesize("你好", output_format="pcm")
+
+    assert (exc.value.retryable, exc.value.status_code) == (True, 504)
+
+
+@pytest.mark.asyncio
 async def test_wav_from_the_channel_becomes_an_mp3_the_video_pipeline_can_use() -> None:
     """行为级：上游的 wav → 视频链落盘要的 mp3，真跑一遍 ffmpeg（CI 镜像里有）。"""
     adapter = tts_deepseek.TTSDeepSeekAdapter(
@@ -880,6 +902,32 @@ async def test_a_websocket_finish_without_any_audio_is_a_failure(monkeypatch: py
         await _ws_adapter().synthesize("你好")
 
     assert (exc.value.retryable, exc.value.status_code) == (True, 502)
+
+
+@pytest.mark.asyncio
+async def test_a_websocket_stream_that_keeps_coming_is_cut_off_instead_of_buffered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """WS 累计收下的帧也要有上限：上游异常（停不下来的音频帧）不能一段段堆进内存，更不能交出半截音频。"""
+    monkeypatch.setattr(ws, "MAX_STREAM_BYTES", 100)
+    pcm = b"\x00\x01" * 100
+    _patch_connect(monkeypatch, _FakeSocket([pcm, pcm, json.dumps({"event": "finish", "code": "success"})]))
+
+    with pytest.raises(AdapterError, match="超过") as exc:
+        await _ws_adapter().synthesize("你好")
+
+    assert (exc.value.retryable, exc.value.status_code) == (True, 502)
+
+
+def test_connect_caps_a_single_frame(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``max_size=None`` 是「多大都收」：单条帧就能把内存吃光（库要先收齐一整条才交出来），连接时就要设上限。"""
+    import sys
+    from types import SimpleNamespace
+
+    captured: dict[str, Any] = {}
+    monkeypatch.setitem(sys.modules, "websockets.asyncio.client", SimpleNamespace(connect=lambda url, **kwargs: captured.update(url=url, kwargs=kwargs)))
+
+    ws.connect("wss://up.example/v1/tools/tts", {"Authorization": "Bearer k"})
+
+    assert captured["kwargs"]["max_size"] == ws.MAX_WS_MESSAGE_BYTES and ws.MAX_WS_MESSAGE_BYTES is not None
 
 
 @pytest.mark.asyncio

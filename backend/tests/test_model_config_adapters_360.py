@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import secrets as pysecrets
@@ -581,6 +582,43 @@ async def test_a_stream_that_breaks_off_midway_is_retryable() -> None:
     adapter = tts_360.TTS360Adapter(_target("sse_tts", capability="tts", upstream_model="speaker-1", params={"gender": "male"}), transport=_client(handler))
 
     with pytest.raises(AdapterError) as exc:
+        await adapter.synthesize("你好")
+
+    assert (exc.value.retryable, exc.value.status_code) == (True, 504)
+
+
+@pytest.mark.asyncio
+async def test_an_sse_stream_that_keeps_coming_is_cut_off_instead_of_buffered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SSE 也要有累计字节上限：上游异常（停不下来的事件流）不能把音频一段段堆进内存，交出半截音频。"""
+    monkeypatch.setattr(base, "MAX_STREAM_BYTES", 400)
+    event = {"code": 0, "message": "OK", "data": _b64(b"MP3A" * 40), "sentence": {"phonemes": [], "text": "你好", "words": []}}
+    adapter = tts_360.TTS360Adapter(
+        _target("sse_tts", capability="tts", upstream_model="speaker-1", params={"gender": "male"}),
+        transport=_client(lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_sse(event, event, event, event))),
+    )
+
+    with pytest.raises(AdapterError, match="超过") as exc:
+        await adapter.synthesize("你好")
+
+    assert (exc.value.retryable, exc.value.status_code) == (True, 502)
+
+
+@pytest.mark.asyncio
+async def test_an_sse_stream_that_drips_forever_is_cut_off_by_the_whole_call_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """httpx 的 timeout 是「两次读之间的间隔」：上游稳稳地滴水就能一直占着连接与内存，整体墙钟预算要拦得住。"""
+    monkeypatch.setattr(base, "MAX_STREAM_SECONDS", 0.2)
+
+    async def drip():
+        while True:
+            yield b'data: {"code": 0, "message": "OK", "data": "", "sentence": {"words": []}}\n\n'
+            await asyncio.sleep(0.02)
+
+    adapter = tts_360.TTS360Adapter(
+        _target("sse_tts", capability="tts", upstream_model="speaker-1", params={"gender": "male"}),
+        transport=_client(lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=drip())),
+    )
+
+    with pytest.raises(AdapterError, match="分钟") as exc:
         await adapter.synthesize("你好")
 
     assert (exc.value.retryable, exc.value.status_code) == (True, 504)
