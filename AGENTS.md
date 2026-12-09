@@ -8,7 +8,7 @@
 - **拓扑**：浏览器 → nginx 反代（`/api/*` → gateway，`/` → 页面）→ `frontend/` Next.js :3000 + `backend/` FastAPI gateway :8001 + 独立 worker 池（视频合成等重 IO）。
 - **目录地图**：`backend/`（Python 3.12+；`app/` = 应用层，`packages/harness/deerflow/` = 可发布 agent 框架）、`frontend/`（Next.js + React + TS + Tailwind）、`docker/`（镜像与 compose）、`skills/`（agent 技能）、`video-templates/`（Remotion 模板）、`docs/`（一切文档）。
 - **分层**：本文件只放全局约定与红线；碰 `backend/`、`frontend/` 时先读各自目录的 `AGENTS.md`。
-- **不在范围内**：ViMax 已确认不在项目范围内——能力、计划、测试、部署都不给它排期；`backend/packages/vimax/` 仅作 vendored 依赖对待。
+- **不在范围内**：ViMax 已确认不在项目范围内——能力、计划、测试、部署都不给它排期；`backend/packages/vimax/` 仅作 vendored 依赖对待。**声音分身 / 音色工坊（voice_twin 的产品功能）同样不在范围内**（2026-12-09 用户确认，口径同 ViMax）；**核心功能只聚焦首页展示的六项卡片**（具体以首页为准）。不在范围内的是产品功能而非共享代码：`app/gateway/voice_twin/` 里的豆包 / 火山 TTS 客户端是视频链在线配音的基座，照常维护。
 
 ## 边界与禁区（勿手改，各附原因）
 
