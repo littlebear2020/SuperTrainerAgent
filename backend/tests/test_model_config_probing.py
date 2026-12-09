@@ -25,6 +25,8 @@ import pytest
 import sqlalchemy as sa
 from _router_auth_helpers import make_authed_test_app
 from fastapi.testclient import TestClient
+from websockets.exceptions import InvalidStatus
+from websockets.http11 import Response
 
 from app.gateway import deps
 from app.gateway._shared import media_pricing_resolver
@@ -33,8 +35,8 @@ from app.gateway.auth.models import User
 from app.gateway.csrf_middleware import CSRF_COOKIE_NAME, CSRF_HEADER_NAME, CSRFMiddleware
 from app.gateway.model_config import adapters, dispatch, probe
 from app.gateway.model_config import store as store_mod
+from app.gateway.model_config.adapters import asr_volcengine, legacy, probing
 from app.gateway.model_config.adapters import base as adapter_base
-from app.gateway.model_config.adapters import legacy, probing
 from app.gateway.model_config.errors import ModelConfigError
 from app.gateway.model_config.schemas import CAPABILITY_ASR, CAPABILITY_COST_METHODS, CAPABILITY_FETCH, CAPABILITY_OCR, CAPABILITY_SEARCH, CAPABILITY_TTS
 from app.gateway.routers import admin_model_config
@@ -703,3 +705,210 @@ async def test_deepseek_search_probe_asks_for_one_result(db, ds_upstream: _DeepS
         assert _probe(client, binding).json()["estimated_cost"] == pytest.approx(0.005)
 
     assert json.loads(ds_upstream.requests[0].content) == {"query": "connectivity test", "count": 1, "need_content": False}
+
+
+# ---------------------------------------------------------------------------
+# 批次 4：豆包的三个协议族
+# ---------------------------------------------------------------------------
+
+VOLC_KEY_ENV = "MC_PROBING_VOLC_KEY"
+VOLC_KEY = "volc-" + pysecrets.token_hex(8)
+FEEDCOOP_BASE_URL = "https://open.feedcoopapi.example"
+OPENSPEECH_BASE_URL = "https://openspeech.example"
+#: 豆包的三个协议族：协议族 → (能力, 预设, 渠道端点, 上游路径或完整 ws 地址, 成本账本里的 provider 键)
+VOLC_FAMILIES: dict[str, tuple[str, str, str, str, str]] = {
+    "json_search": ("search", "volcengine_search", FEEDCOOP_BASE_URL, "/search_api/web_search", "doubao_search"),
+    "json_fetch": ("fetch", "volcengine_search", FEEDCOOP_BASE_URL, "/search_api/fetch", "doubao_fetch"),
+    "ws_asr": ("asr", "volcengine", OPENSPEECH_BASE_URL, "/api/v3/speech-to-text/realtime", "doubao_asr"),
+}
+
+
+class _FeedcoopUpstream:
+    """``httpx.MockTransport`` 的处理器：按接口路径回一份调得通的最小响应（业务信封与文档一致）。"""
+
+    def __init__(self, *, fetch_body: str = "This domain is for use in illustrative examples.") -> None:
+        self.requests: list[httpx.Request] = []
+        self.fetch_body = fetch_body
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if request.url.path == "/search_api/web_search":
+            results = [{"Title": "Example Domain", "Url": "https://example.com", "Summary": "This domain is for use in examples."}]
+            return httpx.Response(200, json={"ResponseMetadata": {"RequestId": "r"}, "Result": {"ResultCount": 1, "WebResults": results}})
+        if request.url.path == "/search_api/fetch":
+            data = {"StatusCode": 200, "Url": "https://example.com", "Title": "Example Domain", "ContentText": self.fetch_body}
+            return httpx.Response(200, json={"ResponseMetadata": {"RequestId": "r"}, "Result": {"Data": data}})
+        raise AssertionError(f"探活不该打这个端点：{request.url}")
+
+
+@pytest.fixture()
+def volc_upstream(monkeypatch: pytest.MonkeyPatch) -> _FeedcoopUpstream:
+    stub = _FeedcoopUpstream()
+    monkeypatch.setattr(adapter_base, "_transport", httpx.MockTransport(stub))
+    monkeypatch.setenv(VOLC_KEY_ENV, VOLC_KEY)
+    return stub
+
+
+async def _volc_tooled(client: TestClient, family: str) -> tuple[dict, dict]:
+    """一条豆包渠道（搜索 / 网页解析共用豆包搜索的预设，实时识别用 openspeech 那个预设）+ 一条 env 凭据 + 一条绑定。"""
+    capability, preset, base_url, _, _ = VOLC_FAMILIES[family]
+    channel = client.post("/api/admin/model-channels", json={"name": f"豆包 {family}", "protocol_family": family, "preset": preset, "base_url": base_url, "auth_style": "bearer" if preset == "volcengine_search" else "raw"})
+    assert channel.status_code == 201, channel.text
+    credential = client.post(f"/api/admin/model-channels/{channel.json()['id']}/credentials", json={"source": "env", "env_var": VOLC_KEY_ENV})
+    assert credential.status_code == 201, credential.text
+    binding = client.post("/api/admin/capability-bindings", json={"channel_id": channel.json()["id"], "capability": capability, "name": f"豆包 {family}", "upstream_model": "豆包搜索" if preset == "volcengine_search" else "豆包实时识别"})
+    assert binding.status_code == 201, binding.text
+    return channel.json(), binding.json()
+
+
+@pytest.mark.parametrize("family", ["json_search", "json_fetch"])
+async def test_each_doubao_http_tool_probes_with_one_minimal_call_and_audits_only(db, volc_upstream: _FeedcoopUpstream, family: str) -> None:
+    capability, _, base_url, path, _ = VOLC_FAMILIES[family]
+    with _client() as client:
+        _, binding = await _volc_tooled(client, family)
+
+        response = _probe(client, binding)
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert (body["ok"], body["probe_status"], body["http_status"], body["tier"], body["estimated_cost"]) == (True, "pass", 200, "generate", None), "没配价就不猜花费"
+        assert [request.url.path for request in volc_upstream.requests] == [path], "只发一次最小调用"
+        assert volc_upstream.requests[0].headers["authorization"] == f"Bearer {VOLC_KEY}", "搜索 / 网页解析走 Bearer（搜索控制台的 Key）"
+        assert VOLC_KEY not in response.text
+        audit = _probe_audit(client)
+        assert [(row["object_type"], row["object_id"], row["capability"], row["endpoint"], row["http_status"]) for row in audit] == [("binding", binding["id"], capability, base_url + path, 200)]
+        assert await _rows(ExternalApiCallRow) == [], "探针不写成本账本"
+        assert client.get(f"/api/admin/capability-bindings/{binding['id']}").json()["probe_status"] == "pass"
+
+
+@pytest.mark.parametrize("family", list(VOLC_FAMILIES))
+async def test_connect_tier_is_refused_for_the_doubao_families_too(db, volc_upstream: _FeedcoopUpstream, family: str) -> None:
+    """这三个协议也没有「不出钱的只读端点」：连通档显式拒绝，不打上游。"""
+    with _client() as client:
+        _, binding = await _volc_tooled(client, family)
+
+        response = _probe(client, binding, tier="connect")
+
+        assert (response.status_code, response.json()["detail"]["code"]) == (422, "probe_unsupported"), family
+        assert _probe_audit(client) == []
+    assert volc_upstream.requests == []
+
+
+async def test_doubao_search_probe_asks_for_one_result_and_is_billed_per_request(db, volc_upstream: _FeedcoopUpstream, monkeypatch: pytest.MonkeyPatch) -> None:
+    """回空结果列表（探针搜的词多半没有结果）也算搜过这一次：搜索是按次计费的。"""
+    await _priced([("doubao_search", None, "search", "per_request", 0.02)])
+
+    class _NoHits(_FeedcoopUpstream):
+        async def __call__(self, request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            return httpx.Response(200, json={"ResponseMetadata": {"RequestId": "r"}, "Result": {"ResultCount": 0, "WebResults": []}})
+
+    stub = _NoHits()
+    monkeypatch.setattr(adapter_base, "_transport", httpx.MockTransport(stub))
+    with _client() as client:
+        _, binding = await _volc_tooled(client, "json_search")
+
+        response = _probe(client, binding)
+
+        assert (response.json()["ok"], response.json()["estimated_cost"]) == (True, pytest.approx(0.02))
+        assert _probe_audit(client)[0]["estimated_cost"] == pytest.approx(0.02)
+    assert json.loads(stub.requests[0].content) == {"Query": "connectivity test", "SearchType": "web", "Count": 1, "Filter": {"NeedUrl": True}}
+
+
+async def test_doubao_fetch_probe_reads_one_page(db, volc_upstream: _FeedcoopUpstream) -> None:
+    await _priced([("doubao_fetch", None, "fetch", "per_request", 0.003)])
+    with _client() as client:
+        _, binding = await _volc_tooled(client, "json_fetch")
+
+        assert _probe(client, binding).json()["estimated_cost"] == pytest.approx(0.003)
+
+    assert json.loads(volc_upstream.requests[0].content) == {"Url": "https://example.com"}
+
+
+async def test_a_doubao_page_without_a_body_still_counts_as_reachable_and_billed(db, monkeypatch: pytest.MonkeyPatch) -> None:
+    """网页访问成功却没有正文（要 JavaScript 才渲染）：这次调用计费，探活算调通，估花费按一页记。"""
+    stub = _FeedcoopUpstream(fetch_body="")
+    monkeypatch.setattr(adapter_base, "_transport", httpx.MockTransport(stub))
+    monkeypatch.setenv(VOLC_KEY_ENV, VOLC_KEY)
+    await _priced([("doubao_fetch", None, "fetch", "per_request", 0.003)])
+    with _client() as client:
+        _, binding = await _volc_tooled(client, "json_fetch")
+
+        assert _probe(client, binding).json()["estimated_cost"] == pytest.approx(0.003)
+
+
+class _RealtimeSocket:
+    """一路最小的 realtime 会话：建会话回 ``session.created``，关会话回 ``session.closed``（静音：一句都识别不出来）。"""
+
+    def __init__(self) -> None:
+        self.incoming: asyncio.Queue = asyncio.Queue()
+        self.sent: list[dict] = []
+
+    async def __aenter__(self) -> _RealtimeSocket:
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        return None
+
+    async def send(self, message: str) -> None:
+        event = json.loads(message)
+        self.sent.append(event)
+        if event["type"] == "session.create":
+            await self.incoming.put(json.dumps({"type": "session.created"}))
+        elif event["type"] == "session.close":
+            await self.incoming.put(json.dumps({"type": "session.closed"}))
+
+    def __aiter__(self) -> _RealtimeSocket:
+        return self
+
+    async def __anext__(self) -> Any:
+        return await self.incoming.get()
+
+
+async def test_realtime_asr_probe_sends_200ms_of_silence_over_one_websocket_session(db, volc_upstream: _FeedcoopUpstream, monkeypatch: pytest.MonkeyPatch) -> None:
+    """豆包实时识别按音频时长计费：探针送的就是 200 毫秒静音，按它估（价目表按秒填）。握手头是 X-Api-Key，不带 Bearer。"""
+    await _priced([("doubao_asr", None, "asr", "per_second", 0.001)])
+    socket = _RealtimeSocket()
+    opened: list[tuple[str, dict[str, str]]] = []
+
+    def fake_connect(url: str, headers: dict[str, str]) -> _RealtimeSocket:
+        opened.append((url, headers))
+        return socket
+
+    monkeypatch.setattr(asr_volcengine, "connect", fake_connect)
+    with _client() as client:
+        _, binding = await _volc_tooled(client, "ws_asr")
+
+        response = _probe(client, binding)
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert (body["ok"], body["probe_status"], body["http_status"]) == (True, "pass", 200), "静音：信封完整就算调通"
+        assert body["estimated_cost"] == pytest.approx(0.0002), "200 毫秒 × 0.001"
+        assert VOLC_KEY not in response.text
+        audit = _probe_audit(client)
+        assert [(row["endpoint"], row["estimated_cost"]) for row in audit] == [("wss://openspeech.example/api/v3/speech-to-text/realtime", pytest.approx(0.0002))], "审计里记的是真正连的 ws 地址"
+        assert client.get(f"/api/admin/capability-bindings/{binding['id']}").json()["probe_status"] == "pass"
+    assert opened == [("wss://openspeech.example/api/v3/speech-to-text/realtime", {"X-Api-Key": VOLC_KEY})], "只连一次；密钥走握手头"
+    appended = [event for event in socket.sent if event["type"] == "input_audio_buffer.append"]
+    assert [event["type"] for event in socket.sent][:1] == ["session.create"] and socket.sent[-1]["type"] == "session.close"
+    assert sum(len(base64.b64decode(event["audio"])) for event in appended) == 2 * 8000 * 200 // 1000, "8 kHz / 16-bit 单声道 200 毫秒，分包发出"
+    assert await _rows(ExternalApiCallRow) == [], "探针不写成本账本"
+
+
+async def test_a_rejected_realtime_handshake_is_recorded_with_its_status_and_without_the_key(db, volc_upstream: _FeedcoopUpstream, monkeypatch: pytest.MonkeyPatch) -> None:
+    def rejected(url: str, headers: dict[str, str]) -> None:
+        raise InvalidStatus(Response(401, "unauthorized", []))
+
+    monkeypatch.setattr(asr_volcengine, "connect", rejected)
+    with _client() as client:
+        _, binding = await _volc_tooled(client, "ws_asr")
+
+        response = _probe(client, binding)
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert (body["ok"], body["probe_status"], body["http_status"]) == (False, "fail", 401)
+        assert "握手" in body["error"] and VOLC_KEY not in response.text
+        assert (_probe_audit(client)[0]["http_status"], _probe_audit(client)[0]["endpoint"]) == (401, "wss://openspeech.example/api/v3/speech-to-text/realtime")
+        assert await _rows(ExternalApiCallRow) == []

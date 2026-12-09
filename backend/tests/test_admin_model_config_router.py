@@ -719,7 +719,8 @@ async def test_forms_export_schema_and_enums(db, master_key: str) -> None:
     by_family = {item["name"]: item["capabilities"] for item in forms["protocol_families"]}
     assert by_family["sse_tts"] == ["tts"] and by_family["json_search"] == ["search"] and by_family["openai_chat"] == ["llm"]
     assert by_family["multipart_ocr"] == ["ocr"], "DeepSeek 文档识别接上了 adapter：这个协议族可建了"
-    assert by_family["ws_asr"] == [], "未登记 adapter 的协议族不可建"
+    assert by_family["ws_asr"] == ["asr"], "批次 4 接上了豆包实时识别：能力表里声明的协议族现在都可建"
+    assert all(family["capabilities"] for family in forms["protocol_families"]), "没有「选得到却建不了」的协议族"
 
 
 async def test_registry_summary_reports_unpriced_and_source(db) -> None:
