@@ -12,8 +12,8 @@
 |---|---|---|
 | 1a 底座 | `model-config-1a-foundation` | **已合入**（2026-12-09，PR #105 rebase 合入，合入后 head `71f46c1b`）——本地评审与正式评审第 1–3 轮已处置（三轮合计 15 条成立已修、3 条不改并说明、1 条登记 backlog），推送后的第 4 轮另修 6 条、婉拒 2 条（其中标 `critical` 的迁移一条实证不成立），CI 全绿后合入；记录见 changelog「批次 1a」 |
 | 1b 物化层 | `model-config-1b-materialize`（从 1a 分支开出，已 rebase 到 main `71f46c1b`） | **已合入**（2026-12-09，PR #106 rebase 合入，合入后 head `6ee147d2`）——正式评审三轮已处置，上限外的第 4 轮（12 条 low）五条随批次 2 兑现、其余登记 backlog；改动清单 8 项全勾；验证清单里「管理员加一条 LLM → 实际 run」只完成了假上游的端到端，付费 live 未执行（本机无密钥，用例 opt-in）；记录见 changelog「批次 1b」 |
-| 2 360 adapter + 音色目录 + 媒体类型 | `model-config-2-adapters`（从 main `6ee147d2` 开出） | 已实现（2026-12-09），全量门禁通过，PR #107 评审中（第 1 轮 11 条已处置）——改动清单 17 项里 15 项全勾、2 项部分完成（「前端选择器放行渠道音色」：ViMax 任务的前端下拉过滤缺 allow；「音色目录」：音色工坊那一处消费方没接，生产路由缺 allow；两处都已报）；「音色端到端」的付费 live 未执行（本机没有 360 凭据）；记录见 changelog「批次 2」 |
-| 3 DeepSeek adapter | 待开 | 未开始 |
+| 2 360 adapter + 音色目录 + 媒体类型 | `model-config-2-adapters`（从 main `6ee147d2` 开出） | **已合入**（2026-12-09，PR #107 rebase 合入，合入后 head `b8460cab`）——正式评审三轮已处置（`high` 1 条、`medium` 5 条成立已改，1 条受 allow 限制婉拒），上限外的第 4–6 轮另修 1 条 `high`（360 合成把字符串成功码当错误）与 5 条 `medium`，一条 low 改后撤回、其余登记 backlog；改动清单 17 项里 15 项全勾、2 项部分完成（「前端选择器放行渠道音色」：ViMax 任务的前端下拉过滤缺 allow；「音色目录」：音色工坊那一处消费方没接，生产路由缺 allow；两处都已报）；「音色端到端」的付费 live 未执行（本机没有 360 凭据）；记录见 changelog「批次 2」 |
+| 3 DeepSeek adapter | `model-config-3-deepseek`（从批次 2 分支开出，已 rebase 到 main `b8460cab`） | 已实现、全量门禁已过（2026-12-09），PR 待开——改动清单 5 项全勾；相关 12 个文件 538 条、后端全量 `11929 passed`、变异 86 处全杀、根 `make check` 与前端门禁全绿；验证清单「adapter：每个协议族的请求构造与响应解析」DeepSeek 五个协议族已覆盖，「八能力各一条真实调用」的文档识别一项与 DeepSeek 四项在 `httpx.MockTransport` 上断言、opt-in live 用例已写好未执行（本机没有 DeepSeek 凭据）；记录见 changelog「批次 3」 |
 | 4 豆包 adapter + 收尾 | 待开 | 未开始 |
 
 **Goal**：让管理员在后台自由配置多渠道、按能力绑定模型与端点，后台配置能真实作用到运行时，且可回滚、可审计、可探活。
@@ -320,11 +320,11 @@
 
 批次 3：DeepSeek adapter（搜索 / 抓取 / OCR / TTS / ASR）
 
-- [ ] `search_deepseek.py` / `fetch_deepseek.py`（`/v1/tools/search`、`/v1/tools/fetch`，返回 Markdown）
-- [ ] `ocr_deepseek.py`（multipart，`purpose` 两档，保活换行解析）
-- [ ] `tts_deepseek.py`（REST + WS 流式，两音色，无语速）
-- [ ] `asr_deepseek.py`（multipart，8 MiB / 120 秒上限，无时间戳）
-- [ ] 前端能力面板对「无时间戳 / 无语速 / 120 秒」的显式提示
+- [x] `search_deepseek.py` / `fetch_deepseek.py`（`/v1/tools/search`、`/v1/tools/fetch`，返回 Markdown）（批次 3，2026-12-09）
+- [x] `ocr_deepseek.py`（multipart，`purpose` 两档，保活换行解析）（批次 3，2026-12-09）
+- [x] `tts_deepseek.py`（REST + WS 流式，两音色，无语速）（批次 3，2026-12-09——REST 默认、WS 由绑定参数选；WS 没有真连过上游）
+- [x] `asr_deepseek.py`（multipart，8 MiB / 120 秒上限，无时间戳）（批次 3，2026-12-09）
+- [x] 前端能力面板对「无时间戳 / 无语速 / 120 秒」的显式提示（批次 3，2026-12-09——组合说明由绑定表单逐条显示）
 
 批次 4：豆包新增能力 + 收尾
 
@@ -366,7 +366,7 @@
 - [x] 音色准入：渠道音色不被 `visible_doubao_voice_ids()` 判为「不在目录」；`preset:` / `edge:` / 裸 Neural id 仍抛 `RETIRED_VOICE_ERROR`（批次 2，2026-12-09）
 - [x] 视频链计价归因：doubao / qihu 音色命中对应渠道价目；未知音色显式 unpriced，**不落** `edge` 兜底桶冒充真实渠道（批次 2，2026-12-09）
 - [x] `_tts_concurrency`：渠道音色不落 5（按渠道限流档位取值）；带冒号与不带冒号两种前缀写法都能被 `_tts_concurrency` 与 `_cost_resolve_prices` 同时匹配（批次 2，2026-12-09）
-- [ ] adapter：每个协议族的请求构造与响应解析（mock + 录制的响应样本）——**部分完成（2026-12-09）**：360 的四个协议族已覆盖（`backend/tests/test_model_config_adapters_360.py`，51 条）；DeepSeek / 豆包的随批次 3 / 4
+- [ ] adapter：每个协议族的请求构造与响应解析（mock + 录制的响应样本）——**部分完成（2026-12-09）**：360 的四个协议族已覆盖（`backend/tests/test_model_config_adapters_360.py`）；DeepSeek 的五个协议族已覆盖（`backend/tests/test_model_config_adapters_deepseek.py`，批次 3）；豆包的随批次 4
 - [x] 前端：面板渲染、表单 schema 驱动、仅管理员可见、CSRF 头
 
 行为级：
@@ -378,7 +378,7 @@
 - [x] 停用被 `summarization.model_name` / `mode_defaults` 引用的模型 → 拒绝并给出引用点
 - [ ] 音色端到端：新增渠道 + 上架音色后，用户侧选择器可见、可作默认音色、合成走通（`RUN_LIVE=1`，最小 1 帧）——**部分完成（2026-12-09）**：进程内桩 adapter 下「写库 → 名册时钟周期 → 选择器可见 → 作默认 → 合成走通」已落并默认运行（`backend/tests/test_model_config_voices.py`）；真实合成未执行——本机没有 360 凭据
 - [x] 两个管理员并发保存 → 第二个 409
-- [ ] 八能力各一条真实调用断言：六种热生效能力（LLM / TTS / ASR / OCR / 搜索 / 抓取）在网关进程内直接断言（`RUN_LIVE=1`，最小付费，记录花费）；生图 / 生视频按 AGENTS.md 允许的形态——保存后断言「待重启」标记与 provider registry 落盘，真实生成调用列为「生效验证（部署侧）」条目，不在本计划内伪装成已验。完成定义维持「八能力」，其中两条以重启生效断言计。——**部分完成（2026-12-09）**：360 的 TTS / ASR / 搜索 / 抓取四项已在 `httpx.MockTransport` 上断言请求与解析（批次 2）；真实付费调用未执行；OCR 与豆包三项随批次 3 / 4
+- [ ] 八能力各一条真实调用断言：六种热生效能力（LLM / TTS / ASR / OCR / 搜索 / 抓取）在网关进程内直接断言（`RUN_LIVE=1`，最小付费，记录花费）；生图 / 生视频按 AGENTS.md 允许的形态——保存后断言「待重启」标记与 provider registry 落盘，真实生成调用列为「生效验证（部署侧）」条目，不在本计划内伪装成已验。完成定义维持「八能力」，其中两条以重启生效断言计。——**部分完成（2026-12-09）**：360 的 TTS / ASR / 搜索 / 抓取四项已在 `httpx.MockTransport` 上断言请求与解析（批次 2）；DeepSeek 的五项（含文档识别）同（批次 3），opt-in 用例 `backend/tests/test_model_config_live_deepseek.py` 已写好未执行；豆包三项随批次 4
 - [x] `MODEL_REGISTRY_SOURCE=yaml` 时：名册 = yaml、搜索/抓取回到 DDG+Jina、ASR/OCR 工具不挂载（批次 2，2026-12-09）
 
 **风险与回滚**

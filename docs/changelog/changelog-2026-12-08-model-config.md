@@ -1,11 +1,11 @@
 # 管理员端「八能力多渠道模型配置」（model-config）changelog
 
-> **状态**：执行中（批次 1a 已合入 main——PR #105，2026-12-09；批次 1b 已合入 main——PR #106，2026-12-09，合入后 head `6ee147d2`；批次 2 在 PR #107 评审中（第 4 轮处置已提交，待 CI 与评审结论）；3 / 4 未完成。执行计划 `docs/plans/pending/2026-12-08-model-config-plan.md`；未部署、未调用付费 API、未跑 live）。
+> **状态**：执行中（批次 1a 已合入 main——PR #105，2026-12-09；批次 1b 已合入 main——PR #106，2026-12-09，合入后 head `6ee147d2`；批次 2 已合入 main——PR #107，2026-12-09，合入后 head `b8460cab`；批次 3 已实现、PR 待开（已 rebase 到 `b8460cab`）；4 未完成。执行计划 `docs/plans/pending/2026-12-08-model-config-plan.md`；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：
-> - 做了什么：①（1a）模型渠道 / 渠道凭据 / 能力绑定三张表（外加审计、baseline、版本戳表）与幂等迁移；store / secrets / 引用点枚举 / 探针 / 首启 seed；管理员 API 19 个端点；控制台「模型渠道」「能力配置」两个管理员页签。②（1b）harness 侧名册 overlay 与绑定级回退、库 → 运行时名册的物化层、名册时钟（首版快照在 lifespan `yield` 之前 await，之后每 3 秒对一次版本戳）、`/api/models` 的 `registry_source` 三态。③（2）360 四个 adapter（智搜 / 网页分析 / 流式语音合成 / 录音识别）与能力分发、按 adapter 探活、搜索 / 抓取 / 识别挂成 agent 工具；搜索 / 抓取 / 文档识别 / 语音识别四种媒体类型贯穿计价与成本页；音色目录出合并视图，渠道音色经 `tts_bridge` 合成并记账。
+> - 做了什么：①（1a）模型渠道 / 渠道凭据 / 能力绑定三张表（外加审计、baseline、版本戳表）与幂等迁移；store / secrets / 引用点枚举 / 探针 / 首启 seed；管理员 API 19 个端点；控制台「模型渠道」「能力配置」两个管理员页签。②（1b）harness 侧名册 overlay 与绑定级回退、库 → 运行时名册的物化层、名册时钟（首版快照在 lifespan `yield` 之前 await，之后每 3 秒对一次版本戳）、`/api/models` 的 `registry_source` 三态。③（2）360 四个 adapter（智搜 / 网页分析 / 流式语音合成 / 录音识别）与能力分发、按 adapter 探活、搜索 / 抓取 / 识别挂成 agent 工具；搜索 / 抓取 / 文档识别 / 语音识别四种媒体类型贯穿计价与成本页；音色目录出合并视图，渠道音色经 `tts_bridge` 合成并记账。④（3）DeepSeek 五个 adapter（网页搜索 / 网页抓取 / 文档识别 / 语音合成 / 语音识别）与本地媒体处理（WAV 头解析、ffmpeg 管道归一与转码）；四个协议族接上探活；成本页补齐 provider 显示名；绑定表单显示所选组合的说明。
 > - 关键决策：不提供硬删（DELETE = 停用）；系统默认强制 `models[0]`；快照整体成功或整体拒绝，首发失败显式降级（`yaml-degraded`）而不是启动失败；`MODEL_REGISTRY_SOURCE=yaml` 是回滚开关不是故障；探针不写成本账本；参数表单由后端导出的 JSON Schema 驱动；TTS 不走分发（音色属于渠道，不跨渠道降级）；渠道音色不并进静态目录；工具类协议的探活只有「真实调用」一档、不写成本账本；名册取自库时才接管搜索 / 抓取；计价归因认不出就显式 unpriced。
 > - 影响面：1a 零运行时影响；**1b 之后运行时名册从「只读 yaml」变成「读库」**（首启 seed 的名册与 yaml 同序同键），合入并部署后默认生效；生图 / 生视频改完要重启。**批次 2 在没有任何工具类绑定时行为与原来一致**；配了之后——名册取自库时 agent 的搜索 / 抓取改走名册、识别工具挂载，上架的渠道音色进视频任务的选择器（音色工坊本期不接，见批次 2 的「与计划的偏差」）。
-> - 验证：后端 model-config 十一套 303 条 + 端到端 1 条（行为级 6 条，含真实 lifespan、真实轮询周期、真实 provider 客户端）、前端控制台 212 条；全量门禁与各轮评审处置见「验收记录」与对应小节；付费调用 0 笔——**live 未执行**（本机没有任何可用密钥），用例已写好、opt-in。批次 2：后端相关 44 个文件 927 条（行为级含真实名册时钟周期下停用绑定 → 工具卸载 / 音色消失 / 合成失败），变异 60 处全部被杀；**360 的真实上游一次都没打**。
+> - 验证：后端 model-config 十一套 303 条 + 端到端 1 条（行为级 6 条，含真实 lifespan、真实轮询周期、真实 provider 客户端）、前端控制台 212 条；全量门禁与各轮评审处置见「验收记录」与对应小节；付费调用 0 笔——**live 未执行**（本机没有任何可用密钥），用例已写好、opt-in。批次 2：后端相关 44 个文件 927 条（行为级含真实名册时钟周期下停用绑定 → 工具卸载 / 音色消失 / 合成失败），变异 60 处全部被杀；**360 的真实上游一次都没打**。批次 3：后端相关 12 个文件 538 条（行为级含真跑 ffmpeg 的转码与归一、经 HTTP 路由的探活），变异 86 处全部被杀；**DeepSeek 的真实上游一次都没打**（opt-in 用例已写好）。
 
 ## 批次 1a：底座
 
@@ -573,6 +573,62 @@ CI 7 项全绿（`review / e2e-tests / frontend-unit-tests / lint-frontend / qui
 
 本轮 RED（2 条新用例）：同名绑定那条先红在 `assert [两条绑定 id] == [一条]`；网页分析回「无正文」的探活估花费先红在 `assert None == 0.01`。第三处是 `search_360` 的文档说明，不需要用例。
 
+### 合入（PR #107，2026-12-09）
+
+六个 head、六轮评审后合入。约定内的三轮共 32 条意见：1 条 `high` 与 5 条 `medium` 成立并改、1 条 `medium` 受 allow 限制婉拒；`low` 15 条当场改、3 条不成立婉拒、其余登记 backlog。上限外的第 4–6 轮只有 `high` 必修：第 4 轮的 1 条 `high`（360 合成把字符串形态的成功码当成了错误）与 3 条 `medium` 当场改，1 条 `low` 改了又被既有用例拦下、撤回记 backlog；第 5 轮的 2 条 `medium` 当场改；第 6 轮没有 `high`，那条 `medium` 与第 4 轮撤回的是同一处，维持撤回，7 条 `low` 登记在后续批次的 backlog 里。最后一个 head `ac41d061` 的 CI 七项全绿（`review / e2e-tests / frontend-unit-tests / lint-frontend / quick-checks / backend-unit-tests / perf-budgets`），`gh pr merge 107 --rebase`，合入后 main head `b8460cab`（与分支 head 的树一致）；远程与本地分支 `model-config-2-adapters` 已删。批次 3 的分支随后 rebase 到这个 head。
+
+## 批次 3：DeepSeek adapter（搜索 / 抓取 / 文档识别 / 语音合成 / 语音识别）
+
+> 分支 `model-config-3-deepseek`（从批次 2 分支开出；批次 2 合入后 rebase 到 main `b8460cab`）。
+
+### 做法
+
+- **协议族与组合**：新增协议族 `stream_tts`（流式音频 TTS）与预设 `deepseek`（Bearer，与对话模型同一把 key，建议 env `DEEPSEEK_API_KEY`）；五个组合各带自己的价目键（`deepseek_search` / `deepseek_fetch` / `deepseek_ocr` / `deepseek_asr` / `deepseek_tts`）和给管理员看的说明（「无时间戳 / 无语速 / 单段 120 秒」就写在这里，由绑定表单显示）。
+- **参数 schema**：`SearchDeepSeekParams`（条数上限、是否要页面正文）、`OcrDeepSeekParams`（识别模式两档）、`TTSDeepSeekVoiceParams`（语种 / 性别 / 并发 / 传输）。
+- **公共底座**（`adapters/base.py`）：`_request` 支持 multipart；`_stream_bytes` 读整段流式响应体；`_error_object`（HTTP 200 的 body 里的错误对象）；`retryable_status`（408 也算值得再试）；`Speech.billable_chars`。
+- **本地媒体处理**（`adapters/media.py`，新）：WAV 头解析（流式文件的占位长度按实际字节算）、PCM 包成 WAV、经 ffmpeg 管道归一与换容器——输入输出都走管道不落盘，跑在专用线程池；归一输出封顶 125 秒；格式名只认 `[a-z0-9]{2,8}`（它会成为 ffmpeg 的一个参数）。
+- **五个 adapter**：
+  - `search_deepseek.py`：`POST /v1/tools/search`。`upstream_model` 只是显示名；条目内容取 `summary`，没有再退 `snippet`；绑定参数 `need_content` 打开才要正文；没有链接的条目丢掉；查询词超 128 字符在发请求之前拒。
+  - `fetch_deepseek.py`：`POST /v1/tools/fetch`。标题以一级标题放在正文前面（正文自己以标题开头时不重复加）；与 Reader 系同一个 4096 字符上限；**404 算「这个实现没拿到可用内容」**，交给下一条绑定；200 却没有正文是空结果（按一页记账），同样交给下一条绑定。
+  - `ocr_deepseek.py`：multipart——`purpose` 两档必填，`file` 带文件名，后缀 → MIME 写死在表里（不交给 `mimetypes` 按平台猜）。版面模式的引用标记只去壳、留下被引用的字，坐标标记整段去掉；`finish_reason == "length"` 的页尾注明被截断；HTTP 200 之后的失败在 body 的 `error` 对象里，超时类的才换绑定。
+  - `tts_deepseek.py`：`POST /v1/tools/tts`（REST，默认）或 WebSocket（绑定参数 `transport: ws`）。按上游口径的计费字符数超过 10000 在发请求之前拒；没有语速参数、不返回时间戳；只出 wav / pcm，要 mp3 时在网关里转码。
+  - `asr_deepseek.py`：multipart 整段上传。本来就是 16 位 PCM WAV（8000–48000 Hz，单 / 双声道）的原样上传，别的（mp3 / m4a / 视频 / 非 PCM 的 WAV）先归一成 16 kHz 单声道 PCM WAV；超 120 秒 / 8 MiB 按「这条渠道的上限」抛出（值得换下一条绑定）；空文字是 `EmptyResult`，带上信封里的时长。
+- **探活**：四个协议族（`json_fetch` / `multipart_ocr` / `multipart_asr` / `stream_tts`）登记探针；文档识别送一张现渲染的小图；TTS 探针按上游的计费字符估花费；上游回空结果时，按这个能力最小调用自带的那一份用量估（静音 200 毫秒、一张图、一页）。
+- **工具**：`ocr_document` 的后缀清单补上 Word / PPT / GIF（这家渠道收的格式），说明文字同步。
+- **账本**：渠道音色的 `char_count` 取 `Speech.billable_chars`——上游有自己的计费口径就用它的。
+- **前端**：成本页的 provider 显示名补齐（DeepSeek 五个键；顺带补上批次 2 漏掉的 `qihu_search` / `qihu_fetch` / `qihu_asr`）；绑定表单把所选组合的说明逐条列出来。
+- **opt-in live 用例**：`tests/test_model_config_live_deepseek.py`（`RUN_LIVE=1` + `MC_LIVE_DEEPSEEK_API_KEY`，七个用例合计不到 ¥0.02），本机没有凭据、未执行。
+
+### 计划未覆盖的实现决定
+
+58. **协议族命名 `stream_tts`**：计划的能力表没有给 DeepSeek TTS 列协议族，只有清单里一句「REST + WS 流式」；它与 360 的 `sse_tts`（SSE + base64 分片）是两种线上形态，各立一族。
+59. **REST 默认、WS 可选**：WS 只在两种场景有价值——要显式的结束事件（REST 没有，流被掐断只能靠时长推断），或经代理出网时 HTTP 流式响应被中途截断。它多一个依赖（`websockets` 目前只是 `uv.lock` 里的传递依赖），所以不设为默认。
+60. **REST 的截断检测是启发式**：上游文档写明「合成中途失败表现为响应提前结束」且没有错误帧。这里粗估文字的音节数（汉字一个一拍、假名半拍、拉丁字母三个折一拍），每秒超过 8 拍视为不可能——只拦「明显不够长」的截断（100 个字的音频只有 0.3 秒这种），拦不住小半段的丢失。宁可漏判，不把好音频判坏。
+61. **「上游模型是不是显示名」从按能力改成按组合**（`Combo.model_is_label`）：360 的识别绑定要按模型 id 查价，DeepSeek 的识别绑定没有模型档位——同一个能力下两种口径。
+62. **fetch 的 404 算可换绑定**：这条上游的 404 语义是「没拿到可用内容」，换 Reader 可能就读得到；403（安全策略）不绕。
+63. **归一化输出封顶 125 秒**：几小时的录音不会把整段 PCM 灌进内存；封顶值比最严的上限略大，超限的录音转码后仍然超限，时长校验照样拦得住。
+64. **成本账本记上游实际计费的字符数**：DeepSeek 中文一个字算两个计费字符，按原文长度记会少记一半；没有单独口径的渠道照旧按原文长度。
+65. **`TTSDeepSeekVoiceParams` 不复用 `TTSVoiceParams`**：后者的 `speed_ratio` / `model` 在这条上游上不生效，摆在表单里会让人以为能调。
+66. **空结果带上计费用量**（随批次 2 第 4 轮的 `EmptyResult` 口径，rebase 之后补齐）：抓取拿到 200 却没有正文、文档识别出的每一页都没有文字、识别回空文字，都是「上游调用成功、也计费，只是没有内容」——照样换下一条绑定，账本记一行成功并标 `empty`，用量分别是 1 页、处理过的页数（`page_count` 可读就用它）、信封里的时长（没有就不猜）。探活不读异常上的用量：每个能力的最小调用自带一份（与探针送出去的一致），空结果按它估。
+67. **DeepSeek 搜索回空列表是确定性答复，直接回空结果，不换下一条绑定**：与 DuckDuckGo 的「No results found」不同——那句里混着网络失败，分不开只能往下换；一家真搜索引擎回了空列表就是没有结果。再往下换只会多等一次下一条绑定的超时（DDG 是 30 秒），答案还是「No results found」。
+
+### 与计划的偏差
+
+- 清单 325 写的是「REST + WS 流式」：两种都实现了，但 WS 不是默认，而且**没有真连过上游**（只有打桩测试），见「未验证」。
+- DeepSeek TTS 没有语速参数：任务上的语速对它不生效。按计划做的是「前端显式提示」，没有做变速补偿（`ffmpeg atempo` 可补，未做）。
+- 标签型组合的「上游模型」一栏在表单里仍是必填：管理员要自己填一个显示名（组合说明里写了），没有做默认值。
+
+### RED 清单（批次 3）
+
+- 五个 adapter 的用例先红在 `ModuleNotFoundError`（模块尚不存在）。
+- **测试抓到两个真缺陷**：OCR 的引用标记把被引用的文字一起删掉了（期望 `第一页\n图 1`，实际 `第一页\n\n`）；转码参数 `-f mp3` 排在输出地址之后——一条没打算走真 ffmpeg 的用例默认要 mp3，意外当了探针，真 ffmpeg 直接报 `At least one output file must be specified`。
+- 真 ffmpeg 的行为级用例反过来校准了实现：管道输出的 WAV 头里长度是占位值（`RIFF\xff\xff\xff\xff`）、`fmt ` 与 `data ` 之间有 `LIST` 块、mp3 往返多出约 80 毫秒的编码器垫片——WAV 头解析按这些事实写。
+- 探活的四个协议族先红在 `probe_unsupported: 协议族 'json_fetch' 的探针尚未接入`；文档后缀先红在 `Unsupported file format: .pptx`；计费字符先红在 `assert [7, 7] == [14, 7]`。
+- 前端两条先红：标签原样显示（`expected 'qihu_search' not to be 'qihu_search'`）、说明块不存在（`expected [] to deeply equal [...]`）。
+- 写用例时自己的两处错（实现没错，改的是用例）：以为 `need_content: "yes"` 会被拒（pydantic 宽松模式接受）、以为多余的 `speed_ratio` 会被拒（参数 schema 有意允许自由扩展）。
+- **全量测试抓到一条陈旧断言**：`test_admin_model_config_router.py::test_forms_export_schema_and_enums` 拿 `multipart_ocr` 当「没登记 adapter 的协议族」的例子（批次 2 时是对的），批次 3 给它接上了 adapter——例子换成还没接的 `ws_asr`（批次 4 接上时再换）。定向套件全绿、全量才红：这条断言所在的文件不在批次 3 的定向清单里。
+- **rebase 到批次 2 第 4 轮处置之后**（`EmptyResult` 多了 `pages` / `duration_ms`，分发层把空结果记成成功）：DeepSeek 抓取的空页面先红在抛的是 `AdapterError: 网页抓取没有返回正文。`；空白文档的三条先红在 `assert None == 1`（`.pages`）；静音先红在 `assert None == 200`（`.duration_ms`）；探针那条一开始写错了方向——让上游回一个与送出去的音频不符的 150 毫秒、要求估花费跟着它走。探针送出去的就是 200 毫秒静音，真实上游回的时长只会与它相同，那段「优先取异常带出来的用量」实际走不到：撤掉代码，换成「信封里没带时长也按送出去的 200 毫秒估」这条用例（它钉的是空结果的估花费不依赖异常上带没带用量）。「信封里没有时长就不猜」那条是适配器层的守卫。rebase 本身冲突两处：工具层用例（批次 2 把识别用例抽成了 `_only_ocr`，批次 3 又加了 `_ocr_target` 与全格式用例）两份都留；changelog 与 backlog 两边各自追加的内容也都留。
+
 ## 验收记录
 
 定向套件（`cd backend && CI=true PYTHONPATH=. uv run --no-sync pytest <文件> -q -p no:cacheprovider`）：
@@ -744,7 +800,19 @@ CI 7 项全绿（`review / e2e-tests / frontend-unit-tests / lint-frontend / qui
 - 根 `make check` → 退出码 0：`All checks passed!` + `1434 files already formatted`、eslint `✖ 120 problems (0 errors, 120 warnings)`、prettier clean、knip 无未用导出、`i18n key 存活检测通过：937 个叶子全活。`、`OK 仓库治理约定全过`。前端本轮同样零改动
 - 第五个 head `a191d5ce` 的 PR 侧 CI（第 5 轮处置前）→ 七项全 pass、可合并
 
-付费调用 → 0 笔（1a、1b、2 都是）
+**批次 3**（分支 `model-config-3-deepseek`，rebase 到 main `b8460cab` 之后跑，2026-12-09）
+
+- 后端定向（12 个文件合跑）→ `538 passed, 1 warning in 43.73s`：`test_model_config_adapters_deepseek.py` 104、`test_model_config_adapters_360.py` 91、`test_admin_model_config_router.py` 75、`test_model_config_probing.py` 49、`test_model_config_store.py` 43、`test_model_config_capabilities.py` 32、`test_model_config_schemas.py` 29、`test_model_config_voices.py` 29、`test_model_config_dispatch.py` 27、`test_model_config_materialize.py` 26、`test_model_config_tools.py` 26、`test_model_config_media_types.py` 7（那 1 条 warning 是 langgraph 既有的弃用提示）
+- 行为级 → 两条真跑本机 ffmpeg 的用例（`test_wav_from_the_channel_becomes_an_mp3_the_video_pipeline_can_use`、`test_a_recording_in_another_container_reaches_the_channel_as_16khz_pcm_wav`）在上面的 104 条里；探活用例经真实路由 `POST /api/admin/capability-bindings/{id}/probe`，上游是 `httpx.MockTransport`
+- 变异核查（`/tmp/mc-b3/mutate2.py`：逐处改坏实现后跑定向用例，跑完还原）→ `86 killed, 0 survived`
+- 后端全量 `cd backend && make test` → `11929 passed, 107 skipped, 634 warnings in 260.95s (0:04:20)`，退出码 0。上一次跑是 `1 failed, 11928 passed, 107 skipped`——那 1 条就是 RED 清单里的陈旧断言；比批次 2 合入时多 130 条 passed、1 条 skipped（新 live 文件的模块级跳过）
+- `cd frontend && pnpm check` → `✖ 120 problems (0 errors, 120 warnings)` + `All matched files use Prettier code style!`（tsc 无输出）
+- 前端全量 `cd frontend && pnpm exec vitest run` → `Test Files 337 passed (337)` / `Tests 2844 passed (2844)`
+- `node scripts/check_i18n_keys.mjs` → `i18n key 存活检测通过：945 个叶子全活。`；`pnpm check:dead`（knip）→ 无未用导出（只有既有的 1 条 `.css knip.json` 配置提示）
+- 根 `make check` → 退出码 0：`All checks passed!` + `1443 files already formatted`、eslint `✖ 120 problems (0 errors, 120 warnings)`、prettier clean、knip 无未用导出（只有既有的 1 条 `.css knip.json` 配置提示）、`i18n key 存活检测通过：945 个叶子全活。`、`OK 仓库治理约定全过`
+- 逐笔可二分：在途的 8 个 WIP 提交重整为 5 笔（底座 / 接入 adapter 与探活 / 前端 / live 用例 / 文档）后，逐个检出跑 `tests/test_model_config_*.py` + `test_admin_model_config_router.py`——底座那笔 `515 passed, 1 skipped`、接入 adapter 那笔 `643 passed, 1 skipped`；其后一笔只加前端、一笔只加模块级跳过的 live 用例、一笔只动文档。重整后的终态树与跑全量的树相比只差验收记录与计划进度这两处文档
+
+付费调用 → 0 笔（1a、1b、2、3 都是）
 
 ## 未验证 / 待部署验证
 
@@ -781,6 +849,21 @@ CI 7 项全绿（`review / e2e-tests / frontend-unit-tests / lint-frontend / qui
 - **音色工坊没有接渠道音色**（生产路由不在 allow 内，只认 `doubao:` 前缀）：工坊的选择器里看不到渠道音色，这是有意的，见「与计划的偏差」。
 - **「音色端到端」的付费 live 未执行**（计划验证清单行为级第 5 条）：进程内桩守住了同一条路径，真实合成待有凭据后补——用例形态同 `test_model_config_live.py`，本批没有另写 opt-in 文件。
 
+**批次 3**
+
+- **五个 adapter 都只在 `httpx.MockTransport` 上验过**（本机没有 DeepSeek 凭据）：请求构造与响应解析是照官方文档写的，文档与实现之间有出入只有真调才看得出——搜索信封、OCR 的保活换行与版面标记、TTS 的 WAV 头形态、ASR 对静音的行为都未实测。
+- **WebSocket 传输只有打桩测试**：握手带 `Authorization` 头、`text` / `finish_text` 两帧、二进制音频帧到 `finish`——协议是照文档写的，没真连过。
+- **截断检测的阈值没有真实语速校准**：每秒 8 个音节是保守估计。
+- **计费字符是近似口径**（CJK 及其后的字符算 2、其余算 1）：全角标点怎么算以账单为准。
+- opt-in 用例已写好，补跑命令（合计不到 ¥0.02）：
+
+  ```sh
+  RUN_LIVE=1 MC_LIVE_DEEPSEEK_API_KEY=<key> \
+    cd backend && PYTHONPATH=. uv run pytest tests/test_model_config_live_deepseek.py -q --junitxml=/tmp/deepseek-live.xml
+  ```
+
+  跑完把 JUnit 属性里的上游回报（识别文本、音频字节数、静音行为）回填到这一节。
+
 ## 付费调用记录
 
 批次 1a：0 笔（探针全部走 MockTransport）。
@@ -788,6 +871,8 @@ CI 7 项全绿（`review / e2e-tests / frontend-unit-tests / lint-frontend / qui
 批次 1b：0 笔。live 用例未执行——原因与补跑命令见「未验证 / 待部署验证」；端到端用例的上游是进程内的假服务，不出钱。
 
 批次 2：0 笔。四个 360 adapter 与探活全部走 `httpx.MockTransport`；本机没有任何 360 凭据。
+
+批次 3：0 笔。五个 DeepSeek adapter 与探活全部走 `httpx.MockTransport`、ffmpeg 用的是本机安装的那一份；本机没有任何 DeepSeek 凭据。
 
 ## 部署注意项
 
@@ -812,3 +897,12 @@ CI 7 项全绿（`review / e2e-tests / frontend-unit-tests / lint-frontend / qui
 - ViMax 任务不支持渠道音色：试听 / 新建 / 改盘面 / 生成音频都报「ViMax 视频暂不支持渠道音色，请改选豆包音色或克隆音色」；ViMax 的默认音色仍是豆包。
 - 豆包没配 `VOLCENGINE_VOICE_ACCESS_KEY` 时，标准视频链的默认音色会落到该语种优先级最高的上架渠道音色（此前是直接失败）。
 - 成本页「素材生成调用」面板现在含搜索 / 抓取 / 识别的调用（标题文案未改）。
+
+**批次 3**
+
+- DeepSeek 的渠道用 Bearer 凭据，建议 env 名 `DEEPSEEK_API_KEY`（与对话模型同一把 key）；渠道 = 账号 + 端点 + 协议族，五个工具类协议族各建一条渠道。
+- 配价：搜索 / 抓取 / 文档识别 / 语音识别没有模型档位，用**渠道级价目行**（`model_id` 留空）——按「上游模型」一栏的显示名去建模型级价目行是查不到的。官方牌价（2026-12）：搜索 / 抓取 ¥5 / 千次、文档识别 ¥1.5 / 千页、语音识别 ¥0.78 / 小时（限时 5 折）、语音合成 ¥3 / 万计费字符（限时 5 折）；语音合成按音色 id（`stella` / `tide`）建模型级的 `per_kilo_char` 价目。
+- 网关镜像里要有 ffmpeg（视频链本就依赖）：mp3 落盘、mp3 / 视频录音送识别前的归一都靠它。
+- 语音识别单段最长 120 秒、最大 8 MiB：更长的录音要先切段，工具层没有自动切。
+- DeepSeek 的音色没有字级时间戳（字幕回落到句级）、任务语速对它不生效——管理台的绑定表单里有这些说明；默认传输是 REST，经代理出网时流式响应被掐断的话把绑定参数 `transport` 改成 `ws`。
+- `websockets` 目前只是 `uv.lock` 里的传递依赖：批次 3 的 WS 传输（默认不用）与批次 4 的豆包 realtime 识别都靠它，显式声明一事记在 backlog（`pyproject.toml` 不在本计划 allow 内）。
