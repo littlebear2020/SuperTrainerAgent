@@ -1,11 +1,11 @@
 # 管理员端「八能力多渠道模型配置」（model-config）changelog
 
-> **状态**：执行中（批次 1a 已合入 main——PR #105，2026-12-09；批次 1b 已合入 main——PR #106，2026-12-09，合入后 head `6ee147d2`；批次 2 已合入 main——PR #107，2026-12-09，合入后 head `b8460cab`；批次 3 评审中——PR #108，第 1、2 轮已处置（前两个 head 的 CI 都是七项全过）；4 未完成。执行计划 `docs/plans/pending/2026-12-08-model-config-plan.md`；未部署、未调用付费 API、未跑 live）。
+> **状态**：执行中（批次 1a 已合入 main——PR #105，2026-12-09；批次 1b 已合入 main——PR #106，2026-12-09，合入后 head `6ee147d2`；批次 2 已合入 main——PR #107，2026-12-09，合入后 head `b8460cab`；批次 3 已合入 main——PR #108，2026-12-09，合入后 head `75bddef4`；批次 4 进行中。执行计划 `docs/plans/pending/2026-12-08-model-config-plan.md`；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：
 > - 做了什么：①（1a）模型渠道 / 渠道凭据 / 能力绑定三张表（外加审计、baseline、版本戳表）与幂等迁移；store / secrets / 引用点枚举 / 探针 / 首启 seed；管理员 API 19 个端点；控制台「模型渠道」「能力配置」两个管理员页签。②（1b）harness 侧名册 overlay 与绑定级回退、库 → 运行时名册的物化层、名册时钟（首版快照在 lifespan `yield` 之前 await，之后每 3 秒对一次版本戳）、`/api/models` 的 `registry_source` 三态。③（2）360 四个 adapter（智搜 / 网页分析 / 流式语音合成 / 录音识别）与能力分发、按 adapter 探活、搜索 / 抓取 / 识别挂成 agent 工具；搜索 / 抓取 / 文档识别 / 语音识别四种媒体类型贯穿计价与成本页；音色目录出合并视图，渠道音色经 `tts_bridge` 合成并记账。④（3）DeepSeek 五个 adapter（网页搜索 / 网页抓取 / 文档识别 / 语音合成 / 语音识别）与本地媒体处理（WAV 头解析、ffmpeg 管道归一与转码）；四个协议族接上探活；成本页补齐 provider 显示名；绑定表单显示所选组合的说明。
 > - 关键决策：不提供硬删（DELETE = 停用）；系统默认强制 `models[0]`；快照整体成功或整体拒绝，首发失败显式降级（`yaml-degraded`）而不是启动失败；`MODEL_REGISTRY_SOURCE=yaml` 是回滚开关不是故障；探针不写成本账本；参数表单由后端导出的 JSON Schema 驱动；TTS 不走分发（音色属于渠道，不跨渠道降级）；渠道音色不并进静态目录；工具类协议的探活只有「真实调用」一档、不写成本账本；名册取自库时才接管搜索 / 抓取；计价归因认不出就显式 unpriced。
 > - 影响面：1a 零运行时影响；**1b 之后运行时名册从「只读 yaml」变成「读库」**（首启 seed 的名册与 yaml 同序同键），合入并部署后默认生效；生图 / 生视频改完要重启。**批次 2 在没有任何工具类绑定时行为与原来一致**；配了之后——名册取自库时 agent 的搜索 / 抓取改走名册、识别工具挂载，上架的渠道音色进视频任务的选择器（音色工坊本期不接，见批次 2 的「与计划的偏差」）。
-> - 验证：后端 model-config 十一套 303 条 + 端到端 1 条（行为级 6 条，含真实 lifespan、真实轮询周期、真实 provider 客户端）、前端控制台 212 条；全量门禁与各轮评审处置见「验收记录」与对应小节；付费调用 0 笔——**live 未执行**（本机没有任何可用密钥），用例已写好、opt-in。批次 2：后端相关 44 个文件 927 条（行为级含真实名册时钟周期下停用绑定 → 工具卸载 / 音色消失 / 合成失败），变异 60 处全部被杀；**360 的真实上游一次都没打**。批次 3：后端相关 12 个文件 544 条（行为级含真跑 ffmpeg 的转码与归一、经 HTTP 路由的探活），变异 95 处全部被杀；**DeepSeek 的真实上游一次都没打**（opt-in 用例已写好）。
+> - 验证：后端 model-config 十一套 303 条 + 端到端 1 条（行为级 6 条，含真实 lifespan、真实轮询周期、真实 provider 客户端）、前端控制台 212 条；全量门禁与各轮评审处置见「验收记录」与对应小节；付费调用 0 笔——**live 未执行**（本机没有任何可用密钥），用例已写好、opt-in。批次 2：后端相关 44 个文件 927 条（行为级含真实名册时钟周期下停用绑定 → 工具卸载 / 音色消失 / 合成失败），变异 60 处全部被杀；**360 的真实上游一次都没打**。批次 3：后端相关 12 个文件 549 条（行为级含真跑 ffmpeg 的转码与归一、经 HTTP 路由的探活），变异 97 处全部被杀；**DeepSeek 的真实上游一次都没打**（opt-in 用例已写好）。
 
 ## 批次 1a：底座
 
@@ -579,7 +579,7 @@ CI 7 项全绿（`review / e2e-tests / frontend-unit-tests / lint-frontend / qui
 
 ## 批次 3：DeepSeek adapter（搜索 / 抓取 / 文档识别 / 语音合成 / 语音识别）
 
-> 分支 `model-config-3-deepseek`（从批次 2 分支开出；批次 2 合入后 rebase 到 main `b8460cab`）。
+> 分支 `model-config-3-deepseek`（从批次 2 分支开出；批次 2 合入后 rebase 到 main `b8460cab`）。已合入——PR #108，合入后 main head `75bddef4`。
 
 ### 做法
 
@@ -666,6 +666,20 @@ PR 先开 draft，转正式之前请一个只读的评审方按接口契约、�
   3. 绑定表单 `editingCombo.notes.length` 建议加 `?? []`：`notes` 在后端导出的类型里必有（组合表里是元组，序列化后恒为数组），不为例外响应加防御。
   4. WS 路径在 `finish` 成功后建议再按音节数校验时长：WebSocket 走 TCP，帧不丢也不乱序，流被掐断的表现是收不到 `finish`（已按失败处理）。`finish` 成功就是完整性保证，再套一层启发式只会多出误判。
   5. `ImageFont.load_default(size=…)` 依赖 Pillow ≥ 10.1：`pyproject.toml` 钉的是 `pillow>=12.3.0`。
+
+### 正式评审第 3 轮处置（PR #108，2026-12-09）
+
+第三个 head `57a530e6`：评审给了 3 条意见，没有 `high`。按上限，从这一轮起只有 `high` 必修——三条都不改代码，处置留在 PR 评论里。
+
+- **`bug · medium` 不改**：评审认为 DeepSeek 搜索在 200 且结果为空时应当抛 `EmptyResult`、回退到下一条搜索绑定。这是决定 67 的有意口径（与 360 智搜一致）：一家搜索引擎回了空的结果列表，就是「没有结果」的确定性答复；DuckDuckGo 的「No results found」要换绑定，是因为那句话里混着网络失败、分不开。抓取 / 识别的空结果换绑定是另一回事——同一个 URL、同一段音频换一家可能就有内容。
+- **`maintainability · low` 不改**：WS 会话的 `except Exception` 范围是有意的——这条路径只有桥的重试环兜着，第三方库冒出来的任何异常都不能以原始形态穿出；收窄范围等于赌 `websockets` 的异常类型是个闭集。
+- **`bug · low` 随批次 4 兑现**：`base_url` 不带 scheme 时 `ws_url` 会静默产出非法的 ws 地址。批次 4 抽 WebSocket 公共件时在拼地址处校验（语音合成的 WS 与豆包实时识别共用）。
+
+### 合入（PR #108，2026-12-09）
+
+三个 head、三轮评审后合入。约定内的两轮共 7 条意见：`medium` 1 条成立已改；`low` 6 条里 2 条顺手改、1 条改一半、3 条不改并说明；另随第 1 轮改了一处自己发现的（搜索词超长可换绑定）。上限外的第 3 轮没有 `high`：1 条 `medium` 婉拒，2 条 `low` 一条不改、一条随批次 4 兑现。转正式之前另做了一轮本地评审（7 条发现，4 条成立已改、3 条不改并说明）。最后一个 head `57a530e6` 的 CI：`backend-unit-tests` 第一次红了 1 条与本次改动无关的并发用例，重跑后七项全绿；`gh pr merge 108 --rebase`，合入后 main head `75bddef4`（与分支 head 的树一致）；远程与本地分支 `model-config-3-deepseek` 已删。
+
+**CI 上偶发的并发用例**：`tests/test_lead_agent_prompt.py::test_clear_cache_does_not_spawn_parallel_refresh_workers`（`assert 2 == 1`，其余 `11941 passed`）。它测的是 lead agent 技能缓存的刷新线程，与 model-config 没有交集；同 PR 前两个 head 与本地多次全量都过。读了一遍刷新逻辑（`deerflow/agents/lead_agent/prompt.py`）：刷新线程在缓存失效后会循环续命，上一个用例留下的线程可能和本用例撞在一起——记进 backlog。
 
 ## 验收记录
 
@@ -878,6 +892,7 @@ PR 先开 draft，转正式之前请一个只读的评审方按接口契约、�
 - 根 `make check` → 退出码 0：`All checks passed!` + `1443 files already formatted`、eslint `✖ 120 problems (0 errors, 120 warnings)`、prettier clean、knip 无未用导出（只有既有的 1 条 `.css knip.json` 配置提示）、`i18n key 存活检测通过：945 个叶子全活。`、`OK 仓库治理约定全过`
 - 前端本轮零改动
 - 第二个 head `f4c528dd` 的 PR 侧 CI（第 2 轮处置前）→ 七项全 pass、可合并
+- 第三个 head `57a530e6` 的 PR 侧 CI（第 3 轮处置前）→ `backend-unit-tests` 第一次 `1 failed, 11941 passed, 105 skipped`：红的是 `tests/test_lead_agent_prompt.py::test_clear_cache_does_not_spawn_parallel_refresh_workers`（`assert 2 == 1`），与本次改动无关；`gh run rerun --failed` 后七项全 pass、可合并
 
 付费调用 → 0 笔（1a、1b、2、3 都是）
 
