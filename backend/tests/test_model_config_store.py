@@ -1,6 +1,6 @@
 """model-config store：渠道 / 凭据 / 绑定的读写、版本戳、乐观锁、停用守卫、reorder 与审计。
 
-计划：docs/plans/pending/2026-12-08-model-config-plan.md 批次 1a。对应验证清单
+计划：docs/plans/2026-12-08-model-config-plan.md 批次 1a。对应验证清单
 「store：CRUD、乐观锁 409、同能力 priority 唯一、凭据 active 唯一、系统默认唯一」
 「两个管理员并发保存 → 第二个 409」「/reorder 在唯一约束下不冲突」「停用被引用的模型 → 拒绝并给出引用点」
 的 store 层。探针与 seed 见 ``test_model_config_probe_and_seed.py``。

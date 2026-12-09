@@ -1,6 +1,6 @@
 """模型渠道 / 渠道凭据 / 能力绑定三张业务表，加审计、baseline 与版本戳三张配套表。
 
-管理员端八能力多渠道模型配置（``docs/plans/pending/2026-12-08-model-config-plan.md``）。
+管理员端八能力多渠道模型配置（``docs/plans/2026-12-08-model-config-plan.md``）。
 
 落在 harness 持久层而非 ``app/``：``migrations/env.py`` 与 ``bootstrap`` 都整包 import
 ``deerflow.persistence.models``，表注册只需在那里加一行（计划「模型注册一处必需」）。

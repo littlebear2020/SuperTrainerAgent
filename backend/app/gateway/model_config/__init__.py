@@ -1,4 +1,4 @@
-"""管理员端八能力多渠道模型配置（docs/plans/pending/2026-12-08-model-config-plan.md）。
+"""管理员端八能力多渠道模型配置（docs/plans/2026-12-08-model-config-plan.md）。
 
 - ``schemas``：能力 / 协议族 / 预设枚举与「能力 × 协议族」参数 schema；
 - ``secrets``：env / encrypted 两种凭据来源与密钥字段守卫；

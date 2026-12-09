@@ -92,7 +92,7 @@ voice_twin/
 
 ## Model Config（管理员端「八能力多渠道模型配置」，`app/gateway/model_config/`）
 
-管理员在控制台里管理模型渠道 / 渠道凭据 / 能力绑定（对话、生图、生视频、语音合成、语音识别、文档识别、搜索、抓取），运行时名册取自库。来历、五轮评审修订与各批次的决定见 `docs/changelog/changelog-2026-12-08-model-config.md` 与 `docs/plans/` 下的 `2026-12-08-model-config-plan.md`（执行期间在 `pending/`）。
+管理员在控制台里管理模型渠道 / 渠道凭据 / 能力绑定（对话、生图、生视频、语音合成、语音识别、文档识别、搜索、抓取），运行时名册取自库。来历、五轮评审修订与各批次的决定见 `docs/changelog/changelog-2026-12-08-model-config.md` 与 `docs/plans/2026-12-08-model-config-plan.md`。
 
 **数据与写入口**：
 
