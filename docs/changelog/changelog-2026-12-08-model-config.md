@@ -1,11 +1,11 @@
 # 管理员端「八能力多渠道模型配置」（model-config）changelog
 
-> **状态**：执行中（批次 1a 已合入 main——PR #105，2026-12-09；批次 1b 已合入 main——PR #106，2026-12-09，合入后 head `6ee147d2`；批次 2 已合入 main——PR #107，2026-12-09，合入后 head `b8460cab`；批次 3 已实现、PR 待开（已 rebase 到 `b8460cab`）；4 未完成。执行计划 `docs/plans/pending/2026-12-08-model-config-plan.md`；未部署、未调用付费 API、未跑 live）。
+> **状态**：执行中（批次 1a 已合入 main——PR #105，2026-12-09；批次 1b 已合入 main——PR #106，2026-12-09，合入后 head `6ee147d2`；批次 2 已合入 main——PR #107，2026-12-09，合入后 head `b8460cab`；批次 3 评审中——PR #108，第 1 轮已处置（head `7e4df6a6` 的 CI 七项全过）；4 未完成。执行计划 `docs/plans/pending/2026-12-08-model-config-plan.md`；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：
 > - 做了什么：①（1a）模型渠道 / 渠道凭据 / 能力绑定三张表（外加审计、baseline、版本戳表）与幂等迁移；store / secrets / 引用点枚举 / 探针 / 首启 seed；管理员 API 19 个端点；控制台「模型渠道」「能力配置」两个管理员页签。②（1b）harness 侧名册 overlay 与绑定级回退、库 → 运行时名册的物化层、名册时钟（首版快照在 lifespan `yield` 之前 await，之后每 3 秒对一次版本戳）、`/api/models` 的 `registry_source` 三态。③（2）360 四个 adapter（智搜 / 网页分析 / 流式语音合成 / 录音识别）与能力分发、按 adapter 探活、搜索 / 抓取 / 识别挂成 agent 工具；搜索 / 抓取 / 文档识别 / 语音识别四种媒体类型贯穿计价与成本页；音色目录出合并视图，渠道音色经 `tts_bridge` 合成并记账。④（3）DeepSeek 五个 adapter（网页搜索 / 网页抓取 / 文档识别 / 语音合成 / 语音识别）与本地媒体处理（WAV 头解析、ffmpeg 管道归一与转码）；四个协议族接上探活；成本页补齐 provider 显示名；绑定表单显示所选组合的说明。
 > - 关键决策：不提供硬删（DELETE = 停用）；系统默认强制 `models[0]`；快照整体成功或整体拒绝，首发失败显式降级（`yaml-degraded`）而不是启动失败；`MODEL_REGISTRY_SOURCE=yaml` 是回滚开关不是故障；探针不写成本账本；参数表单由后端导出的 JSON Schema 驱动；TTS 不走分发（音色属于渠道，不跨渠道降级）；渠道音色不并进静态目录；工具类协议的探活只有「真实调用」一档、不写成本账本；名册取自库时才接管搜索 / 抓取；计价归因认不出就显式 unpriced。
 > - 影响面：1a 零运行时影响；**1b 之后运行时名册从「只读 yaml」变成「读库」**（首启 seed 的名册与 yaml 同序同键），合入并部署后默认生效；生图 / 生视频改完要重启。**批次 2 在没有任何工具类绑定时行为与原来一致**；配了之后——名册取自库时 agent 的搜索 / 抓取改走名册、识别工具挂载，上架的渠道音色进视频任务的选择器（音色工坊本期不接，见批次 2 的「与计划的偏差」）。
-> - 验证：后端 model-config 十一套 303 条 + 端到端 1 条（行为级 6 条，含真实 lifespan、真实轮询周期、真实 provider 客户端）、前端控制台 212 条；全量门禁与各轮评审处置见「验收记录」与对应小节；付费调用 0 笔——**live 未执行**（本机没有任何可用密钥），用例已写好、opt-in。批次 2：后端相关 44 个文件 927 条（行为级含真实名册时钟周期下停用绑定 → 工具卸载 / 音色消失 / 合成失败），变异 60 处全部被杀；**360 的真实上游一次都没打**。批次 3：后端相关 12 个文件 543 条（行为级含真跑 ffmpeg 的转码与归一、经 HTTP 路由的探活），变异 92 处全部被杀；**DeepSeek 的真实上游一次都没打**（opt-in 用例已写好）。
+> - 验证：后端 model-config 十一套 303 条 + 端到端 1 条（行为级 6 条，含真实 lifespan、真实轮询周期、真实 provider 客户端）、前端控制台 212 条；全量门禁与各轮评审处置见「验收记录」与对应小节；付费调用 0 笔——**live 未执行**（本机没有任何可用密钥），用例已写好、opt-in。批次 2：后端相关 44 个文件 927 条（行为级含真实名册时钟周期下停用绑定 → 工具卸载 / 音色消失 / 合成失败），变异 60 处全部被杀；**360 的真实上游一次都没打**。批次 3：后端相关 12 个文件 544 条（行为级含真跑 ffmpeg 的转码与归一、经 HTTP 路由的探活），变异 95 处全部被杀；**DeepSeek 的真实上游一次都没打**（opt-in 用例已写好）。
 
 ## 批次 1a：底座
 
@@ -588,7 +588,7 @@ CI 7 项全绿（`review / e2e-tests / frontend-unit-tests / lint-frontend / qui
 - **公共底座**（`adapters/base.py`）：`_request` 支持 multipart；`_stream_bytes` 读整段流式响应体；`_error_object`（HTTP 200 的 body 里的错误对象）；`retryable_status`（408 也算值得再试）；`Speech.billable_chars`。
 - **本地媒体处理**（`adapters/media.py`，新）：WAV 头解析（流式文件的占位长度按实际字节算）、PCM 包成 WAV、经 ffmpeg 管道归一与换容器——输入输出都走管道不落盘，跑在专用线程池；归一输出封顶 125 秒；格式名只认 `[a-z0-9]{2,8}`（它会成为 ffmpeg 的一个参数）。
 - **五个 adapter**：
-  - `search_deepseek.py`：`POST /v1/tools/search`。`upstream_model` 只是显示名；条目内容取 `summary`，没有再退 `snippet`；绑定参数 `need_content` 打开才要正文；没有链接的条目丢掉；查询词超 128 字符在发请求之前拒。
+  - `search_deepseek.py`：`POST /v1/tools/search`。`upstream_model` 只是显示名；条目内容取 `summary`，没有再退 `snippet`；绑定参数 `need_content` 打开才要正文；没有链接的条目丢掉；查询词超 128 字符在发请求之前拒——这是这条渠道的上限，值得换下一条绑定（各搜索渠道的上限并不相同）。
   - `fetch_deepseek.py`：`POST /v1/tools/fetch`。标题以一级标题放在正文前面（正文自己以标题开头时不重复加）；与 Reader 系同一个 4096 字符上限；**404 算「这个实现没拿到可用内容」**，交给下一条绑定；200 却没有正文是空结果（按一页记账），同样交给下一条绑定。
   - `ocr_deepseek.py`：multipart——`purpose` 两档必填，`file` 带文件名，后缀 → MIME 写死在表里（不交给 `mimetypes` 按平台猜）。版面模式的引用标记只去壳、留下被引用的字，坐标标记整段去掉；`finish_reason == "length"` 的页尾注明被截断；HTTP 200 之后的失败在 body 的 `error` 对象里，超时类的才换绑定。
   - `tts_deepseek.py`：`POST /v1/tools/tts`（REST，默认）或 WebSocket（绑定参数 `transport: ws`）。按上游口径的计费字符数超过 10000 在发请求之前拒；没有语速参数、不返回时间戳；只出 wav / pcm，要 mp3 时在网关里转码。REST 的截断判定按「滤掉 markdown 之后的音节数对不对得上时长」算（上游默认先滤再读）。
@@ -643,6 +643,17 @@ PR 先开 draft，转正式之前请一个只读的评审方按接口契约、�
   5. 文档识别 / 语音识别在 HTTP 200 的 body 里回的 `gateway_timeout_error` 被标成可换绑定，官方文档把它列在「不可重试」里。——「不可重试」说的是别对同一家重发。分发层每条绑定只试一次，`retryable` 在这里的含义是「换下一条绑定」，与计划的「超时降级」一致（HTTP 504 同样换绑定）。不改。
   6. 抓取的 HTTP 404 可换绑定：原决定 62，维持。
   7. `billable_chars` 对非中英文字符的近似口径：上游对韩文 / emoji 怎么计费文档没写，维持近似，实测后回填。
+
+### 正式评审第 1 轮处置（PR #108，2026-12-09）
+
+第 1 个 head `7e4df6a6` 的评审给了两条意见：
+
+- **`bug · medium` 成立已改**：语音合成 WS 传输里 `from websockets.exceptions import …` 写在 `try` 外面——`websockets` 只是 `uv.lock` 里的传递依赖，网关里没装时这里是 `ImportError`，以原始形态穿出桥的重试环。把 import 挪进 `try`，单独归一成不可换绑定的 `AdapterError`（「网关里没有安装 websockets」：环境缺依赖，重试、换绑定都不会好；REST 传输不受影响）。
+- **`documentation · low` 改一半**：成本页英文标签 `DeepSeek Fetch` 与中文「DeepSeek 网页抓取」语义不完全一致，改成 `DeepSeek Web Fetch`。评审同时点到的 `360 Web Reader`（中文「360 网页分析」）不改：360 这一项是对话模型读页面的 reader 形态，英文按形态命名是有意的。
+
+随这一轮一并改的（处置时自己发现，不在评审意见里）：
+
+- **DeepSeek 搜索词超长从「不可换绑定」改成「值得换下一条绑定」**：原先的理由是「换一条同样上限的绑定也不会好」，但各搜索渠道的上限并不相同（DeepSeek 128、豆包 100、DuckDuckGo 没有上限）——按原口径，一条 129 个字符的搜索词会让整个搜索失败，而排在后面的绑定本可以搜得成。空搜索词照旧不可换绑定。
 
 ## 验收记录
 
@@ -835,6 +846,16 @@ PR 先开 draft，转正式之前请一个只读的评审方按接口契约、�
 - 后端全量 `cd backend && make test` → `11934 passed, 107 skipped, 632 warnings in 159.88s (0:02:39)`，退出码 0（比处置前多 5 条 passed = 新增的用例数）
 - 根 `make check` → 退出码 0：`All checks passed!` + `1443 files already formatted`、eslint `✖ 120 problems (0 errors, 120 warnings)`、prettier clean、knip 无未用导出（只有既有的 1 条 `.css knip.json` 配置提示）、`i18n key 存活检测通过：945 个叶子全活。`、`OK 仓库治理约定全过`
 - 前端本轮零改动，没有重跑前端套件；推送时 pre-push 钩子照常跑了前端测试与 typecheck
+
+**批次 3 正式评审第 1 轮处置之后重跑**（2026-12-09）
+
+- 先红后绿：缺 `websockets` 那条先红在 `ModuleNotFoundError: import of websockets.exceptions halted; None in sys.modules`（原始异常穿出，评审说的就是它）；搜索词超长那条先红在 `assert False is True`（`retryable` 原为 False）
+- 后端定向（12 个文件合跑）→ `544 passed, 1 warning in 16.97s`：`test_model_config_adapters_deepseek.py` 110（多出 1 条：网关没装 `websockets`），其余 11 个文件的条数不变
+- 变异核查（`/tmp/mc-b3/mutate4.py`）→ `95 killed, 0 survived`：上一轮 92 处 + 3 处 = 95——原先的 S1 随代码拆成「空搜索词不拦」与「超长不拦」两处，另加「超长不可换绑定」与「缺 websockets 当成可换绑定」
+- 后端全量 `cd backend && make test` → `11935 passed, 107 skipped, 634 warnings in 88.86s (0:01:28)`，退出码 0（比上一轮多 1 条 passed = 新增的用例数）
+- 根 `make check` → 退出码 0：`All checks passed!` + `1443 files already formatted`、eslint `✖ 120 problems (0 errors, 120 warnings)`、prettier clean、knip 无未用导出（只有既有的 1 条 `.css knip.json` 配置提示）、`i18n key 存活检测通过：945 个叶子全活。`、`OK 仓库治理约定全过`
+- 前端只改了一个英文标签：`pnpm exec vitest run tests/unit/core/console tests/unit/components/workspace/console` → `Test Files 19 passed (19)` / `Tests 223 passed (223)`；`pnpm check` → `✖ 120 problems (0 errors, 120 warnings)` + `All matched files use Prettier code style!`；`node scripts/check_i18n_keys.mjs` → `i18n key 存活检测通过：945 个叶子全活。`
+- 第一个 head `7e4df6a6` 的 PR 侧 CI（第 1 轮处置前）→ 七项全 pass（`lint-frontend / review / e2e-tests / frontend-unit-tests / quick-checks / backend-unit-tests / perf-budgets`）
 
 付费调用 → 0 笔（1a、1b、2、3 都是）
 
