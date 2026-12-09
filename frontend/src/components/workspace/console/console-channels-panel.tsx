@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -176,6 +176,9 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
   const { t } = useI18n();
   const c = t.console;
   const confirmDialog = useConfirm();
+  /** 表单会话号：每打开一张表单（渠道或凭据）就 +1。保存回调是异步回来的，靠它认出「我这张表单还在不在」，
+   * 免得在途期间另开的表单被迟到的回调关掉、已填内容（含密钥输入）被清掉。 */
+  const formSession = useRef(0);
 
   const formsQuery = useModelConfigForms(enabled);
   const channelsQuery = useModelChannels(enabled);
@@ -215,7 +218,8 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
     (family) => family.available && (family.capabilities ?? []).length > 0,
   );
   // 任何写请求在途都锁住其余的行内写（启停 / 强制停用 / 探活 / 凭据增删）：两个写各带各的 version，
-  // 后到的那个要么撞乐观锁，要么把先到的结果盖掉
+  // 后到的那个要么撞乐观锁，要么把先到的结果盖掉。列表重取在途也算：此刻行上的 version 还是旧的
+  //（写刚成功、另一位管理员可能刚改过），按旧数据发出去只会撞 409
   const busy =
     createMutation.isPending ||
     patchMutation.isPending ||
@@ -223,7 +227,8 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
     probeMutation.isPending ||
     addCredentialMutation.isPending ||
     activateCredentialMutation.isPending ||
-    deleteCredentialMutation.isPending;
+    deleteCredentialMutation.isPending ||
+    channelsQuery.isFetching;
 
   const updateDraft = (patch: Partial<ChannelDraft>) =>
     setDraft((prev) => ({ ...prev, ...patch }));
@@ -267,6 +272,7 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
     );
 
   const startCreate = () => {
+    formSession.current += 1;
     setCredentialFor(null);
     // 受控下拉会把第一项显示出来：state 里也得是它，否则「看着是 OpenAI 兼容对话、提交的是空串」被 422 拒绝
     const family = families[0]?.name ?? "";
@@ -275,6 +281,7 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
   };
 
   const startEdit = (channel: ModelConfigChannel) => {
+    formSession.current += 1;
     setCredentialFor(null);
     setDraft(channelDraft(channel));
     setEditing(channel.id);
@@ -304,12 +311,15 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
       sort_order: Number(draft.sort_order) || 0,
     };
     const onError = reportError;
+    // 回调是异步回来的：按会话号只关自己这一张，在途期间另开的表单不受影响
+    const session = formSession.current;
+    const saved = () => {
+      toast.success(c.mcSaved);
+      if (formSession.current === session) closeForm();
+    };
     if (editingId === "new") {
       createMutation.mutate(body, {
-        onSuccess: () => {
-          toast.success(c.mcSaved);
-          closeForm();
-        },
+        onSuccess: saved,
         onError,
       });
       return;
@@ -322,10 +332,7 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
         body: { version: current.version, ...body },
       },
       {
-        onSuccess: () => {
-          toast.success(c.mcSaved);
-          closeForm();
-        },
+        onSuccess: saved,
         onError,
       },
     );
@@ -384,6 +391,7 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
     });
 
   const openCredentialForm = (channel: ModelConfigChannel) => {
+    formSession.current += 1;
     setEditing(null);
     setDraft(EMPTY_CHANNEL);
     setCredentialDraft({
@@ -412,11 +420,14 @@ export function ConsoleChannelsPanel({ enabled, onOpenCapabilities }: Props) {
             label,
             activate: credentialDraft.activate,
           };
+    // 回调是异步回来的：按会话号只收自己这一张，在途期间另开的凭据表单（连同里面已填的密钥）不受影响
+    const session = formSession.current;
     addCredentialMutation.mutate(
       { channelId: credentialFor.id, body },
       {
         onSuccess: () => {
           toast.success(c.mcSaved);
+          if (formSession.current !== session) return;
           // 密钥值不留在任何 state 里
           setCredentialDraft(EMPTY_CREDENTIAL);
           setCredentialFor(null);

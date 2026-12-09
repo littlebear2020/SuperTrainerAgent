@@ -1053,6 +1053,185 @@ describe("model-config panels", () => {
     expect(toggle().disabled).toBe(false);
   });
 
+  it("写成功后渠道列表重取在途：行内写按钮禁用（否则带的是旧 version，再点一次还是 409）", async () => {
+    let listCalls = 0;
+    let releaseRefetch!: (value: unknown) => void;
+    mocks.api.fetchModelChannels.mockImplementation(async () => {
+      listCalls += 1;
+      if (listCalls === 1) return { channels: [CHANNEL], registry_version: 4 };
+      return new Promise((resolve) => {
+        releaseRefetch = resolve;
+      });
+    });
+    mocks.api.patchModelChannel.mockResolvedValue(
+      makeChannel({ enabled: false, version: 4 }),
+    );
+    await render(<ConsoleChannelsPanel enabled />);
+    await act(async () => {
+      one<HTMLInputElement>(
+        container,
+        '[data-testid="mc-channel-enabled-c1"]',
+      ).click();
+    });
+    await tick(4);
+    expect(mocks.api.patchModelChannel).toHaveBeenCalledTimes(1);
+    expect(listCalls, "写成功后列表在重取").toBe(2);
+
+    const toggle = () =>
+      one<HTMLInputElement>(container, '[data-testid="mc-channel-enabled-c1"]');
+    expect(toggle().disabled).toBe(true);
+    expect(
+      one<HTMLButtonElement>(container, '[data-testid="mc-channel-probe-c1"]')
+        .disabled,
+    ).toBe(true);
+    expect(
+      one<HTMLButtonElement>(
+        container,
+        '[data-testid="mc-credential-delete-k1"]',
+      ).disabled,
+    ).toBe(true);
+
+    releaseRefetch({
+      channels: [makeChannel({ enabled: false, version: 4 })],
+      registry_version: 4,
+    });
+    await tick(4);
+    expect(toggle().disabled, "新列表回来后恢复").toBe(false);
+  });
+
+  it("渠道保存还在途时另开一张表单：迟到的回调不关掉新表单、不丢已填内容", async () => {
+    mocks.api.fetchModelChannels.mockResolvedValue({
+      channels: [CHANNEL, makeChannel({ id: "c2", name: "DeepSeek" })],
+      registry_version: 4,
+    });
+    let releaseSave!: (value: unknown) => void;
+    mocks.api.patchModelChannel.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releaseSave = resolve;
+        }),
+    );
+    await render(<ConsoleChannelsPanel enabled />);
+    await click('[data-testid="mc-channel-edit-c1"]');
+    await act(async () => {
+      setValue(
+        one<HTMLInputElement>(
+          container,
+          '[data-testid="mc-channel-name-input"]',
+        ),
+        "360 改名",
+      );
+    });
+    await click('[data-testid="mc-channel-save"]');
+    expect(mocks.api.patchModelChannel).toHaveBeenCalledTimes(1);
+
+    // 保存还在途：管理员改主意，开了另一条渠道的表单并填了内容
+    await click('[data-testid="mc-channel-edit-c2"]');
+    await act(async () => {
+      setValue(
+        one<HTMLInputElement>(
+          container,
+          '[data-testid="mc-channel-name-input"]',
+        ),
+        "DeepSeek 改名",
+      );
+    });
+
+    releaseSave(makeChannel({ name: "360 改名", version: 4 }));
+    await tick(4);
+
+    expect(mocks.toast.success).toHaveBeenCalled();
+    expect(
+      container.querySelector('[data-testid="mc-channel-form"]'),
+      "c1 的保存回调不能把 c2 的表单关掉",
+    ).not.toBeNull();
+    expect(
+      one<HTMLInputElement>(container, '[data-testid="mc-channel-name-input"]')
+        .value,
+      "新表单里已填的内容不能丢",
+    ).toBe("DeepSeek 改名");
+  });
+
+  it("添加凭据还在途时另开一张凭据表单：迟到的回调不清掉新表单里的密钥", async () => {
+    const firstSecret = "fake-" + "first-secret-0001";
+    const secondSecret = "fake-" + "second-secret-0002";
+    mocks.api.fetchModelChannels.mockResolvedValue({
+      channels: [
+        CHANNEL,
+        makeChannel({ id: "c2", name: "DeepSeek", credentials: [] }),
+      ],
+      registry_version: 4,
+    });
+    let releaseAdd!: (value: unknown) => void;
+    mocks.api.addModelChannelCredential.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releaseAdd = resolve;
+        }),
+    );
+    const fillSecret = async (secret: string) => {
+      await act(async () => {
+        setValue(
+          one<HTMLSelectElement>(
+            container,
+            '[data-testid="mc-field-credential-source"] select',
+          ),
+          "encrypted",
+        );
+      });
+      await act(async () => {
+        setValue(
+          one<HTMLInputElement>(
+            container,
+            '[data-testid="mc-credential-secret-input"]',
+          ),
+          secret,
+        );
+      });
+    };
+
+    await render(<ConsoleChannelsPanel enabled />);
+    await click('[data-testid="mc-channel-credential-c1"]');
+    await fillSecret(firstSecret);
+    await click('[data-testid="mc-credential-save"]');
+    expect(mocks.api.addModelChannelCredential).toHaveBeenLastCalledWith("c1", {
+      source: "encrypted",
+      secret: firstSecret,
+      label: "",
+      activate: true,
+    });
+
+    // 还在途：管理员另开了一条渠道的凭据表单并填了密钥
+    await click('[data-testid="mc-channel-credential-c2"]');
+    await fillSecret(secondSecret);
+
+    releaseAdd({
+      id: "k2",
+      label: "",
+      source: "encrypted",
+      env_var: null,
+      secret_last4: "0001",
+      active: true,
+      version: 1,
+      created_at: null,
+      updated_at: null,
+      updated_by: "admin-1",
+    });
+    await tick(4);
+
+    expect(
+      container.querySelector('[data-testid="mc-credential-form"]'),
+      "c1 的保存回调不能把 c2 的凭据表单关掉",
+    ).not.toBeNull();
+    expect(
+      one<HTMLInputElement>(
+        container,
+        '[data-testid="mc-credential-secret-input"]',
+      ).value,
+      "新表单里已填的密钥不能被清掉",
+    ).toBe(secondSecret);
+  });
+
   it("编辑协议族已不可用的存量渠道：下拉保留它并标注，不显示成另一项", async () => {
     mocks.api.fetchModelChannels.mockResolvedValue({
       channels: [makeChannel({ protocol_family: "sse_tts", preset: null })],
@@ -1739,6 +1918,98 @@ describe("model-config panels", () => {
         .disabled,
       "首位不能再上移",
     ).toBe(true);
+  });
+
+  it("别的写在途时重排按钮禁用：否则按旧列表提交缺项序列（后端 422）", async () => {
+    let releaseProbe!: (value: unknown) => void;
+    mocks.api.probeCapabilityBinding.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releaseProbe = resolve;
+        }),
+    );
+    mocks.api.reorderCapabilityBindings.mockResolvedValue({
+      bindings: [...BINDINGS].reverse(),
+    });
+    await render(<ConsoleCapabilitiesPanel enabled />);
+
+    await click('[data-testid="mc-binding-generate-b1"]');
+    expect(mocks.api.probeCapabilityBinding).toHaveBeenCalledTimes(1);
+
+    await click('[data-testid="mc-binding-down-b1"]');
+    expect(
+      mocks.api.reorderCapabilityBindings,
+      "探活在途时点重排：不能按此刻的旧列表提交序列",
+    ).not.toHaveBeenCalled();
+    expect(
+      one<HTMLButtonElement>(container, '[data-testid="mc-binding-down-b1"]')
+        .disabled,
+    ).toBe(true);
+    expect(
+      one<HTMLButtonElement>(container, '[data-testid="mc-binding-up-b2"]')
+        .disabled,
+    ).toBe(true);
+
+    releaseProbe({
+      binding_id: "b1",
+      channel_id: "c1",
+      capability: "llm",
+      tier: "generate",
+      ok: true,
+      probe_status: "pass",
+      http_status: 200,
+      duration_ms: 5,
+      estimated_cost: null,
+      error: null,
+    });
+    await tick(4);
+    expect(
+      one<HTMLButtonElement>(container, '[data-testid="mc-binding-down-b1"]')
+        .disabled,
+      "在途的写结束后恢复",
+    ).toBe(false);
+  });
+
+  it("写成功后绑定列表重取在途：行内写按钮与重排一并禁用（否则带的是旧 version / 旧列表）", async () => {
+    let listCalls = 0;
+    let releaseRefetch!: (value: unknown) => void;
+    mocks.api.fetchCapabilityBindings.mockImplementation(async () => {
+      listCalls += 1;
+      if (listCalls === 1) return { bindings: BINDINGS, registry_version: 4 };
+      return new Promise((resolve) => {
+        releaseRefetch = resolve;
+      });
+    });
+    mocks.api.patchCapabilityBinding.mockResolvedValue({
+      ...BINDINGS[1],
+      is_system_default: true,
+      version: 3,
+    });
+    await render(<ConsoleCapabilitiesPanel enabled />);
+    await click('[data-testid="mc-binding-default-b2"]');
+    await tick(4);
+    expect(mocks.api.patchCapabilityBinding).toHaveBeenCalledTimes(1);
+    expect(listCalls, "写成功后列表在重取").toBe(2);
+
+    const toggle = () =>
+      one<HTMLInputElement>(container, '[data-testid="mc-binding-enabled-b1"]');
+    expect(toggle().disabled).toBe(true);
+    expect(
+      one<HTMLButtonElement>(container, '[data-testid="mc-binding-probe-b1"]')
+        .disabled,
+    ).toBe(true);
+    expect(
+      one<HTMLButtonElement>(container, '[data-testid="mc-binding-down-b1"]')
+        .disabled,
+    ).toBe(true);
+
+    releaseRefetch({ bindings: BINDINGS, registry_version: 4 });
+    await tick(4);
+    expect(toggle().disabled, "新列表回来后恢复").toBe(false);
+    expect(
+      one<HTMLButtonElement>(container, '[data-testid="mc-binding-down-b1"]')
+        .disabled,
+    ).toBe(false);
   });
 
   it("设为系统默认走乐观锁 PATCH", async () => {
