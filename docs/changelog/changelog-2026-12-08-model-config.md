@@ -1,11 +1,11 @@
 # 管理员端「八能力多渠道模型配置」（model-config）changelog
 
-> **状态**：**已执行**——五批全部合入 main（2026-12-09：批次 1a PR #105 → `71f46c1b`；批次 1b PR #106 → `6ee147d2`；批次 2 PR #107 → `b8460cab`；批次 3 PR #108 → `75bddef4`；批次 4 PR #109 → `f367632d`）。执行计划 `docs/plans/2026-12-08-model-config-plan.md`。**未部署、未调用付费 API、未跑 live**——没验证到的与要等部署才能验的见文末「收尾：三栏清单」。
+> **状态**：**已执行**——五批全部合入 main（2026-12-09：批次 1a PR #105 → `71f46c1b`；批次 1b PR #106 → `6ee147d2`；批次 2 PR #107 → `b8460cab`；批次 3 PR #108 → `75bddef4`；批次 4 PR #109 → `f367632d`）。执行计划 `docs/plans/2026-12-08-model-config-plan.md`。**未部署**；付费 live 已于 2026-12-09 补跑（四个 opt-in 文件，估算约 ¥0.035）——没验证到的与要等部署才能验的见文末「收尾：三栏清单」。
 > **TL;DR**：
 > - 做了什么：①（1a）模型渠道 / 渠道凭据 / 能力绑定三张表（外加审计、baseline、版本戳表）与幂等迁移；store / secrets / 引用点枚举 / 探针 / 首启 seed；管理员 API 19 个端点；控制台「模型渠道」「能力配置」两个管理员页签。②（1b）harness 侧名册 overlay 与绑定级回退、库 → 运行时名册的物化层、名册时钟（首版快照在 lifespan `yield` 之前 await，之后每 3 秒对一次版本戳）、`/api/models` 的 `registry_source` 三态。③（2）360 四个 adapter（智搜 / 网页分析 / 流式语音合成 / 录音识别）与能力分发、按 adapter 探活、搜索 / 抓取 / 识别挂成 agent 工具；搜索 / 抓取 / 文档识别 / 语音识别四种媒体类型贯穿计价与成本页；音色目录出合并视图，渠道音色经 `tts_bridge` 合成并记账。④（3）DeepSeek 五个 adapter（网页搜索 / 网页抓取 / 文档识别 / 语音合成 / 语音识别）与本地媒体处理（WAV 头解析、ffmpeg 管道归一与转码）；四个协议族接上探活；成本页补齐 provider 显示名；绑定表单显示所选组合的说明。⑤（4）豆包三个 adapter（网页搜索 / 网页解析 / WebSocket 实时语音识别）与 WebSocket 公共件；能力表里声明的协议族至此全部登记了组合；沙箱宿主密钥白名单补 `ASR_360_API_KEY`。
 > - 关键决策：不提供硬删（DELETE = 停用）；系统默认强制 `models[0]`；快照整体成功或整体拒绝，首发失败显式降级（`yaml-degraded`）而不是启动失败；`MODEL_REGISTRY_SOURCE=yaml` 是回滚开关不是故障；探针不写成本账本；参数表单由后端导出的 JSON Schema 驱动；TTS 不走分发（音色属于渠道，不跨渠道降级）；渠道音色不并进静态目录；工具类协议的探活只有「真实调用」一档、不写成本账本；名册取自库时才接管搜索 / 抓取；计价归因认不出就显式 unpriced。
 > - 影响面：1a 零运行时影响；**1b 之后运行时名册从「只读 yaml」变成「读库」**（首启 seed 的名册与 yaml 同序同键），合入并部署后默认生效；生图 / 生视频改完要重启。**批次 2 在没有任何工具类绑定时行为与原来一致**；配了之后——名册取自库时 agent 的搜索 / 抓取改走名册、识别工具挂载，上架的渠道音色进视频任务的选择器（音色工坊本期不接，见批次 2 的「与计划的偏差」）。
-> - 验证：后端 model-config 十一套 303 条 + 端到端 1 条（行为级 6 条，含真实 lifespan、真实轮询周期、真实 provider 客户端）、前端控制台 212 条；全量门禁与各轮评审处置见「验收记录」与对应小节；付费调用 0 笔——**live 未执行**（本机没有任何可用密钥），用例已写好、opt-in。批次 2：后端相关 44 个文件 927 条（行为级含真实名册时钟周期下停用绑定 → 工具卸载 / 音色消失 / 合成失败），变异 60 处全部被杀；**360 的真实上游一次都没打**。批次 3：后端相关 12 个文件 549 条（行为级含真跑 ffmpeg 的转码与归一、经 HTTP 路由的探活），变异 97 处全部被杀；**DeepSeek 的真实上游一次都没打**（opt-in 用例已写好）。批次 4：后端相关 17 个文件 740 条（行为级含真跑 ffmpeg 的归一化、经路由的探活、按真实时钟断言的发包节奏），变异 112 处全部被杀；**豆包的真实上游一次都没打**（opt-in 用例已写好）。
+> - 验证：后端 model-config 十一套 303 条 + 端到端 1 条（行为级 6 条，含真实 lifespan、真实轮询周期、真实 provider 客户端）、前端控制台 212 条；全量门禁与各轮评审处置见「验收记录」与对应小节；付费调用 0 笔（合入时）——live 用例已写好、opt-in，**2026-12-09 已补跑**，见「验收记录」的「付费 live 补跑」。批次 2：后端相关 44 个文件 927 条（行为级含真实名册时钟周期下停用绑定 → 工具卸载 / 音色消失 / 合成失败），变异 60 处全部被杀；**360 的真实上游至今一次都没打**（本机没有 360 凭据）。批次 3：后端相关 12 个文件 549 条（行为级含真跑 ffmpeg 的转码与归一、经 HTTP 路由的探活），变异 97 处全部被杀；**DeepSeek 的真实上游 2026-12-09 已打过**（`7 passed`）。批次 4：后端相关 17 个文件 740 条（行为级含真跑 ffmpeg 的归一化、经路由的探活、按真实时钟断言的发包节奏），变异 112 处全部被杀；**豆包的真实上游只打过实时识别**（3 笔；搜索 / 网页解析的 Key 被上游拒，未实测）。
 
 ## 批次 1a：底座
 
@@ -302,7 +302,7 @@ PR 开成 draft 后，先用本地评审工具对整条分支跑了一轮（31 �
 ### 与计划的偏差
 
 - 计划写「其余条目按 `priority` / `sort_order` 排」：实现只按绑定优先级排，渠道的 `sort_order` 不参与名册顺序（决定 37）。
-- 计划把「管理员加一条 LLM → 实际 run 走通」列为付费 live（`RUN_LIVE=1`）：用例已按此写（`tests/test_model_config_live.py`），但**没有执行**——本机没有任何被允许获取的密钥；同一路径另有假上游的端到端用例默认运行（决定 43）。
+- 计划把「管理员加一条 LLM → 实际 run 走通」列为付费 live（`RUN_LIVE=1`）：用例已按此写（`tests/test_model_config_live.py`），合入时**没有执行**——本机没有任何被允许获取的密钥；同一路径另有假上游的端到端用例默认运行（决定 43）。**2026-12-09 已补跑**（第一次因思考型模型回话为空，改用例参数后通过），见「验收记录」的「付费 live 补跑」。
 - 计划的「实际 run」没有界定范围：这里覆盖到「模型解析 + 真实客户端调用 + agent 图」，不经过线程 / 消息流的 HTTP 入口与完整中间件链（决定 42）。
 
 ### RED 清单（批次 1b）
@@ -450,7 +450,7 @@ CI 7 项全绿（`review / e2e-tests / frontend-unit-tests / lint-frontend / qui
 
 - 计划写「四处消费方改为取合并视图」：`orchestration/voices.py` 的 `CURATED_VOICES` 本身就是 `list_voices()` 的数据来源，保持不动；视频的 `/voices`、默认音色、试听与 ViMax 的 `dialogue.py` 三处已接；**音色工坊的 `/preset-voices` 没有接**——见下一条。
 - **音色工坊的渠道音色缺 allow**：`routers/voice_twin_production.py` 的 `preview_voice`（试听缓存路径的归属校验）与 `_verify_voice`（脚本转音频、PPT 转视频的任务入口）都用 `is_doubao_voice_id` 判断云音色，渠道音色会被当成克隆音色去查库。初次提交时 `/preset-voices` 列了渠道音色、工坊侧的 service 也能合成，评审第 1 轮指出这条链在 HTTP 入口走不通；该文件不在 allow 内，故撤回工坊侧的改动，待补 allow 后再接。已报计划侧。**2026-12-09 结案**：用户确认声音分身 / 音色工坊不在项目范围内，这一处按范围豁免、不再接。
-- 计划把「音色端到端：新增渠道 + 上架音色后，用户侧选择器可见、可作默认音色、合成走通（`RUN_LIVE=1`，最小 1 帧）」列为付费 live：**没有执行**（本机没有 360 凭据）；同一路径的行为由进程内桩 adapter 的用例守住（真实管理端写库、真实名册时钟周期、真实路由与 service 分支），见「验收记录」。
+- 计划把「音色端到端：新增渠道 + 上架音色后，用户侧选择器可见、可作默认音色、合成走通（`RUN_LIVE=1`，最小 1 帧）」列为付费 live：合入时**没有执行**（本机没有 360 凭据）；同一路径的行为由进程内桩 adapter 的用例守住（真实管理端写库、真实名册时钟周期、真实路由与 service 分支），见「验收记录」。**2026-12-09 已用 DeepSeek 补跑**（`1 passed`），见「付费 live 补跑」。
 - 计划的「2 个新单位标签」在前端没有落点：成本页对单位是原样显示 `per_*`（`per_request` / `per_page` 自然显示），没有单位标签表，故 i18n 只加了 4 个类型页签的 key。
 - **「vimax 侧只列豆包音色」在前端没有做全**：后端的拒绝已经齐了，但 `video-gen-create-dialog.tsx` / `video-gen-detail-audio-settings.tsx` 调 `filterSupportedVoices` 时不带任务类型，这两个文件不在 allow 里——ViMax 任务的下拉里仍会列出渠道音色，选中后在试听 / 提交时被后端 422 拒绝并说明原因。已报给计划侧、待补 allow；登记 `findings-backlog`。**2026-12-09 结案**：用户确认 ViMax 任务不在项目范围内，这一处按范围豁免、不改。
 
@@ -597,7 +597,7 @@ CI 7 项全绿（`review / e2e-tests / frontend-unit-tests / lint-frontend / qui
 - **工具**：`ocr_document` 的后缀清单补上 Word / PPT / GIF（这家渠道收的格式），说明文字同步。
 - **账本**：渠道音色的 `char_count` 取 `Speech.billable_chars`——上游有自己的计费口径就用它的。
 - **前端**：成本页的 provider 显示名补齐（DeepSeek 五个键；顺带补上批次 2 漏掉的 `qihu_search` / `qihu_fetch` / `qihu_asr`）；绑定表单把所选组合的说明逐条列出来。
-- **opt-in live 用例**：`tests/test_model_config_live_deepseek.py`（`RUN_LIVE=1` + `MC_LIVE_DEEPSEEK_API_KEY`，七个用例合计不到 ¥0.02），本机没有凭据、未执行。
+- **opt-in live 用例**：`tests/test_model_config_live_deepseek.py`（`RUN_LIVE=1` + `MC_LIVE_DEEPSEEK_API_KEY`，七个用例）——2026-12-09 已执行（`7 passed`），实际约 ¥0.032（合成是 4 段，不是估的 3 段），见「验收记录」的「付费 live 补跑」。
 
 ### 计划未覆盖的实现决定
 
@@ -700,7 +700,7 @@ PR 先开 draft，转正式之前请一个只读的评审方按接口契约、�
 - **探活**：`ws_asr` 登记探针，送的也是 200 毫秒静音——会话正常收尾就算调通，按 200 毫秒估花费；审计里记的是真正连的 ws 地址。至此除了自己写账本的 `openspeech_tts`，每个 adapter 家族都有探针（有用例守着这条完整性）。
 - **沙箱宿主密钥白名单**补 `ASR_360_API_KEY`（计划「差集核对增补」的一行）：video-dl 技能声明了这个 required secret，渠道凭据可以导出成它；白名单里没有它时这项导出是死配置。
 - **前端**：成本页的 provider 显示名补三个键（豆包搜索 / 豆包网页解析 / 豆包实时识别）。表单是 schema 驱动的，新预设、新组合、新参数不用改前端代码。
-- **opt-in live 用例**：`tests/test_model_config_live_volcengine.py`（`RUN_LIVE=1` + 两把 Key 的 env 名），本机没有凭据、未执行。
+- **opt-in live 用例**：`tests/test_model_config_live_volcengine.py`（`RUN_LIVE=1` + 两把 Key 的 env 名）——2026-12-09 已执行：实时识别 3 条 `passed`；搜索 / 网页解析 2 条因 Key 被上游在鉴权层拒掉（`700901 invalid api key`）未实测，见「验收记录」的「付费 live 补跑」。
 - **文档**：`backend/docs/BACKEND_MODULE_NOTES.md` 补 model_config 模块（计划清单原文写 `docs/…`，实际路径在 `backend/docs/`）。
 
 ### 计划未覆盖的实现决定
@@ -1004,9 +1004,34 @@ head `df4146a7`：CI 七项全过，评审给了 1 条意见。
 
 付费调用 → 0 笔（1a、1b、2、3、4 都是；补写的 live 用例也只用假上游验过接线）
 
+**付费 live 补跑**（分支 `model-config-live`，从 main `dc6c20da` 开出，2026-12-09）——只跑 opt-in 的 live 用例并回填文档。密钥取自用户授权的备份快照 `.env`：按变量名逐个取、只进当前 shell 的环境变量（不进 argv、不 `source` 整个文件）；每次跑完都核对过命令输出与 JUnit XML 里不含密钥。
+
+- `tests/test_model_config_live.py`（计划第 377 行）：`RUN_LIVE=1 MC_LIVE_BASE_URL=https://api.360.cn/v1 MC_LIVE_MODEL=qwen/qwen3.8-flash MC_LIVE_API_KEY=<key> cd backend && PYTHONPATH=. uv run --no-sync pytest tests/test_model_config_live.py -q -p no:cacheprovider --junitxml=/tmp/llm-live.xml`（改完参数后的第二次用 `--junitxml=/tmp/llm-live-rerun.xml`）——**第一次失败，改用例参数后第二次通过**：
+  - 第一次：上游用项目默认的 360（`MC_LIVE_BASE_URL=https://api.360.cn/v1`、`MC_LIVE_MODEL=qwen/qwen3.8-flash`）→ `1 failed in 4.64s`：`AssertionError: 真实上游要有回话`，`assert (True and '')`。run 走完，`/api/models` 的名册是 `['m-seed', 'm-live']`，解析出的模型是 `(qwen/qwen3.8-flash, https://api.360.cn/v1)`，但最后一条消息的 `content` 是空串。
+  - 原因：360 的 `qwen3.8-flash` 默认开思考，16 个输出 token 全花在推理上（生产 `config.yaml` 给这个模型配了 `when_thinking_disabled: extra_body.thinking.type=disabled` 才关思考，而用例只传了 `max_tokens=16`）。**是用例参数的问题，不是实现缺陷**——管理端加的模型经名册物化、真实 provider 客户端、agent 图都按预期工作。
+  - 修法：用例的绑定参数加 `when_thinking_disabled`（`LLMParams` 里已声明的字段，管理员在控制台的「高级参数」里本来就能配），`max_tokens` 仍为 16。
+  - 第二次（用户批准重跑）→ `1 passed, 2 warnings in 4.52s`；JUnit 属性 `live_usage = {'input_tokens': 29, 'output_tokens': 3, 'total_tokens': 32, 'input_token_details': {'audio': 0, 'cache_read': 0}, 'output_token_details': {'audio': 0, 'reasoning': 0}}`、`live_reply = {'chars': 7, 'finish_reason': 'stop', 'has_reasoning_content': False}`。
+- `tests/test_model_config_live_volcengine.py`（计划第 381 行的豆包部分；只配了语音 Key，搜索 / 网页解析两条按设计跳过）：`RUN_LIVE=1 MC_LIVE_DOUBAO_EXTRA=1 MC_LIVE_DOUBAO_SPEECH_API_KEY=<语音 Key> cd backend && PYTHONPATH=. uv run --no-sync pytest tests/test_model_config_live_volcengine.py -q -p no:cacheprovider --junitxml=/tmp/doubao-live.xml` → `3 passed, 2 skipped, 6 warnings in 8.74s`（退出码 0）。上游回报（JUnit 属性）：
+  - 语音：文本 `今天上海的天气怎么样？`（带标点）、句级时间戳 `[(0, 2162, '今天上海的天气怎么样？', 0)]`、已处理时长 2164 ms——按官方示例的嵌套 `session.create` 真实建会话成功，默认不给字词时间戳。
+  - 两秒静音：`EmptyResult: 没有识别出任何内容。 (duration_ms=2000)`——正常收尾、不报错。
+  - 连发 + 字词时间戳：文本 `明天北京的天气怎么样？`（整句都在）、10 个字各带起止毫秒（`('明', 80, 280)` … `('样', 1840, 1960)`）。
+- `tests/test_model_config_live_deepseek.py`（计划第 381 行的 DeepSeek 部分）：`RUN_LIVE=1 MC_LIVE_DEEPSEEK_API_KEY=<key> cd backend && PYTHONPATH=. uv run --no-sync pytest tests/test_model_config_live_deepseek.py -q -p no:cacheprovider --junitxml=/tmp/deepseek-live.xml` → `7 passed, 8 warnings in 13.76s`（退出码 0）。五个协议族加 WebSocket 传输全部对上真实上游，**没有发现适配器缺陷**。上游回报（JUnit 属性）：
+  - 搜索：3 条结果，链接 `https://api-docs.deepseek.com/zh-cn/news/news250115/…`、`https://api-docs.deepseek.com/zh-cn/api/create-response/`、`https://api-docs.deepseek.com/zh-cn/updates.md#1`，条目带摘要。
+  - 抓取：`https://example.com` 读出 934 字符，含 `Example Domain`，`pages == 1`。
+  - 文档识别：自渲染的 PNG 读出 `Hello SuperTrainer 20`（图上写的是 `Hello SuperTrainer 2026`，字号 32、画布宽 320，文字墨迹要延伸到 x=369、末两位出画布——读出的与可见内容一致，不是识别缺陷；断言只要求含 `SuperTrainer`），`pages == 1`。
+  - 语音合成（REST，两种容器各一次）：mp3 10220 字节（`ID3` 头）、wav 115244 字节（16 位 PCM，2400 ms），计费字符 18（`你好，语音识别测试` 9 个字 × 2——是 adapter 的近似口径，上游不回这个数）。
+  - 语音合成（WebSocket，音色 `tide`）：握手带 `Authorization` 头**真连成功**，收二进制音频帧到 `finish`，得到 96044 字节的 16 位 PCM WAV——WS 传输第一次连真实上游。
+  - 语音识别（先合成再识别）：文本 `今天上海的天气怎么样？`（带标点），无时间戳（`utterances == ()`）；mp3 先在网关里归一成 PCM WAV 再上传。
+  - 静音：两秒静音回 `EmptyResult: 没有识别出任何内容。`——与豆包实时识别同一口径。
+- `tests/test_model_config_live_voice.py`（计划第 379 行「音色端到端」）：`RUN_LIVE=1 MC_LIVE_DEEPSEEK_API_KEY=<key> cd backend && PYTHONPATH=. uv run --no-sync pytest tests/test_model_config_live_voice.py -q -p no:cacheprovider --junitxml=/tmp/voice-live.xml` → `1 passed, 2 warnings in 2.38s`（退出码 0）。上游回报（JUnit 属性）：合并视图 5 条（静态 4 条豆包 + `deepseek:stella`）→ 准入并设为默认音色 → `tts_bridge` 真合成「你好」得到 3788 字节（`494433` = `ID3` 头）、时长 0.93 秒 → 成本账本记一行 `('deepseek_tts', 'success', {'model': 'stella', 'voice_id': 'deepseek:stella', 'binding': 'DeepSeek 女声', 'char_count': 4})`。DeepSeek 音色没有字级时间戳，SRT 字符数 0。
+- `tests/test_model_config_live_volcengine.py` 的搜索 / 网页解析两条（计划第 381 行的豆包部分；只配搜索 Key，识别三条按设计跳过、不再付费）：`RUN_LIVE=1 MC_LIVE_DOUBAO_SEARCH_API_KEY=<key> cd backend && PYTHONPATH=. uv run --no-sync pytest tests/test_model_config_live_volcengine.py -q -p no:cacheprovider --junitxml=/tmp/doubao-search-live.xml` → `2 failed, 3 skipped, 6 warnings in 2.04s`（退出码 1）：
+  - 搜索：`AdapterError: 搜索接口返回错误 700901：invalid api key`
+  - 网页解析：`AdapterError: 网页解析接口返回错误 700901：invalid api key`
+  - 两条都在鉴权层被拒、**未计费**。上游回的是 HTTP 200 + `ResponseMetadata.Error`（`CodeN=700901`），适配器按文档发 `Authorization: Bearer <key>`——请求形态没问题，是这把 Key 不被 `open.feedcoopapi.com` 认。经用户确认按「未实测」收尾，不换 Key 重跑。
+
 ## 未验证 / 待部署验证
 
-- **探针没有打过真实上游**：`GET /models` 连通档与 `chat/completions` 最小调用只在 `httpx.MockTransport` 上验过；各家网关（360 / Ark / DeepSeek）对这两个端点的真实响应形态未实测。真实调用排在批次 1b 的行为级清单（管理员加一条对话模型 → 实际 run 走通，`RUN_LIVE=1`）。
+- **探针没有打过真实上游**：`GET /models` 连通档与 `chat/completions` 最小调用只在 `httpx.MockTransport` 上验过；各家网关（360 / Ark / DeepSeek）对这两个端点的真实响应形态未实测（360 的 `chat/completions` 已由批次 1b 的 live 用例经 run 路径真实打过，见「付费 live 补跑」；探针自己发的请求形态仍未实测）。
 - **`generate` 档固定发 `max_tokens=1`**：只认 `max_completion_tokens` 的模型、或思考型模型把这一个 token 全花在推理上的，会被探成「未通过」。属于保守的假阴性，未处理。
 - **迁移只在临时 SQLite 上验过**（upgrade / downgrade / 幂等 / create_all 与 revision 同形）；部署库上的首次启动迁移是部署侧生效验证。
 - **lifespan seed 是在打桩的 lifespan 下验的**（`langgraph_runtime` 换成只起临时库的桩）：真实启动链路里的 seed 属部署侧生效验证。
@@ -1015,15 +1040,8 @@ head `df4146a7`：CI 七项全过，评审给了 1 条意见。
 
 **批次 1b**
 
-- **付费 live 未执行**（「管理员加一条 LLM → 实际 run 走通」的真实上游版本）：本机没有 `.env`、shell 里没有任何模型 API key，应用的加载器在本机连 `config.yaml` 都解析不了（`$QIHU_API_KEY` 未设置）；不去读密钥文件。用例已写好（`backend/tests/test_model_config_live.py`），整文件 opt-in：
-
-  ```sh
-  RUN_LIVE=1 MC_LIVE_BASE_URL=https://…/v1 MC_LIVE_MODEL=<上游模型 id> MC_LIVE_API_KEY=<key> \
-    cd backend && PYTHONPATH=. uv run pytest tests/test_model_config_live.py -q
-  ```
-
-  整条用例只发一次 `chat/completions`（`max_tokens=16`）；上游回报的用量落在用例属性 `live_usage` 里，跑完把花费记进本文件「付费调用记录」。同一条路径另有假上游的端到端用例默认运行（见「验收记录」）。
-- **真实上游没打过**：真实 provider 客户端带库里存的加密凭据发请求这一段只在进程内的假 chat/completions 服务上验过；各家网关（360 / Ark / DeepSeek）的真实响应形态未实测。
+- **付费 live 已执行**（「管理员加一条 LLM → 实际 run 走通」的真实上游版本，2026-12-09）：对 360 的 `qwen/qwen3.8-flash` 真实跑通，命令与输出见「验收记录」的「付费 live 补跑」。实测到的上游行为：**360 的 `qwen3.8-flash` 默认开思考**，`max_tokens=16` 时回话是空串（推理内容不进 `content`），要按生产 `config.yaml` 的口径在绑定参数里配 `when_thinking_disabled` 才关掉；用例已按此改参数（`max_tokens` 仍是 16）。
+- **真实上游只打了 360 一家**：真实 provider 客户端带库里的 env 引用凭据发请求这一段已对 360 验过；Ark / DeepSeek 的真实响应形态仍未实测。`source=encrypted` 的加密凭据走真实上游仍未验（这次用的渠道凭据是 env 引用）。
 - **生图 / 生视频的「待重启」**只在构造出的 `VideoGenConfig` 与管理端状态上断言过，没有在真实进程里重启验证 provider registry 换值。
 - **运行时名册切换的迁移前后对比**（风险项「静默换模型」）：只在临时 SQLite 上用样例名册验过「seed 的名册物化回来同序同键」；真实部署的名册快照对比是部署侧生效验证。
 - **前端新增的四个状态提示只过了 happy-dom 断言**，没有做浏览器端手工验收。
@@ -1034,62 +1052,47 @@ head `df4146a7`：CI 七项全过，评审给了 1 条意见。
 - **探活没有真发过**：识别探针送的是 200ms 静音，真实上游对静音回「空结果」还是「报错」未实测——回报错的话探活会把一条好绑定判成未通过。
 - **网页分析（browser 工具）的「有损」没在真实页面上量过**：读不到正文时按空结果交给下一条绑定（账本记成功并标 `empty`），这一条分支只在桩上验过。
 - **360 流式合成的成功码形态没有实测**：第 4 轮评审指出网关会把成功码下发成 `"0"` 或空串（出处是豆包客户端的一次审计），adapter 据此做了归一化；360 网关真实下发的是哪种形态、`SessionFinish` 的 `20000000` 会不会透传，都只在用例里按这些形态验过。
-- **渠道音色没有真实出过声**：合成 → 落盘 → 时长 / 字级时间戳 → SRT 的链路用的是桩 adapter 给的音频与时间戳；360 流式合成真实回报的时间戳单位与对齐未实测。
+- **渠道音色已真实出过声（DeepSeek，2026-12-09）**：合成 → 落盘 → 时长 → 账本的链路对真实上游走通了（见「验收记录」的「付费 live 补跑」）；**360 流式合成真实回报的时间戳单位与对齐仍未实测**（真实出声用的是 DeepSeek，它没有字级时间戳，SRT 字符数 0）。
 - **ViMax 任务的前端选择器仍会列出渠道音色**（后端在试听 / 提交时拒绝并说明原因），见「与计划的偏差」。
 - **音色工坊没有接渠道音色**（生产路由不在 allow 内，只认 `doubao:` 前缀）：工坊的选择器里看不到渠道音色，这是有意的，见「与计划的偏差」。
-- **「音色端到端」的付费 live 未执行**（计划验证清单行为级第 5 条）：进程内桩守住了同一条路径，真实合成待有凭据后补——本批没有另写 opt-in 文件。**2026-12-09 补**：`backend/tests/test_model_config_live_voice.py` 已写好——真实渠道音色「新增渠道 + 上架音色 → 选择器可见 → 可作默认音色 → 真合成一次 → 成本账本记一行」，只合成「你好」两个字（DeepSeek 语音合成，4 个计费字符，约 ¥0.0012），重试关掉、不管成败只打一次上游。补跑命令：
-
-  ```sh
-  RUN_LIVE=1 MC_LIVE_DEEPSEEK_API_KEY=<key> \
-    cd backend && PYTHONPATH=. uv run pytest tests/test_model_config_live_voice.py -q --junitxml=/tmp/voice-live.xml
-  ```
-
-  这条用例的接线用假上游离线验过（见「验收记录」），真实上游仍未打。
+- **「音色端到端」的付费 live 已执行**（计划验证清单行为级第 5 条，2026-12-09）：`backend/tests/test_model_config_live_voice.py` → `1 passed`——真实渠道音色「新增渠道 + 上架音色 → 选择器可见 → 可作默认音色 → 真合成一次 → 成本账本记一行」，只合成「你好」两个字（DeepSeek 语音合成，4 个计费字符，约 ¥0.0012），重试关掉、不管成败只打一次上游。命令与上游回报见「验收记录」的「付费 live 补跑」。
 
 **批次 3**
 
-- **五个 adapter 都只在 `httpx.MockTransport` 上验过**（本机没有 DeepSeek 凭据）：请求构造与响应解析是照官方文档写的，文档与实现之间有出入只有真调才看得出——搜索信封、OCR 的保活换行与版面标记、TTS 的 WAV 头形态、ASR 对静音的行为都未实测。
-- **WebSocket 传输只有打桩测试**：握手带 `Authorization` 头、`text` / `finish_text` 两帧、二进制音频帧到 `finish`——协议是照文档写的，没真连过。
-- **截断检测的阈值没有真实语速校准**：每秒 8 个音节是保守估计。它依赖上游 `filter_markdown` 的实际行为（整条链接去掉还是只去地址）——文档没写，这里按「读出来的最少」估，只会漏判、不会把好音频判坏。
+- **五个 adapter 已对真实上游验过**（2026-12-09，`7 passed`；命令与逐条上游回报见「验收记录」的「付费 live 补跑」）：搜索信封、抓取的正文、文档识别、语音合成的两种容器与 WAV 头、语音识别（含静音）都与实现一致，**没有发现适配器缺陷**。
+- **WebSocket 传输已真连**（2026-12-09）：握手带 `Authorization` 头、`text` / `finish_text` 两帧、二进制音频帧到 `finish`——真实上游收下 96044 字节的 16 位 PCM WAV。
+- **截断检测的阈值仍没有真实语速校准**：每秒 8 个音节是保守估计。它依赖上游 `filter_markdown` 的实际行为（整条链接去掉还是只去地址）——文档没写，这里按「读出来的最少」估，只会漏判、不会把好音频判坏；live 用例没有覆盖这一段。
 - **网关镜像里的 mp3 编解码没在镜像里实测**：转码用例真跑了本机 ffmpeg；镜像里的 ffmpeg 来自发行版软件包（`backend/Dockerfile` 的 `apt-get install ffmpeg`），部署后跑一次渠道音色试听确认。
-- **计费字符是近似口径**（CJK 及其后的字符算 2、其余算 1）：全角标点怎么算以账单为准。
-- opt-in 用例已写好，补跑命令（合计不到 ¥0.02）：
-
-  ```sh
-  RUN_LIVE=1 MC_LIVE_DEEPSEEK_API_KEY=<key> \
-    cd backend && PYTHONPATH=. uv run pytest tests/test_model_config_live_deepseek.py -q --junitxml=/tmp/deepseek-live.xml
-  ```
-
-  跑完把 JUnit 属性里的上游回报（识别文本、音频字节数、静音行为）回填到这一节。
+- **计费字符是近似口径**（CJK 及其后的字符算 2、其余算 1）：实测 `你好，语音识别测试` 9 个字算 18（含全角逗号）——上游不回这个数，全角标点怎么算以账单为准。
 
 **批次 4**
 
-- **三个 adapter 都只在 `httpx.MockTransport` 与打桩的 WebSocket 上验过**（本机没有豆包凭据）：请求构造与响应解析是照官方文档与官方的本地文件示例写的（文档 2026-12-09 下载），文档与实现之间有出入只有真调才看得出——搜索 / 解析的信封、实时识别的事件形态都未实测。
-- **`session.create` 的嵌套是照官方示例写的**：文档的请求说明把 `transcription` / `turn_detection` 写成与 `format` 平铺，官方示例嵌在 `session.audio.input` 下面——按示例实现，**待实测**。
-- **静音时上游的行为文档没写**：探活送的 200 毫秒静音，上游回空结果并正常收尾才算调通；回报错的话探活会把一条好绑定判成未通过。
-- **三个开关都没有实测过**：字词时间戳（`show_words_timestamps`）、连发（`send_mode: fast`，音频有没有被完整处理；它的时间预算也没有给上传本身留时长，慢上行会先撞预算）、长音频（十几分钟）在默认节奏下的表现。
-- **同一把 openspeech Key 能不能调实时识别取决于开通情况**：实时识别是单独计费（按音频时长）的能力，要在语音控制台开通。
+- **实时识别已对真实上游验过**（2026-12-09，3 笔，见「验收记录」的「付费 live 补跑」）；**搜索 / 网页解析仍未实测**：2026-12-09 拿备份快照里的 `VOLCENGINE_SEARCH_API_KEY` 真调过一次，两条都在鉴权层被上游拒掉（`700901 invalid api key`，未计费）——适配器按文档发 `Authorization: Bearer <key>`（`adapters/volcengine_base.py`），请求形态没问题，是这把 Key 不被 `open.feedcoopapi.com` 认（语音那把 36 字符、UUID 形态的 Key 能调通实时识别；这把 46 字符）。所以这两个 adapter 仍只在 `httpx.MockTransport` 上验过（照官方文档与官方的本地文件示例写的，文档 2026-12-09 下载），信封与真实上游的出入仍未验。经用户确认按「未实测」收尾，不换 Key 重跑。
+- **`session.create` 的嵌套照官方示例写，实测通过**：文档的请求说明把 `transcription` / `turn_detection` 写成与 `format` 平铺，官方示例嵌在 `session.audio.input` 下面——按示例实现，真实上游建会话成功并正常识别（文本带标点、句级起止来自 `speech_started` / `speech_stopped`）。
+- **静音时上游的行为（实测）**：两秒静音回 `EmptyResult`（带 `duration_ms=2000`）并正常收尾，不报错。探活送的 200 毫秒静音走的正是这条路，`adapters/probing.py` 把 `EmptyResult` 判为通过——这个假设成立。
+- **字词时间戳与连发实测通过**：连发模式下整句都被处理（文本完整），`show_words_timestamps` 打开时每个字带起止毫秒。**长音频（十几分钟）在默认节奏下的表现仍未实测**；连发模式的时间预算没有给上传本身留时长（慢上行会先撞预算）这一点也没有实测。
+- **同一把 openspeech Key 能调实时识别（实测）**：备份快照里的 `VOLCENGINE_VOICE_ACCESS_KEY` 直接调通了实时识别，说明这把 Key 所在的账号已开通；别的账号仍要在语音控制台确认开通。
 - 归一化用例真跑了本机 ffmpeg；网关镜像里的那一份见批次 3 的说明。
-- opt-in 用例已写好，补跑命令（默认三条合计约 ¥0.024）：
+- 拿到有效的「按量后付费」Key 后，搜索 / 网页解析两条的补跑命令（合计约 ¥0.023；识别三条已跑，不再需要语音 Key）：
 
   ```sh
-  RUN_LIVE=1 MC_LIVE_DOUBAO_SEARCH_API_KEY=<key> MC_LIVE_DOUBAO_SPEECH_API_KEY=<key> \
+  RUN_LIVE=1 MC_LIVE_DOUBAO_SEARCH_API_KEY=<key> \
     cd backend && PYTHONPATH=. uv run pytest tests/test_model_config_live_volcengine.py -q --junitxml=/tmp/doubao-live.xml
   ```
-
-  设 `MC_LIVE_DOUBAO_EXTRA=1` 再多打两条识别（约 ¥0.002）：两秒静音、连发 + 字词时间戳。识别用例的语音样本由本机 `say` 现合成（macOS，不打付费的合成接口），没有中文语音时跳过。跑完把 JUnit 属性里的上游回报回填到这一节。
 
 ## 付费调用记录
 
 批次 1a：0 笔（探针全部走 MockTransport）。
 
-批次 1b：0 笔。live 用例未执行——原因与补跑命令见「未验证 / 待部署验证」；端到端用例的上游是进程内的假服务，不出钱。
+批次 1b：2 笔（2026-12-09，360 `qwen/qwen3.8-flash` 的 `chat/completions`，各 `max_tokens=16`）——第一次回话为空（推理吃掉了输出预算），第二次关思考后回话 7 字符；第二次上游回报 input 29 / output 3 tokens（第一次的用量没落进 JUnit——断言在记录之前就失败了）。360 的牌价未查，两次合计几十个 token 的量级远低于 ¥0.001，实际以账单为准。
 
-批次 2：0 笔。四个 360 adapter 与探活全部走 `httpx.MockTransport`；本机没有任何 360 凭据。
+批次 2：1 笔（2026-12-09，DeepSeek 语音合成「你好」，音色 `stella`，4 个计费字符，按 ¥3 / 万约 ¥0.0012）——「音色端到端」的 live 用例。四个 360 adapter 与探活仍是 0 笔（本机没有 360 凭据，全部走 `httpx.MockTransport`）。
 
-批次 3：0 笔。五个 DeepSeek adapter 与探活全部走 `httpx.MockTransport`、ffmpeg 用的是本机安装的那一份；本机没有任何 DeepSeek 凭据。
+批次 3：9 笔（2026-12-09，DeepSeek 开放平台）：搜索 1 次（¥0.005）、抓取 1 次（¥0.005）、文档识别 1 页（¥0.0015）、语音合成 4 次（两种容器各 1 次 + WebSocket 1 次 + 识别用例里先合成 1 次，计费字符 18 + 18 + 10 + 20 = 66，按 ¥3 / 万约 ¥0.0198）、语音识别 2 次（合成的音频约 2–3 秒 + 两秒静音，时长没落 JUnit，按 ¥0.78 / 小时约 ¥0.001）。合计约 ¥0.032，按官方牌价估算、实际以账单为准——用例 docstring 写的「合计不到 ¥0.02」是按 3 段合成估的，实际是 4 段。
 
-批次 4：0 笔。三个豆包 adapter 与探活全部走 `httpx.MockTransport` 与打桩的 WebSocket；本机没有任何豆包凭据（搜索与语音两个控制台的 Key 都没有）。
+批次 4：3 笔（2026-12-09，豆包实时识别）：语音 2.16 秒、两秒静音、连发 2.1 秒，合计约 6.3 秒音频，按 ¥1 / 小时约 ¥0.0018。搜索 / 网页解析各真调过 1 次，但都在鉴权层被上游拒掉（`700901 invalid api key`），**未计费**。
+
+2026-12-09 补跑合计：约 ¥0.035（估算，实际以账单为准）。
 
 ## 部署注意项
 
@@ -1100,6 +1103,7 @@ head `df4146a7`：CI 七项全过，评审给了 1 条意见。
 **批次 1b**
 
 - 升级并重启后运行时默认读库：首次启动 seed（日志 `model-config seeded from config.yaml: …`），随后 `model-config registry: 运行时名册取自数据库（N 个对话模型，version=…）`。之后管理员在两个页签里的改动约 3 秒内生效，无需重启。
+- 思考型模型要在绑定的「高级参数」里配 `when_thinking_disabled`（如 360 的 `qwen3.8-flash`：`{"extra_body": {"thinking": {"type": "disabled"}}, "reasoning_effort": "minimal"}`，与生产 `config.yaml` 里这个模型的写法一致）——2026-12-09 实测该模型默认开思考，输出预算小的时候回话是空串。
 - 回滚开关：环境变量 `MODEL_REGISTRY_SOURCE=yaml` + 重启——名册回到 `config.yaml`，库表与审计保留；管理页顶部会显示「运行时名册当前读 config.yaml」。
 - 启动日志出现 `model-config registry: 库快照构建失败（…），运行时先服务 config.yaml 基线：…` 时服务照常起，运行时用 yaml 基线，管理页顶部有红条与原因；按原因修好后在管理台保存一次即恢复读库。
 - `CREDENTIAL_ENCRYPTION_KEY` 换过或缺失：加密凭据解不出来——普通对话模型绑定不进名册（管理页有提醒），系统默认解不出来则整份名册不换（沿用上一份或降级）。
@@ -1150,11 +1154,11 @@ head `df4146a7`：CI 七项全过，评审给了 1 条意见。
 
 ### 未验证（只在桩上验过，或根本没验）
 
-- **所有批次的付费 live 都没有执行**：本机没有任何可用密钥。「管理员加一条 LLM → 实际 run 走通」「音色端到端」「八能力各一条真实调用」的用例都写好了（`backend/tests/test_model_config_live.py`、`test_model_config_live_deepseek.py`、`test_model_config_live_volcengine.py`、`test_model_config_live_voice.py`，`RUN_LIVE=1` 才跑），一次都没跑。同路径的假上游用例默认运行。
-- **十二个 adapter 的真实上游一次都没打**：请求构造与响应解析都是照文档写的。各家的出入点——360 智搜的响应信封、360 识别的本地文件输入、360 流式合成的成功码形态；DeepSeek OCR 的保活换行与版面标记、对静音的行为、REST 截断检测的阈值；豆包 `session.create` 的嵌套（文档平铺、官方示例嵌套，实现取示例）、对静音的行为、字词时间戳、连发模式。
-- **两条 WebSocket 路径只有打桩测试**（DeepSeek 语音合成的 `transport: ws`、豆包实时识别）：协议照文档与官方示例写，没真连过。
+- **付费 live 已补跑**（2026-12-09，估算合计约 ¥0.035）：四个 opt-in 文件都跑过——LLM（360）`1 passed`（第一次因思考型模型回话为空，改用例参数后通过）、DeepSeek 五项 `7 passed`、音色端到端 `1 passed`、豆包实时识别 `3 passed`；**豆包搜索 / 网页解析两条失败**（`700901 invalid api key`，未计费），经用户确认按「未实测」收尾、不换 Key 重跑。六种热生效能力（LLM / TTS / ASR / OCR / 搜索 / 抓取）现在各有一条真实调用断言。
+- **十二个 adapter 里还有五个没打过真实上游**：360 的四个（智搜的响应信封、识别的本地文件输入、流式合成的成功码形态、网页分析的「有损」分支）与豆包的搜索 / 网页解析（Key 被上游拒）。DeepSeek 五个与豆包实时识别已对真实上游验过，没有发现适配器缺陷。
+- **两条 WebSocket 路径都已真连**（2026-12-09）：DeepSeek 语音合成的 `transport: ws`（96044 字节 WAV 收到 `finish`）与豆包实时识别（建会话、识别、静音收尾、连发 + 字词时间戳）。
 - **探针没有打过真实上游**；`generate` 档固定发 `max_tokens=1`，只认 `max_completion_tokens` 的模型或思考型模型会被探成未通过（保守的假阴性，未处理）。
-- **豆包两把 Key 的前提没验证**：搜索与语音分属两个控制台；网页解析只有「按量后付费」的 Key 能调；实时识别要在语音控制台开通——同一把 openspeech Key 没开通时探活会判未通过。
+- **豆包两把 Key 的前提只验了一半**：语音那把（`VOLCENGINE_VOICE_ACCESS_KEY`）实测能调通实时识别；搜索那把（`VOLCENGINE_SEARCH_API_KEY`）被 `open.feedcoopapi.com` 拒掉，所以「网页解析只有按量后付费的 Key 能调」这一条仍未验。
 - **前端面板只过了 happy-dom 断言**：没有浏览器端手工验收，也没有 e2e。
 - **沙箱宿主注入 `ASR_360_API_KEY`** 只在单测里验过。
 - **两处已知的不完整**（allow 缺口，**2026-12-09 经用户确认按范围豁免**——ViMax 任务与声音分身不在项目范围内，见 `AGENTS.md`「不在范围内」）：ViMax 任务的前端音色下拉仍会列出渠道音色（后端在付费前拒绝）；音色工坊没有接渠道音色。
@@ -1166,5 +1170,5 @@ head `df4146a7`：CI 七项全过，评审给了 1 条意见。
 - 生图 / 生视频改完「待重启」之后，真实进程重启后 provider registry 换值。
 - 网关镜像里的 ffmpeg（转码与归一）：镜像里的来自发行版软件包，要带 mp3 编码器——本地的转码用例用的是本机安装的那一份。
 - `websockets` 在网关镜像里装没装（它只是 `uv.lock` 里的传递依赖）：没装时两条 WS 路径报「网关里没有安装 websockets」，其余不受影响。
-- 部署侧补跑三个 live 文件，把花费与上游回报回填到本文件；豆包两把 Key 的开通情况。
+- 部署侧若拿到有效的豆包搜索 Key（「按量后付费」），补跑 `test_model_config_live_volcengine.py` 的搜索 / 网页解析两条并回填本文件；其余 live 已在本地补跑完（2026-12-09）。
 - 上线后抽查三类模型的花费非 0（风险项「静默不计费」）。
