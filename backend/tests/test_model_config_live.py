@@ -10,6 +10,8 @@
         cd backend && PYTHONPATH=. uv run pytest tests/test_model_config_live.py -q
 
 花费：整条用例只发一次 ``chat/completions``（``max_tokens=16``），其余步骤不打上游。
+绑定的「高级参数」里按 360 的思考型模型关掉了思考（``when_thinking_disabled``）：实测 360 的 qwen3.8-flash
+默认开思考，16 个输出 token 全花在推理上、回话是空串。指向不接受 ``extra_body.thinking`` 的上游时把这一项去掉。
 密钥只经环境变量进来（渠道凭据是 env 引用）：用例不读值、不打印。
 """
 
@@ -51,7 +53,10 @@ async def test_live_run_uses_an_llm_added_in_the_console(tmp_path, monkeypatch: 
     try:
         async with lifespan(app):
             async with admin_client(app) as client:
-                await add_llm_through_admin_api(client, name="m-live", model=model, base_url=base_url, credential={"source": "env", "env_var": "MC_LIVE_API_KEY"}, params={"max_tokens": 16})
+                # 思考型模型默认把输出预算花在推理上：360 的 qwen3.8-flash 实测 max_tokens=16 时回话是空串。
+                # 这里按生产 config.yaml 给这个模型的口径显式关思考——走的是管理端「高级参数」，与管理员在控制台里能做的一致。
+                params = {"max_tokens": 16, "when_thinking_disabled": {"extra_body": {"thinking": {"type": "disabled"}}, "reasoning_effort": "minimal"}}
+                await add_llm_through_admin_api(client, name="m-live", model=model, base_url=base_url, credential={"source": "env", "env_var": "MC_LIVE_API_KEY"}, params=params)
 
                 seen, waited = await wait_for_roster(client, lambda body: "m-live" in roster_names(body), timeout=registry_clock.POLL_SECONDS * 2)
                 assert roster_names(seen) == ["m-seed", "m-live"], f"等了 {waited:.2f}s，/api/models 仍不见新模型"
@@ -63,5 +68,7 @@ async def test_live_run_uses_an_llm_added_in_the_console(tmp_path, monkeypatch: 
                 assert isinstance(reply, str) and reply.strip(), "真实上游要有回话"
                 # 上游回报的用量随用例属性落进 JUnit XML，把这一次调用的花费记进 changelog 时用；上游没回也不算失败
                 record_property("live_usage", run["state"]["messages"][-1].usage_metadata)
+                last = run["state"]["messages"][-1]
+                record_property("live_reply", {"chars": len(reply), "finish_reason": last.response_metadata.get("finish_reason"), "has_reasoning_content": bool(last.additional_kwargs.get("reasoning_content"))})
     finally:
         reset_app_config()
