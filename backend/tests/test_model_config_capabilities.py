@@ -23,7 +23,23 @@ from app.gateway.model_config import adapters
 from app.gateway.model_config import registry_clock as clock
 from app.gateway.model_config.errors import InvalidInput
 from app.gateway.model_config.materialize import DispatchTarget, build_registry_snapshot, channel_voice_id, voice_namespace
-from app.gateway.model_config.schemas import PRESETS, BrowserFetchParams, FreeParams, OcrDeepSeekParams, Search360Params, SearchDeepSeekParams, TTSDeepSeekVoiceParams, TTSVoiceParams, default_pricing_provider, find_combo, validate_params
+from app.gateway.model_config.schemas import (
+    COMBOS,
+    PRESETS,
+    ASRVolcengineParams,
+    BrowserFetchParams,
+    FreeParams,
+    OcrDeepSeekParams,
+    Search360Params,
+    SearchDeepSeekParams,
+    SearchVolcengineParams,
+    TTSDeepSeekVoiceParams,
+    TTSVoiceParams,
+    default_pricing_provider,
+    find_combo,
+    validate_channel_shape,
+    validate_params,
+)
 from app.gateway.model_config.store import ModelConfigStore
 from deerflow.config.app_config import AppConfig, reset_app_config, set_app_config
 from deerflow.persistence.engine import close_engine, get_session_factory, init_engine
@@ -438,3 +454,77 @@ def test_tools_without_an_upstream_model_treat_it_as_a_display_label() -> None:
     # 有真模型 / 音色 id 的组合照旧从严
     assert find_combo("asr", "json_asr", "qihu").model_is_label is False
     assert find_combo("tts", "stream_tts", "deepseek").model_is_label is False, "音色 id 要发给上游"
+
+
+# ---------------------------------------------------------------------------
+# 批次 4：豆包的三个组合
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("capability", "family", "preset", "params_model", "provider"),
+    [
+        ("search", "json_search", "volcengine_search", SearchVolcengineParams, "doubao_search"),
+        ("fetch", "json_fetch", "volcengine_search", FreeParams, "doubao_fetch"),
+        ("asr", "ws_asr", "volcengine", ASRVolcengineParams, "doubao_asr"),
+    ],
+)
+def test_doubao_tool_combos_are_buildable(capability: str, family: str, preset: str, params_model, provider: str) -> None:
+    combo = find_combo(capability, family, preset)
+    assert combo is not None, "批次 4 登记的三个豆包组合要能建绑定"
+    assert combo.pricing_provider == provider, "成本账本里的 provider 键跟着组合走"
+    assert combo.params_model is params_model
+    assert combo.model_is_label is True, "三个都没有模型档位：上游模型一栏只是显示名"
+    assert combo.unmetered is False, "按次 / 按时长计费：进成本账本"
+    assert family in PRESETS[preset].families, "渠道表单里选得到这个协议族"
+    validate_channel_shape(family, preset)
+
+
+def test_doubao_combos_do_not_imply_other_presets_or_families() -> None:
+    # 豆包搜索与语音是两个控制台、两把 Key：预设之间不互通
+    assert find_combo("search", "json_search", "volcengine") is None and find_combo("fetch", "json_fetch", "volcengine") is None
+    assert find_combo("asr", "ws_asr", "volcengine_search") is None and find_combo("tts", "openspeech_tts", "volcengine_search") is None
+    with pytest.raises(InvalidInput) as exc:
+        validate_channel_shape("ws_asr", "volcengine_search")
+    assert exc.value.code == "no_capability_for_channel"
+
+
+def test_doubao_presets_point_at_their_own_host_and_key() -> None:
+    """搜索 / 网页解析用的是豆包搜索控制台另发的 Bearer Key；实时识别沿用语音控制台那把 X-Api-Key——与 openspeech TTS
+    同一个主机、同一个预设，所以同一条火山渠道上既能建音色绑定也能建识别绑定。"""
+    search = PRESETS["volcengine_search"]
+    assert (search.default_base_url, search.auth_style, search.suggested_env_var) == ("https://open.feedcoopapi.com", "bearer", "VOLCENGINE_SEARCH_API_KEY")
+    assert PRESETS["volcengine"].families == ("openspeech_tts", "ws_asr")
+    assert (PRESETS["volcengine"].suggested_env_var, PRESETS["volcengine"].default_base_url) == ("VOLCENGINE_VOICE_ACCESS_KEY", "https://openspeech.bytedance.com")
+
+
+def test_doubao_params_stay_inside_the_documented_range() -> None:
+    search = {"count": 50, "sites": "example.com, docs.example.com", "content_format": "markdown", "query_rewrite": True, "need_content": True}
+    assert validate_params("search", "json_search", "volcengine_search", search) == search
+    assert validate_params("search", "json_search", "volcengine_search", None) == {}, "不填就都是默认值，不往库里写"
+    for bad in ({"count": 51}, {"count": 0}, {"content_format": "html"}, {"sites": " , "}, {"sites": ",".join(f"s{i}.example" for i in range(21))}):
+        with pytest.raises(InvalidInput):
+            validate_params("search", "json_search", "volcengine_search", bad)
+    asr = {"send_mode": "fast", "delay": "low", "show_words_timestamps": True, "silence_duration_ms": 5000}
+    assert validate_params("asr", "ws_asr", "volcengine", asr) == asr
+    for bad in ({"send_mode": "turbo"}, {"delay": "ultra"}, {"silence_duration_ms": 99}, {"silence_duration_ms": 5001}):
+        with pytest.raises(InvalidInput):
+            validate_params("asr", "ws_asr", "volcengine", bad)
+
+
+def test_doubao_params_are_all_fields_the_console_form_can_render() -> None:
+    """控制台的参数表单只认得标量与枚举：站点过滤写成逗号分隔的一个字符串，不是字符串数组（表单渲染不了，只能当裸 JSON 编辑）。"""
+    kinds = {
+        (combo.params_model.__name__, name, prop.get("type") or prop["anyOf"][0].get("type"))
+        for combo in COMBOS
+        if combo.params_model in (SearchVolcengineParams, ASRVolcengineParams)
+        for name, prop in combo.params_model.model_json_schema()["properties"].items()
+    }
+    assert {kind for _, _, kind in kinds} <= {"boolean", "integer", "string"} and len(kinds) == len(SearchVolcengineParams.model_fields) + len(ASRVolcengineParams.model_fields)
+    assert ("SearchVolcengineParams", "sites", "string") in kinds, "站点过滤是一个字符串，不是数组"
+
+
+def test_pricing_provider_follows_the_doubao_combo() -> None:
+    combos = (("json_search", "search", "volcengine_search", "doubao_search"), ("json_fetch", "fetch", "volcengine_search", "doubao_fetch"), ("ws_asr", "asr", "volcengine", "doubao_asr"))
+    for family, capability, preset, provider in combos:
+        assert default_pricing_provider(capability, {}, protocol_family=family, preset=preset) == provider

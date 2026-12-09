@@ -18,7 +18,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.gateway.model_config.errors import InvalidInput
 from app.gateway.model_config.secrets import assert_no_secret_keys
@@ -118,7 +118,7 @@ READER_FETCH = "reader_fetch"
 CHAT_BROWSER = "chat_browser"
 DDG_SEARCH = "ddg_search"
 
-#: 能力表里声明、但 adapter 随后续批次登记的协议族。``available`` 由 ``COMBOS`` 推导。
+#: 能力表里声明、adapter 按 ``COMBOS`` 登记的协议族。``available`` 由 ``COMBOS`` 推导。
 PROTOCOL_FAMILIES: dict[str, ProtocolFamily] = {
     OPENAI_CHAT: ProtocolFamily(OPENAI_CHAT, "OpenAI 兼容对话", (CAPABILITY_LLM,), ("覆盖 360 / Ark / DeepSeek / 任意 OpenAI 兼容网关。",)),
     ARK_ASYNC_TASK: ProtocolFamily(ARK_ASYNC_TASK, "方舟异步任务", (CAPABILITY_IMAGE, CAPABILITY_VIDEO)),
@@ -158,7 +158,10 @@ PRESETS: dict[str, Preset] = {
         "deepseek", "DeepSeek", "https://api.deepseek.com", "bearer", "DEEPSEEK_API_KEY", "deerflow.models.patched_deepseek:PatchedChatDeepSeek", (OPENAI_CHAT, JSON_SEARCH, JSON_FETCH, MULTIPART_OCR, MULTIPART_ASR, STREAM_TTS)
     ),
     "ark": Preset("ark", "火山方舟", "https://ark.cn-beijing.volces.com/api/v3", "bearer", "ARK_API_KEY", "deerflow.models.patched_openai:PatchedChatOpenAI", (OPENAI_CHAT, ARK_ASYNC_TASK)),
-    "volcengine": Preset("volcengine", "火山引擎 openspeech", "https://openspeech.bytedance.com", "raw", "VOLCENGINE_VOICE_ACCESS_KEY", None, (OPENSPEECH_TTS,)),
+    # 语音控制台的一把 API Key（握手头 X-Api-Key）：语音合成与实时语音识别都认它
+    "volcengine": Preset("volcengine", "火山引擎 openspeech", "https://openspeech.bytedance.com", "raw", "VOLCENGINE_VOICE_ACCESS_KEY", None, (OPENSPEECH_TTS, WS_ASR)),
+    # 豆包的联网搜索是另一个控制台、另一把 Key（Bearer），与语音那把不通用
+    "volcengine_search": Preset("volcengine_search", "火山引擎联网搜索（豆包搜索）", "https://open.feedcoopapi.com", "bearer", "VOLCENGINE_SEARCH_API_KEY", None, (JSON_SEARCH, JSON_FETCH)),
     "jina": Preset("jina", "Jina Reader", "https://r.jina.ai", "bearer", "JINA_API_KEY", None, (READER_FETCH,)),
     "infoquest": Preset("infoquest", "InfoQuest", None, "bearer", "INFOQUEST_API_KEY", None, (READER_FETCH,)),
     "ddg": Preset("ddg", "DuckDuckGo", None, "none", None, None, (DDG_SEARCH,)),
@@ -293,6 +296,36 @@ def split_sites(value: str | None) -> tuple[str, ...]:
     return tuple(site for site in _SITES_SPLIT.split(value if isinstance(value, str) else "") if site)
 
 
+class SearchVolcengineParams(ParamsModel):
+    """豆包网页搜索的输出控制。这项工具没有模型档位，``upstream_model`` 只是显示标签。"""
+
+    count: int = Field(default=5, ge=1, le=50, description="返回条数上限（官方上限 50）；与调用方要的条数取小")
+    need_content: bool = Field(default=False, description="只返回带正文的条目；默认不限制")
+    content_format: Literal["text", "markdown"] | None = Field(default=None, description="页面正文的格式；选了之后条目内容优先取正文，上游没给正文时仍用摘要")
+    sites: str | None = Field(default=None, description="只搜这些站点，填完整域名（如 example.com），多个用逗号隔开（最多 20 个）", max_length=1024)
+    query_rewrite: bool = Field(default=False, description="让上游改写搜索词再搜（会增加耗时）")
+
+    @field_validator("sites")
+    @classmethod
+    def _sites_are_bounded(cls, value: str | None) -> str | None:
+        if value is not None:
+            sites = split_sites(value)
+            if not sites:
+                raise InvalidInput("invalid_params", "站点过滤不能只填分隔符。")
+            if len(sites) > MAX_SITES:
+                raise InvalidInput("invalid_params", f"站点过滤最多 {MAX_SITES} 个。")
+        return value
+
+
+class ASRVolcengineParams(ParamsModel):
+    """豆包实时语音识别的会话参数。模型固定 ``seed-asr-realtime-2.0``，``upstream_model`` 只是显示标签。"""
+
+    send_mode: Literal["realtime", "fast"] = Field(default="realtime", description="发包节奏：realtime 按音频时钟发（官方示例的做法，一段录音要等满全长，上限 15 分钟）；fast 连发（上限 60 分钟，是否被完整处理没有实测过）")
+    delay: Literal["low", "medium", "high"] = Field(default="high", description="识别延迟档：low 出结果最快，high 最准")
+    show_words_timestamps: bool = Field(default=False, description="要上游的字词时间戳（没有实测过；上游没给时仍只有句级）")
+    silence_duration_ms: int = Field(default=800, ge=100, le=5000, description="判定一句话结束的静音时长（毫秒）")
+
+
 @dataclass(frozen=True)
 class Combo:
     capability: str
@@ -311,7 +344,7 @@ class Combo:
     model_is_label: bool = False
 
 
-#: 已登记的可建组合。后续批次接入 adapter 时在此追加。
+#: 已登记的可建组合：五个批次都落了地，再新增协议族时 adapter 与组合一起登记。
 COMBOS: tuple[Combo, ...] = (
     Combo(CAPABILITY_LLM, OPENAI_CHAT, None, "OpenAI 兼容对话", LLMParams),
     Combo(CAPABILITY_IMAGE, ARK_ASYNC_TASK, "ark", "方舟生图", ImageProviderParams, restart_required=True),
@@ -359,6 +392,36 @@ COMBOS: tuple[Combo, ...] = (
         FreeParams,
         ("整段上传：单段最长 120 秒、最大 8 MiB，超长录音请先切段。", "不返回时间戳：只有整段文字，没有分句。", "mp3 / 视频这类文件会先在网关里转成 WAV 再上传。", "上游模型一栏只是显示名。"),
         pricing_provider="deepseek_asr",
+        model_is_label=True,
+    ),
+    Combo(
+        CAPABILITY_SEARCH,
+        JSON_SEARCH,
+        "volcengine_search",
+        "豆包网页搜索",
+        SearchVolcengineParams,
+        ("按次计费，用的是豆包搜索控制台的 Key（与语音那把不通用）。", "搜索词最多 100 个字符：超了的交给下一条绑定。", "上游模型一栏只是显示名。"),
+        pricing_provider="doubao_search",
+        model_is_label=True,
+    ),
+    Combo(
+        CAPABILITY_FETCH,
+        JSON_FETCH,
+        "volcengine_search",
+        "豆包网页解析",
+        FreeParams,
+        ("按次计费，返回页面的纯文本正文；不执行 JavaScript，要动态加载的页面读不到正文，交给下一条绑定再抓。", "必须是「按量后付费」的 Key：订阅套餐的 Key 调不了这个接口。", "上游模型一栏只是显示名。"),
+        pricing_provider="doubao_fetch",
+        model_is_label=True,
+    ),
+    Combo(
+        CAPABILITY_ASR,
+        WS_ASR,
+        "volcengine",
+        "豆包实时语音识别",
+        ASRVolcengineParams,
+        ("按音频时长计费。", "默认按音频时钟发包：识别一段录音要等满它的全长，超过 15 分钟的录音交给下一条绑定。", "时间戳默认按句；字级时间戳要打开绑定参数，且没有实测过。", "上游模型一栏只是显示名。"),
+        pricing_provider="doubao_asr",
         model_is_label=True,
     ),
 )
