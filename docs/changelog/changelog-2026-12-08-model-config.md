@@ -449,10 +449,10 @@ CI 7 项全绿（`review / e2e-tests / frontend-unit-tests / lint-frontend / qui
 ### 与计划的偏差
 
 - 计划写「四处消费方改为取合并视图」：`orchestration/voices.py` 的 `CURATED_VOICES` 本身就是 `list_voices()` 的数据来源，保持不动；视频的 `/voices`、默认音色、试听与 ViMax 的 `dialogue.py` 三处已接；**音色工坊的 `/preset-voices` 没有接**——见下一条。
-- **音色工坊的渠道音色缺 allow**：`routers/voice_twin_production.py` 的 `preview_voice`（试听缓存路径的归属校验）与 `_verify_voice`（脚本转音频、PPT 转视频的任务入口）都用 `is_doubao_voice_id` 判断云音色，渠道音色会被当成克隆音色去查库。初次提交时 `/preset-voices` 列了渠道音色、工坊侧的 service 也能合成，评审第 1 轮指出这条链在 HTTP 入口走不通；该文件不在 allow 内，故撤回工坊侧的改动，待补 allow 后再接。已报计划侧。
+- **音色工坊的渠道音色缺 allow**：`routers/voice_twin_production.py` 的 `preview_voice`（试听缓存路径的归属校验）与 `_verify_voice`（脚本转音频、PPT 转视频的任务入口）都用 `is_doubao_voice_id` 判断云音色，渠道音色会被当成克隆音色去查库。初次提交时 `/preset-voices` 列了渠道音色、工坊侧的 service 也能合成，评审第 1 轮指出这条链在 HTTP 入口走不通；该文件不在 allow 内，故撤回工坊侧的改动，待补 allow 后再接。已报计划侧。**2026-12-09 结案**：用户确认声音分身 / 音色工坊不在项目范围内，这一处按范围豁免、不再接。
 - 计划把「音色端到端：新增渠道 + 上架音色后，用户侧选择器可见、可作默认音色、合成走通（`RUN_LIVE=1`，最小 1 帧）」列为付费 live：**没有执行**（本机没有 360 凭据）；同一路径的行为由进程内桩 adapter 的用例守住（真实管理端写库、真实名册时钟周期、真实路由与 service 分支），见「验收记录」。
 - 计划的「2 个新单位标签」在前端没有落点：成本页对单位是原样显示 `per_*`（`per_request` / `per_page` 自然显示），没有单位标签表，故 i18n 只加了 4 个类型页签的 key。
-- **「vimax 侧只列豆包音色」在前端没有做全**：后端的拒绝已经齐了，但 `video-gen-create-dialog.tsx` / `video-gen-detail-audio-settings.tsx` 调 `filterSupportedVoices` 时不带任务类型，这两个文件不在 allow 里——ViMax 任务的下拉里仍会列出渠道音色，选中后在试听 / 提交时被后端 422 拒绝并说明原因。已报给计划侧、待补 allow；登记 `findings-backlog`。
+- **「vimax 侧只列豆包音色」在前端没有做全**：后端的拒绝已经齐了，但 `video-gen-create-dialog.tsx` / `video-gen-detail-audio-settings.tsx` 调 `filterSupportedVoices` 时不带任务类型，这两个文件不在 allow 里——ViMax 任务的下拉里仍会列出渠道音色，选中后在试听 / 提交时被后端 422 拒绝并说明原因。已报给计划侧、待补 allow；登记 `findings-backlog`。**2026-12-09 结案**：用户确认 ViMax 任务不在项目范围内，这一处按范围豁免、不改。
 
 ### 全量门禁抓到的缺陷：桥转发时多带了调用方没传的参数
 
@@ -1157,7 +1157,7 @@ head `df4146a7`：CI 七项全过，评审给了 1 条意见。
 - **豆包两把 Key 的前提没验证**：搜索与语音分属两个控制台；网页解析只有「按量后付费」的 Key 能调；实时识别要在语音控制台开通——同一把 openspeech Key 没开通时探活会判未通过。
 - **前端面板只过了 happy-dom 断言**：没有浏览器端手工验收，也没有 e2e。
 - **沙箱宿主注入 `ASR_360_API_KEY`** 只在单测里验过。
-- **两处已知的不完整**（allow 缺口，已报、待拍板）：ViMax 任务的前端音色下拉仍会列出渠道音色（后端在付费前拒绝）；音色工坊没有接渠道音色。
+- **两处已知的不完整**（allow 缺口，**2026-12-09 经用户确认按范围豁免**——ViMax 任务与声音分身不在项目范围内，见 `AGENTS.md`「不在范围内」）：ViMax 任务的前端音色下拉仍会列出渠道音色（后端在付费前拒绝）；音色工坊没有接渠道音色。
 
 ### 待部署验证（部署之后才能验）
 
