@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import secrets as pysecrets
 
 import pytest
@@ -24,7 +25,7 @@ from deerflow.config.model_config import ModelConfig
 from deerflow.config.sandbox_config import SandboxConfig
 from deerflow.persistence.engine import close_engine, get_session_factory, init_engine
 from deerflow.persistence.media_pricing.model import MediaPricingRow
-from deerflow.persistence.model_channel.model import ModelChannelCredentialRow
+from deerflow.persistence.model_channel.model import CapabilityBindingRow, ModelChannelCredentialRow, ModelChannelRow
 from deerflow.persistence.model_pricing.model import ModelPricingRow
 
 ADMIN = "admin-1"
@@ -444,6 +445,102 @@ async def test_binding_update_optimistic_lock(store: ModelConfigStore) -> None:
         await store.update_binding(binding["id"], version=stale_version, patch={"params": {"max_tokens": 10}})
     assert second.value.code == "version_conflict" and second.value.status == 409
     assert (await store.get_binding(binding["id"]))["params"] == {}
+
+
+@pytest.mark.asyncio
+async def test_concurrent_saves_of_the_same_version_lose_no_update(store: ModelConfigStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    """真并发：两个管理员都读到 version=N、各自保存——恰好一个成功、另一个 409，最终值是胜者的。
+
+    用会合点把「两次读都发生在任何一次写之前」钉死：SQLite 的 SELECT 不持锁（pysqlite 只在 DML 前隐式 BEGIN），
+    顺序执行撞不出丢更新，只有两个事务的读都先于对方的写才撞得出来。
+    """
+    channel = await _channel(store)
+    binding = await _llm(store, channel, "a", "up-a")
+    version = binding["version"]
+
+    rendezvous = asyncio.Barrier(2)
+    read_row = ModelConfigStore._binding
+
+    async def read_then_rendezvous(self, session, binding_id):  # noqa: ANN001, ANN202 — 测试替身
+        row = await read_row(session, binding_id)
+        await rendezvous.wait()
+        return row
+
+    monkeypatch.setattr(ModelConfigStore, "_binding", read_then_rendezvous)
+    results = await asyncio.gather(
+        store.update_binding(binding["id"], version=version, patch={"params": {"max_tokens": 10}}),
+        store.update_binding(binding["id"], version=version, patch={"params": {"max_tokens": 20}}),
+        return_exceptions=True,
+    )
+    monkeypatch.undo()  # 收尾的读取不能再撞会合点（只剩一个参与者会永远等下去）
+    winners = [result for result in results if isinstance(result, dict)]
+    losers = [result for result in results if isinstance(result, Conflict)]
+    assert len(winners) == 1 and len(losers) == 1, results
+    assert losers[0].code == "version_conflict"
+    final = await store.get_binding(binding["id"])
+    assert final["params"] == winners[0]["params"] and final["version"] == version + 1
+
+
+class _PinnedSession:
+    """把 store 的会话接到一个已经读过数据的会话上：模拟「读发生在别人提交之前、写发生在之后」。"""
+
+    def __init__(self, session) -> None:  # noqa: ANN001 — 测试替身
+        self._session = session
+
+    def __call__(self) -> _PinnedSession:
+        return self
+
+    async def __aenter__(self):  # noqa: ANN204 — 测试替身
+        return self._session
+
+    async def __aexit__(self, *_exc) -> bool:  # noqa: ANN002 — 测试替身
+        return False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["channel", "credential", "credential_delete", "binding"])
+async def test_a_write_on_a_stale_snapshot_is_rejected(store: ModelConfigStore, db, kind: str) -> None:
+    """四个带 version 的写入口：手里那份快照已经过期时必须 409，且不能把别人的修改盖掉。
+
+    过期快照要靠 ``stale_row`` 这个引用钉住：SQLAlchemy 的 identity map 在对象没有 Python 引用时会被回收
+    （``InstanceState._cleanup``），不持有它，下一次 ``session.get`` 就重新查库、读到新版本，撞不出问题。
+    """
+    channel = await _channel(store)
+    async with db() as stale_session:
+        if kind == "channel":
+            target = channel["id"]
+            stale_row = await stale_session.get(ModelChannelRow, target)
+            await store.update_channel(target, version=channel["version"], patch={"sort_order": 7})
+            stale = ModelConfigStore(_PinnedSession(stale_session), actor="admin-b")
+            assert stale_row.version == 1, "手里的快照还是别人修改之前的版本，Python 侧校验会放行"
+            with pytest.raises(Conflict) as caught:
+                await stale.update_channel(target, version=channel["version"], patch={"sort_order": 9})
+            assert (await store.get_channel(target))["sort_order"] == 7
+        elif kind in ("credential", "credential_delete"):
+            credential = await store.add_credential(channel["id"], source="env", env_var="MC_TEST_KEY")
+            target = credential["id"]
+            stale_row = await stale_session.get(ModelChannelCredentialRow, target)
+            await store.update_credential(channel["id"], target, version=credential["version"], label="theirs")
+            stale = ModelConfigStore(_PinnedSession(stale_session), actor="admin-b")
+            assert stale_row.version == 1, "手里的快照还是别人修改之前的版本，Python 侧校验会放行"
+            with pytest.raises(Conflict) as caught:
+                if kind == "credential":
+                    await stale.update_credential(channel["id"], target, version=credential["version"], label="mine")
+                else:
+                    await stale.delete_credential(channel["id"], target, version=credential["version"])
+            assert (await store.get_channel(channel["id"]))["credentials"][0]["label"] == "theirs"
+        else:
+            binding = await _llm(store, channel, "a", "up-a")
+            target = binding["id"]
+            stale_row = await stale_session.get(CapabilityBindingRow, target)
+            await store.update_binding(target, version=binding["version"], patch={"params": {"max_tokens": 10}})
+            stale = ModelConfigStore(_PinnedSession(stale_session), actor="admin-b")
+            assert stale_row.version == 1, "手里的快照还是别人修改之前的版本，Python 侧校验会放行"
+            with pytest.raises(Conflict) as caught:
+                await stale.update_binding(target, version=binding["version"], patch={"params": {"max_tokens": 20}})
+            assert (await store.get_binding(target))["params"] == {"max_tokens": 10}
+        assert caught.value.code == "version_conflict"
+        assert caught.value.details["current_version"] == 2, "库里已经抬到 2：拦住这次写入的是条件更新，不是 Python 侧比较"
 
 
 @pytest.mark.asyncio

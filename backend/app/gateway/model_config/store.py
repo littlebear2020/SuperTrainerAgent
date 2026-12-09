@@ -374,12 +374,22 @@ class ModelConfigStore:
             raise Missing("binding_not_found", "能力绑定不存在。")
         return row
 
-    @staticmethod
-    def _check_version(row: ModelChannelRow | CapabilityBindingRow | ModelChannelCredentialRow, version: int | None) -> None:
+    async def _claim_version(self, session: AsyncSession, row: ModelChannelRow | CapabilityBindingRow | ModelChannelCredentialRow, version: int | None) -> None:
+        """原子地认领这一行：``UPDATE … SET version = version + 1 WHERE id = :id AND version = :expected``。
+
+        只在 Python 里比 ``row.version`` 不是 CAS：两个事务都读到旧版本时各自通过校验，后写的把先写的盖掉
+        （丢更新，且两边都拿到成功）。条件更新把「校验 + 加一」放进同一条语句——谁先到谁把版本抬走，后到的
+        ``rowcount`` 为 0 → 409；行锁一直持有到本事务提交，认领之后的字段写入不会被别人插队。
+        探活不走这里：它只写自己的三列、故意不抬版本。
+        """
         if version is None:
             raise InvalidInput("version_required", "修改必须带上读取时的 version（乐观锁）。")
-        if row.version != version:
-            raise Conflict("version_conflict", "数据已被其他人修改，请刷新后重试。", details={"current_version": row.version})
+        model = type(row)
+        claimed = await session.execute(sa.update(model).where(model.id == row.id, model.version == version).values(version=version + 1).execution_options(synchronize_session=False))
+        if claimed.rowcount == 1:
+            return
+        current = await session.scalar(sa.select(model.version).where(model.id == row.id))
+        raise Conflict("version_conflict", "数据已被其他人修改，请刷新后重试。", details={"current_version": current})
 
     @staticmethod
     async def _channels_map(session: AsyncSession) -> dict[str, ModelChannelRow]:
@@ -455,7 +465,7 @@ class ModelConfigStore:
             raise InvalidInput("unknown_field", "渠道不支持修改这些字段。", details={"fields": unknown})
         async with self._write() as session:
             row = await self._channel(session, channel_id)
-            self._check_version(row, version)
+            await self._claim_version(session, row, version)
             merged = {key: patch.get(key, getattr(row, key)) for key in _CHANNEL_FIELDS}
             bindings = (await session.execute(sa.select(CapabilityBindingRow).where(CapabilityBindingRow.channel_id == row.id))).scalars().all()
             if bindings and (merged["protocol_family"] != row.protocol_family or merged.get("preset") != row.preset):
@@ -555,7 +565,7 @@ class ModelConfigStore:
     async def update_credential(self, channel_id: str, credential_id: str, *, version: int | None, label: str | None = None, active: bool | None = None) -> dict[str, Any]:
         async with self._write() as session:
             row = await self._credential_of(session, channel_id, credential_id)
-            self._check_version(row, version)
+            await self._claim_version(session, row, version)
             before = _credential_view(row)
             if label is not None:
                 row.label = label.strip()[:64]
@@ -586,7 +596,7 @@ class ModelConfigStore:
         """删除是硬删且密钥不回显，所以同样受乐观锁约束：带着读取时的 ``version`` 才删得掉。"""
         async with self._write() as session:
             row = await self._credential_of(session, channel_id, credential_id)
-            self._check_version(row, version)
+            await self._claim_version(session, row, version)
             before = _credential_view(row)
             await session.delete(row)
             audit.append(
@@ -781,7 +791,7 @@ class ModelConfigStore:
             raise InvalidInput("unknown_field", "绑定不支持修改这些字段。", details={"fields": unknown})
         async with self._write() as session:
             row = await self._binding(session, binding_id)
-            self._check_version(row, version)
+            await self._claim_version(session, row, version)
             channel = await self._channel(session, row.channel_id)
             enabled = bool(patch.get("enabled", row.enabled))
             if row.enabled and not enabled and row.is_system_default:
