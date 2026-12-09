@@ -1,6 +1,6 @@
 # 管理员端「八能力多渠道模型配置」（model-config）changelog
 
-> **状态**：执行中（批次 1a 已合入 main——PR #105，2026-12-09；批次 1b 已合入 main——PR #106，2026-12-09，合入后 head `6ee147d2`；批次 2 已实现、全量门禁通过，PR 待开；3 / 4 未完成。执行计划 `docs/plans/pending/2026-12-08-model-config-plan.md`；未部署、未调用付费 API、未跑 live）。
+> **状态**：执行中（批次 1a 已合入 main——PR #105，2026-12-09；批次 1b 已合入 main——PR #106，2026-12-09，合入后 head `6ee147d2`；批次 2 在 PR #107 评审中（第 4 轮处置已提交，待 CI 与评审结论）；3 / 4 未完成。执行计划 `docs/plans/pending/2026-12-08-model-config-plan.md`；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：
 > - 做了什么：①（1a）模型渠道 / 渠道凭据 / 能力绑定三张表（外加审计、baseline、版本戳表）与幂等迁移；store / secrets / 引用点枚举 / 探针 / 首启 seed；管理员 API 19 个端点；控制台「模型渠道」「能力配置」两个管理员页签。②（1b）harness 侧名册 overlay 与绑定级回退、库 → 运行时名册的物化层、名册时钟（首版快照在 lifespan `yield` 之前 await，之后每 3 秒对一次版本戳）、`/api/models` 的 `registry_source` 三态。③（2）360 四个 adapter（智搜 / 网页分析 / 流式语音合成 / 录音识别）与能力分发、按 adapter 探活、搜索 / 抓取 / 识别挂成 agent 工具；搜索 / 抓取 / 文档识别 / 语音识别四种媒体类型贯穿计价与成本页；音色目录出合并视图，渠道音色经 `tts_bridge` 合成并记账。
 > - 关键决策：不提供硬删（DELETE = 停用）；系统默认强制 `models[0]`；快照整体成功或整体拒绝，首发失败显式降级（`yaml-degraded`）而不是启动失败；`MODEL_REGISTRY_SOURCE=yaml` 是回滚开关不是故障；探针不写成本账本；参数表单由后端导出的 JSON Schema 驱动；TTS 不走分发（音色属于渠道，不跨渠道降级）；渠道音色不并进静态目录；工具类协议的探活只有「真实调用」一档、不写成本账本；名册取自库时才接管搜索 / 抓取；计价归因认不出就显式 unpriced。
@@ -443,6 +443,8 @@ CI 7 项全绿（`review / e2e-tests / frontend-unit-tests / lint-frontend / qui
 53. **形状像渠道音色却查不到的 id 在准入处就报**（`tts_bridge.looks_like_channel_voice`）：前缀是某个预设名或 `channel-`、又不是内置 / 克隆 / 退役的那几种 = 绑定被停用了，不等到了合成才报「不支持的音色」；完全陌生的 id 与原来一致。
 54. **渠道音色只在视频链接入，音色工坊不列**（PR #107 评审第 1 轮改）：工坊的生产路由不在 allow 内、且只认 `doubao:` 前缀的云音色——列出来也试听不了、合成不了，不如不列。当初把「service 层能合成」当成了「工坊接上了」：用例只调到 service，没过 HTTP 路由。等 allow 补上生产路由再接（记 backlog）。
 55. **成本页类型页签固定七个**（不按数据里出现过的类型动态出）：与原来的四个页签同一口径，只多不少。
+56. **空结果是「调通了、没有内容」，不是上游故障**（PR #107 评审第 4 轮改）：`EmptyResult` 照样换下一条绑定（下一条绑定可能听得出、读得到），但分发层给它记一行 `success` + `empty: true`、不挂错误文案，计费用量（`pages` / `duration_ms`）随异常带出来照记——成本估算只认成功行，记成 error 会漏算这次真实计费的调用。试过的绑定**都**是空结果时，工具回的是空结果本身（搜索是 yaml 时代那句 `No results found`），不是「服务不可用」；混着真正的失败照旧报原因。
+57. **DuckDuckGo 的「No results found」按空结果处理，不按空 `SearchResult` 返回**：既有工具把网络失败也吞成同一句话（`ddgs` 没装、搜索抛异常都回它），直连不通是常态——直接回空结果等于把「上游挂了」包装成「没有结果」，后面的绑定永远轮不到。
 
 ### 与计划的偏差
 
@@ -521,6 +523,39 @@ CI 7 项全绿（`review / e2e-tests / frontend-unit-tests / lint-frontend / qui
 | `_int` / `_float` 对 `nan` / `inf` 会抛裸异常 | `adapters/asr_360.py` | 成立 | 记 backlog |
 | 智搜绑定参数里的 `count` 是非数值时抛裸 `ValueError` | `adapters/search_360.py` | 不成立：`Search360Params.count: int` 在写入时校验，非数值进不了库 | **婉拒** |
 | `filterSupportedVoices` 的「上架与否由后端保证」前提没写明 | `core/video-gen/voice-filtering.ts` | 成立 | 注释写明前提，以及「列表拿到之后绑定被停用」的窗口（`4889ff92`） |
+
+### 正式评审第 4 轮处置（PR #107，2026-12-09）
+
+12 条意见（4 条行内：1 条 `high` + 3 条 `medium`；8 条汇总 `low`）。上一轮推送后的 CI 七项全绿——`high` 同样是评审质量层抓到的。逐条核实：`high` 与 3 条 `medium` 全部成立并改；`low` 里 3 条成立、成本低、当场改，2 条不成立婉拒，3 条记 backlog（其中 1 条当场改过、被既有用例拦下后撤回）。
+
+| 意见 | 位置 | 核实 | 处置 |
+|---|---|---|---|
+| **[high]** SSE 的 `code` 按数字严格比较：360 网关会把成功码下发成 `"0"` 或空串，成功事件落进「语音合成返回错误」且不可重试——整条绑定恒定不可用 | `adapters/tts_360.py` | **成立**。补的 5 条成功形态用例先红在 `语音合成返回错误 0：OK` / `错误 ：OK` / `错误 20000000：OK` | 与豆包客户端同一套归一化：去空白后 `None` / `""` / `"0"` / `"20000000"` 算成功，其余照旧报错并把码带出来（`1bc38eff`） |
+| **[medium]** DuckDuckGo「确实没有结果」也回 `{"error": "No results found"}`，被一律抛成可重试失败：工具的空结果分支走不到、正常空结果被当故障、没有下一条绑定时用户看到「服务不可用」 | `adapters/legacy.py`、`tools.py` | 成立。但**没有采纳「返回空 `SearchResult`」的写法**：既有工具把网络失败也吞成同一句话（`ddgs` 没装、`DDGS.text` 抛异常都回它），DDG 直连不通是常态——直接回空结果，后面的 360 智搜永远轮不到 | 「No results found」抛 `EmptyResult`：仍是「调通了、没有内容」，照样换下一条绑定。试过的绑定**都**是空结果时，四个工具分别回「No results found」（yaml 时代同一句、同一形状）/ 页面没读到正文 / 没有识别出任何内容 / 没有识别出任何文字，不再说「服务不可用」；混着真正的失败照旧报原因（`e5720b5d`） |
+| **[medium]** `EmptyResult` 是 `AdapterError` 的子类：成功且计费的调用（静音识别、没读到正文）在账本里落成 `status="error"` + 错误文案，与探针「算调通」的口径不一致，这次调用的用量也没记 | `dispatch.py` | 成立。成本估算只认成功行（`evaluate_media_call`），记成 error 还会漏算这次的花费 | 分发层单独接 `EmptyResult`：记一行 `success` + `empty: true`，不挂错误文案；`EmptyResult` 带上 `pages` / `duration_ms`，账本按它记用量；仍换下一条绑定、降级事件照发。**没有用建议的 `status="empty"`**：成本层不认这个状态，等于继续漏算，而改共享的成本层不在本计划范围（`e5720b5d`） |
+| **[medium]** `_dispatch_target` 对 `upstream_model` 一处 `.get()`、一处直接下标，TTS 绑定缺该字段时 `KeyError` 穿出探针 | `adapters/probing.py` | 成立（路由层建不出缺字段的绑定；函数级契约确实破了） | 改成 `binding.get("upstream_model") or ""`（`e5720b5d`） |
+| `asr_360` 的 `request.model_name: bigmodel` 疑似从智谱适配器复制残留 | `adapters/asr_360.py` | 不成立：360 官方 OpenAPI「字节语音识别」示例原样如此（核对过存档文档） | 注释写明出处与「作用、是否必填待实测」（`6e21075a`） |
+| `doubao_ready=bool(_visible_doubao_voice_ids())` 在白名单非空但没配 key 时把合成不了的豆包音色列为可用 | `routers/video_gen.py` | 不成立：`_visible_doubao_voice_ids()` 没配 key 直接返回空集 | **婉拒** |
+| `ensure_vimax_allows_voice` 的 `if task_type == "vimax"` 包裹分散在各入口 | `routers/video_gen.py`、`video_gen/service.py` | 成立（维持性） | 记 backlog |
+| env 指定 speaker 命中可见目录时不看 key，与下面那个分支的口径不一致 | `video_gen/orchestration/voices.py` | 成立；但现行为被 4 条既有用例钉着（含 `/voices/default` 端点用例），改它是行为变更 | 当场改过一版，全量测试抓到 4 条既有用例转红——**撤回**、记 backlog |
+| 管理页对 image / video / `openspeech_tts` 也提示「探活是真实调用、会产生费用」，而这几类没有登记探针 | `console-capabilities-panel.tsx` | 成立 | 记 backlog（应由后端在表单元信息里下发「该族登记了探针」，不在前端硬编码名单） |
+| 分发段的端点键（`base_url` / `api_base`）留在 `DispatchTarget.params` 里 | `materialize.py` | 成立（现在无害；与对话模型那条路径口径不一致） | 与对话模型同口径从参数里取走；探针的 `_dispatch_target` 一并对齐（`5eaa2e68`） |
+| 免费绑定显式填了价目键时，管理页按「免费」直接算已定价 | `store.py` | 成立 | 没显式填价目键才走「不进账本」的短路（`6e21075a`） |
+| `tts_bridge` 的 `adapters.build` 在 try 之外 | `tts_bridge.py` | 成立（物化层已滤掉没登记 adapter 的绑定，实际走不到；契约上该一致） | 翻成 `TTSChannelError`，不记账（`6e21075a`） |
+
+**这一轮的两点记录**：
+
+- 「评审给的做法」与「要解决的问题」要分开看。DDG 那条评审建议直接返回空结果，按它改能消掉降级事件与一次下一条绑定的调用，但 DDG 在国内直连不通时既有工具回的也是同一句「No results found」——那样改等于把「上游挂了」包装成「没有结果」，后面的绑定永远轮不到。改抛 `EmptyResult` 保住了回退，再用工具层的「试过的都是空结果」消掉「服务不可用」这句误导。账本那条同理：评审建议的 `status="empty"` 在共享的成本层里不是成功状态，这次真实计费的调用仍会被漏算。
+- 一条 `low` 改了又撤回：「env 指定的 speaker 不看 key」确实与下一个分支不一致，定向用例也写绿了，但全量测试有 4 条既有用例（含端点用例）钉着现行为。被钉住的行为不改——口径要连用例一起定，先记 backlog。
+
+本轮 RED（24 条新用例；其中 18 条先红后绿，6 条是守卫——改前改后都绿，钉住不该变的行为）：
+
+- 成功码 5 条：先红在 `语音合成返回错误 0：OK`（`"0"`、`""`、空白、`20000000`）。另 3 条失败码用例是守卫（字符串形态的 `"500"` 改前改后都照常报错）
+- DDG 2 条：先红在抛的是 `AdapterError: 搜索失败：No results found` 而不是 `EmptyResult`。「其它错误文案仍是可降级失败」那条是守卫
+- 工具层 4 条：先红在 `JSONDecodeError`（「服务不可用」那句不是 JSON）、`Error: 抓取服务不可用：…`、`EmptyResult.__init__() got an unexpected keyword argument`（静音与空白文档两条）。「空结果之后换下一条、下一条真失败照旧报原因」那条是守卫
+- 分发 4 条：先红在同一个 `TypeError`；修掉构造参数后有一条红在事件断言——用例自己把四元组写成了三元组
+- 探针 1 条：先红在 `KeyError: 'upstream_model'`
+- low 的 3 条：先红在端点键留在参数里（`params` 多出 `base_url` / `api_base`）、`AdapterError: … 调用尚未接入。` 以原始形态穿出合成入口、免费绑定 + 显式价目键被算成已定价（这条第一版红在自己的 `UNIQUE constraint failed`——同一渠道下 `upstream_model` 重复，用例自己的错）
 
 ## 验收记录
 
@@ -677,6 +712,14 @@ CI 7 项全绿（`review / e2e-tests / frontend-unit-tests / lint-frontend / qui
 - 前端全量 `cd frontend && pnpm exec vitest run` → `Test Files 336 passed (336)` / `Tests 2840 passed (2840)`
 - `node scripts/check_i18n_keys.mjs` → `i18n key 存活检测通过：937 个叶子全活。`；`pnpm check:dead`（knip）→ 无未用导出（只有既有的 1 条 `.css knip.json` 配置提示）
 - 根 `make check` → 退出码 0：`All checks passed!` + `1434 files already formatted`、eslint `✖ 120 problems (0 errors, 120 warnings)`、prettier clean、knip 无未用导出、`i18n key 存活检测通过：937 个叶子全活。`、`OK 仓库治理约定全过`
+- 第四个 head `ef8e879b` 的 PR 侧 CI（第 4 轮处置前）→ 七项全 pass——这一轮的 `high` 同样是评审质量层的发现
+
+**PR #107 正式评审第 4 轮处置之后重跑**（2026-12-09）
+
+- 后端定向 → `test_model_config_adapters_360.py` `89 passed`、`test_model_config_dispatch.py` `27 passed`、`test_model_config_tools.py` `25 passed`、`test_model_config_probing.py` `36 passed`、`test_model_config_capabilities.py` `21 passed`、`test_model_config_store.py` `43 passed`、`test_model_config_voices.py` `28 passed`
+- 后端全量 `cd backend && make test` → 第一次是与根 `make check` 并发跑的：`6 failed, 11792 passed, 106 skipped`，退出码 2。4 条是上面撤回的那条 low（`test_tts_single_channel.py` / `test_vimax_voice_policy.py` / `test_multilang_tts.py` / `test_voice_default_endpoint.py`，都断言「没配 key 也认 env speaker」）；另 2 条在 `test_core_media_usage_e2e.py`（`assert None == 0.002…`，媒体成本没算出来）。撤回那条 low 后单独重跑 → `11797 passed, 106 skipped, 634 warnings in 295.68s`，退出码 0（比第 3 轮多 24 条 passed = 本轮新增的用例数）。`test_core_media_usage_e2e.py` 那 2 条没有复现：单独跑、与改动过的测试文件串行同进程跑（`303 passed`）、全量重跑都过；判断为并发负载下的偶发，记 backlog
+- 根 `make check` → 退出码 0：`All checks passed!` + `1434 files already formatted`、eslint `✖ 120 problems (0 errors, 120 warnings)`、prettier clean、knip 无未用导出（只有既有的 1 条 `.css knip.json` 配置提示）、`i18n key 存活检测通过：937 个叶子全活。`、`OK 仓库治理约定全过`
+- 前端本轮零改动（`git diff ef8e879b HEAD -- frontend` 为空），没有重跑前端套件；推送时 pre-push 钩子照常跑了前端测试与 typecheck
 
 付费调用 → 0 笔（1a、1b、2 都是）
 
@@ -708,7 +751,8 @@ CI 7 项全绿（`review / e2e-tests / frontend-unit-tests / lint-frontend / qui
 
 - **360 的四个接口都没打过真实上游**：请求构造与响应解析只在 `httpx.MockTransport` 上按文档与样例响应验过。智搜的响应信封官方没给 schema，解析器是按常见形态写的，**实测后要回填**；录音识别的本地文件输入（`data:` URL）文档未写，待实测。
 - **探活没有真发过**：识别探针送的是 200ms 静音，真实上游对静音回「空结果」还是「报错」未实测——回报错的话探活会把一条好绑定判成未通过。
-- **网页分析（browser 工具）的「有损」没在真实页面上量过**：读不到正文时按失败交给下一条绑定，这一条分支只在桩上验过。
+- **网页分析（browser 工具）的「有损」没在真实页面上量过**：读不到正文时按空结果交给下一条绑定（账本记成功并标 `empty`），这一条分支只在桩上验过。
+- **360 流式合成的成功码形态没有实测**：第 4 轮评审指出网关会把成功码下发成 `"0"` 或空串（出处是豆包客户端的一次审计），adapter 据此做了归一化；360 网关真实下发的是哪种形态、`SessionFinish` 的 `20000000` 会不会透传，都只在用例里按这些形态验过。
 - **渠道音色没有真实出过声**：合成 → 落盘 → 时长 / 字级时间戳 → SRT 的链路用的是桩 adapter 给的音频与时间戳；360 流式合成真实回报的时间戳单位与对齐未实测。
 - **ViMax 任务的前端选择器仍会列出渠道音色**（后端在试听 / 提交时拒绝并说明原因），见「与计划的偏差」。
 - **音色工坊没有接渠道音色**（生产路由不在 allow 内，只认 `doubao:` 前缀）：工坊的选择器里看不到渠道音色，这是有意的，见「与计划的偏差」。
