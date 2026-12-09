@@ -2367,4 +2367,101 @@ describe("model-config panels", () => {
       "generate",
     );
   });
+  // ── 批次 3：组合说明 ────────────────────────────────────────────────────
+
+  /** 语音识别 + DeepSeek 的 multipart 协议族：这个组合带着几条用户必须知道的限制。 */
+  const ASR_NOTES = [
+    "整段上传：单段最长 120 秒、最大 8 MiB，超长录音请先切段。",
+    "不返回时间戳：只有整段文字，没有分句。",
+  ];
+  const ASR_FORMS: ModelConfigForms = {
+    ...FORMS,
+    capabilities: [
+      ...FORMS.capabilities,
+      {
+        name: "asr",
+        label: "语音识别",
+        hot: true,
+        media_type: "asr",
+        allows_system_default: false,
+        notes: [],
+      },
+    ],
+    protocol_families: [
+      ...FORMS.protocol_families,
+      {
+        name: "multipart_asr",
+        label: "multipart 语音识别",
+        notes: [],
+        capabilities: ["asr"],
+        available: true,
+        presets: ["deepseek"],
+        any_preset: false,
+      },
+    ],
+    presets: [
+      ...FORMS.presets,
+      {
+        name: "deepseek",
+        label: "DeepSeek",
+        default_base_url: "https://api.deepseek.com",
+        auth_style: "bearer",
+        suggested_env_var: "DEEPSEEK_API_KEY",
+        suggested_use: null,
+        families: ["multipart_asr"],
+      },
+    ],
+    combos: [
+      ...FORMS.combos,
+      {
+        capability: "asr",
+        protocol_family: "multipart_asr",
+        preset: "deepseek",
+        label: "DeepSeek 语音识别",
+        notes: ASR_NOTES,
+        restart_required: false,
+        params_schema: {
+          type: "object",
+          additionalProperties: true,
+          properties: {},
+        },
+        declared_fields: [],
+      },
+    ],
+  };
+
+  it("绑定表单把所选组合的说明逐条列出来：无时间戳 / 无语速 / 120 秒这类限制要显式可见", async () => {
+    mocks.api.fetchModelConfigForms.mockResolvedValue(ASR_FORMS);
+    mocks.api.fetchModelChannels.mockResolvedValue({
+      channels: [
+        CHANNEL,
+        makeChannel({
+          id: "c-ds",
+          name: "DeepSeek",
+          protocol_family: "multipart_asr",
+          preset: "deepseek",
+          credentials: [],
+        }),
+      ],
+      registry_version: 4,
+    });
+    await render(<ConsoleCapabilitiesPanel enabled />);
+
+    await click('[data-testid="mc-capability-tab-asr"]');
+    await click('[data-testid="mc-binding-new"]');
+
+    expect(
+      [...container.querySelectorAll('[data-testid="mc-combo-notes"] li')].map(
+        (item) => item.textContent,
+      ),
+    ).toEqual(ASR_NOTES);
+
+    // 没有说明的组合不渲染这个块
+    await click('[data-testid="mc-binding-cancel"]');
+    await click('[data-testid="mc-capability-tab-llm"]');
+    await click('[data-testid="mc-binding-new"]');
+    expect(
+      container.querySelector('[data-testid="mc-combo-notes"]'),
+    ).toBeNull();
+  });
 });

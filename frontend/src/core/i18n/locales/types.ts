@@ -457,6 +457,14 @@ export interface Translations {
     providerHailuo: string;
     providerDoubaoTts: string;
     providerQihuTts: string;
+    providerQihuSearch: string;
+    providerQihuFetch: string;
+    providerQihuAsr: string;
+    providerDeepseekSearch: string;
+    providerDeepseekFetch: string;
+    providerDeepseekOcr: string;
+    providerDeepseekAsr: string;
+    providerDeepseekTts: string;
     providerVolcengine: string;
     providerAiImage: string;
     providerAiVideo: string;

@@ -625,6 +625,18 @@ export function ConsoleCapabilitiesPanel({
             </McField>
           </div>
 
+          {/* 这个组合自带说明时逐条列出来（来自后端）：「无时间戳 / 无语速 / 单段 120 秒」这类限制要显式可见 */}
+          {editingCombo && editingCombo.notes.length > 0 && (
+            <ul
+              className="text-muted-foreground list-disc space-y-0.5 pl-4 text-[10px]"
+              data-testid="mc-combo-notes"
+            >
+              {editingCombo.notes.map((note) => (
+                <li key={note}>{note}</li>
+              ))}
+            </ul>
+          )}
+
           {editingCombo && (
             <ParamEditor
               schema={editingCombo.params_schema}
