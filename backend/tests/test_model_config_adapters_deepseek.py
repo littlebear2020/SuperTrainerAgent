@@ -879,6 +879,20 @@ async def test_an_unexpected_exception_from_the_websocket_library_becomes_a_degr
 
 
 @pytest.mark.asyncio
+async def test_a_gateway_without_websockets_reports_the_missing_dependency(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``websockets`` 只是传递依赖：网关里没装时不能让 ImportError 以原始形态穿出桥的重试环。这是环境问题，换绑定也不会好。"""
+    import sys
+
+    monkeypatch.setitem(sys.modules, "websockets.exceptions", None)
+    monkeypatch.setitem(sys.modules, "websockets.asyncio.client", None)
+
+    with pytest.raises(AdapterError, match="websockets") as exc:
+        await _ws_adapter().synthesize("你好")
+
+    assert exc.value.retryable is False, "缺的是网关的依赖：重试、换绑定都不会好；REST 传输不受影响"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("status", "retryable"), [(401, False), (403, False), (429, True), (503, True)])
 async def test_a_rejected_websocket_handshake_keeps_the_http_status(monkeypatch: pytest.MonkeyPatch, status: int, retryable: bool) -> None:
     def fake_connect(url: str, headers: dict[str, str]) -> None:

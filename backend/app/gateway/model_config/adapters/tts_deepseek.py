@@ -128,11 +128,12 @@ class TTSDeepSeekAdapter(DeepSeekToolsAdapter):
         return audio
 
     async def _over_websocket(self, text: str, *, raw: bool = False) -> bytes:
-        from websockets.exceptions import InvalidStatus, WebSocketException
-
         chunks: list[bytes] = []
         finish: dict[str, Any] | None = None
         try:
+            # 按需 import：``websockets`` 只是 uv.lock 里的传递依赖，网关里没装时这里就是 ImportError，同样要归一
+            from websockets.exceptions import InvalidStatus, WebSocketException
+
             async with asyncio.timeout(WS_TIMEOUT_SECONDS):
                 async with _connect(_ws_url(self.root, self.upstream_model), {"Authorization": f"Bearer {self.api_key}"}) as socket:
                     await socket.send(json.dumps({"event": "text", "text": text}, ensure_ascii=False))
@@ -146,6 +147,9 @@ class TTSDeepSeekAdapter(DeepSeekToolsAdapter):
                         if event is not None and event.get("event") == "finish":
                             finish = event
                             break
+        except ImportError as exc:
+            # 环境里缺依赖：重试、换一条同样走 WS 的绑定都不会好（REST 传输不受影响）
+            raise AdapterError("网关里没有安装 websockets，无法使用 WebSocket 传输。") from exc
         except InvalidStatus as exc:
             status = exc.response.status_code
             raise AdapterError(f"上游拒绝了 WebSocket 握手（HTTP {status}）", status_code=status, retryable=retryable_status(status)) from exc
