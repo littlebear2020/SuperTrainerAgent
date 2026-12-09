@@ -631,7 +631,7 @@ async def test_tts_http_errors_and_transport_failures_follow_the_fallback_rule(r
 
 @pytest.mark.asyncio
 async def test_an_unknown_transport_is_refused_before_any_connection(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(tts_deepseek, "_connect", lambda url, headers: pytest.fail("不该连"))
+    monkeypatch.setattr(tts_deepseek, "connect", lambda url, headers: pytest.fail("不该连"))
     adapter = tts_deepseek.TTSDeepSeekAdapter(_target("stream_tts", capability="tts", upstream_model="tide", params={"gender": "male", "transport": "grpc"}), transport=_client(lambda request: pytest.fail("不该发请求")))
 
     with pytest.raises(AdapterError, match="transport") as refused:
@@ -800,7 +800,7 @@ def _patch_connect(monkeypatch: pytest.MonkeyPatch, *sockets: _FakeSocket) -> li
         opened.append((url, headers))
         return queue.pop(0)
 
-    monkeypatch.setattr(tts_deepseek, "_connect", fake_connect)
+    monkeypatch.setattr(tts_deepseek, "connect", fake_connect)
     return opened
 
 
@@ -930,13 +930,25 @@ async def test_a_rejected_websocket_handshake_keeps_the_http_status(monkeypatch:
     def fake_connect(url: str, headers: dict[str, str]) -> None:
         raise InvalidStatus(Response(status, "rejected", []))
 
-    monkeypatch.setattr(tts_deepseek, "_connect", fake_connect)
+    monkeypatch.setattr(tts_deepseek, "connect", fake_connect)
     adapter = tts_deepseek.TTSDeepSeekAdapter(_target("stream_tts", capability="tts", upstream_model="tide", params={"gender": "male", "transport": "ws"}))
 
     with pytest.raises(AdapterError) as exc:
         await adapter.synthesize("你好")
 
     assert (exc.value.retryable, exc.value.status_code) == (retryable, status)
+
+
+@pytest.mark.asyncio
+async def test_an_endpoint_without_a_scheme_is_a_configuration_error_on_the_websocket_path_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """渠道端点不带 scheme 拼不出 ws 地址：是配置问题，重试、换绑定都无济于事，不当成可降级的连接失败（PR #108 评审第 3 轮的低优先级项，在批次 4 补）。"""
+    monkeypatch.setattr(tts_deepseek, "connect", lambda url, headers: pytest.fail("不该连"))
+    adapter = tts_deepseek.TTSDeepSeekAdapter(_target("stream_tts", capability="tts", upstream_model="tide", params={"gender": "male", "transport": "ws"}, base_url="api.deepseek.com"))
+
+    with pytest.raises(AdapterError, match="http://") as exc:
+        await adapter.synthesize("你好")
+
+    assert (exc.value.retryable, exc.value.status_code) == (False, None)
 
 
 # ---------------------------------------------------------------------------
