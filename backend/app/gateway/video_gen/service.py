@@ -2340,6 +2340,11 @@ class VideoGenService(BaseTaskService):
                     # 按旧旁白合成的音不写回（否则新旁白配旧音）。改旁白端点只挡**已在跑**的帧
                     # （PR1 的 409），尚未开跑的帧仍可改；本帧保留 pending → recompose / re-render
                     # 守卫继续 409 引导用户重配该帧。
+                    # 「保留」的前提已核实：改旁白端点对 ready/failed 态的旁白修改无条件标 pending
+                    # （routers/video_gen.py 的 `_mark_pending`），而批量配音只在 ready/failed 跑，
+                    # 所以漂移帧此刻一定已在 pending 里——下面只是不把它清掉，不依赖别的入口代标。
+                    # 内存侧帧对象仍带着按旧旁白合成的音（concat / SRT 用它）：与盘面保留的旧音同属
+                    # 旧旁白代，且合成被 pending 挡住，重配该帧后一并重建。
                     if f.get("narration") != new.narration:
                         drifted.append(new.index)
                         continue
@@ -3912,7 +3917,12 @@ class VideoGenService(BaseTaskService):
                 ensure_frame_ids(data)
                 # ② 按 id 承接旧帧有、新帧没有的键——只补**缺失键**：graphic_spec / visible_* 是
                 # dataclass 字段，已在 asdict 里且为 None，不会被覆盖（「故意不透传」的决定不受影响）。
-                # 这一步同时修掉「整文件写盘丢原始键」在**本条路径**上的表现；其它整文件写盘路径仍在 backlog。
+                # 边界：只管**这一次**写盘。承接来的协议键活到本管线下一次整文件写盘为止——
+                # `_prepare_storyboard_video` 渲染完成后与 `_run_pipeline_engine` 里的
+                # write_storyboard_file 仍会按 to_dict() 抹掉非 dataclass 键（backlog 的「整文件写盘
+                # 丢原始键」，不在本批修）；草稿配音路径拆帧后只有 `_merge_audio_into_storyboard` 的
+                # 读改写，承接的键能活到提交点。帧 id 本身是 dataclass 字段，不受整文件写盘影响——
+                # H2 要保的「在途预览 / 重生按 id 找得到帧」不受这条边界限制。
                 for raw in data["frames"]:
                     old = old_by_id.get(raw.get("id"))
                     if old is not None:
