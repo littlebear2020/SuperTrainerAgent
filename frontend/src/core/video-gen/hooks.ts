@@ -1,5 +1,10 @@
 /**
  * Video generation React Query hooks.
+ *
+ * 离线语义（2026-12-10 评审复核 L-3）：本文件**每个** mutation 都是 `networkMode: "always"`——
+ * 离线当场发、失败走各 hook 的 onError 提示、恢复联网不补发。默认 `"online"` 会让写操作离线静默暂停、
+ * 恢复联网后自动补发：非幂等的增删帧会在用户毫无预期时执行，乐观更新看起来像已保存。
+ * 新增 mutation 照写这一行；`tests/unit/core/video-gen/mutation-network-mode.test.ts` 会拦住遗漏。
  */
 
 import {
@@ -229,6 +234,7 @@ export function useSubmitVideo() {
 export function useDeleteVideoTask() {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationFn: (id: string) => deleteVideoTask(id),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: [VIDEO_KEY] });
@@ -391,6 +397,7 @@ export function useStoryboardWithAudioPolling(
 export function useUpdateStoryboardFrame(taskId: string) {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationFn: ({
       frameIndex,
       updates,
@@ -461,6 +468,7 @@ export function useRenderFromDraft(taskId: string) {
 export function useUpdateStory(taskId: string) {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationFn: (story: string) => updateStory(taskId, story),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: [VIDEO_KEY, taskId] });
@@ -589,6 +597,7 @@ export function useRegenerateFrame(
 export function useUpdateStoryboardConfig(taskId: string) {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationFn: (patch: {
       // F4（2026-09-28）：三分态——未动=键不发；「默认/跟随项目」=显式 null；选定=值
       voice_id?: string | null;
@@ -647,6 +656,7 @@ export function useSubtitle(taskId: string, enabled: boolean) {
 export function useUpdateSubtitle(taskId: string) {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationFn: (cues: Array<{ start: string; end: string; text: string }>) =>
       updateSubtitle(taskId, cues),
     onSuccess: (data) => {
@@ -683,6 +693,7 @@ const REGEN_ACCEPTED_TEXT = {
 export function useDismissFrameRegen(taskId: string) {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationFn: ({
       frameIndex,
       frameId,
@@ -855,6 +866,7 @@ function invalidateOnFrameGone(
 export function useAddFrame(taskId: string) {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationFn: (body: {
       narration?: string;
       image_prompt?: string;
@@ -912,6 +924,7 @@ export function useRegenerateFramePrompt(
 export function useDeleteFrame(taskId: string) {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationFn: ({
       frameIndex,
       frameId,
@@ -934,6 +947,7 @@ export function useDeleteFrame(taskId: string) {
 export function useReorderFrames(taskId: string) {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationFn: ({
       fromIndex,
       toIndex,
@@ -1010,6 +1024,7 @@ export function useBGMList() {
 export function useBGMUpload() {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationFn: (file: File) => uploadBGM(file),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: [BGM_KEY] });
@@ -1047,6 +1062,7 @@ export function useExtractScript() {
 export function useUploadFrameVisual(taskId: string) {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationFn: ({
       frameIndex,
       file,
@@ -1179,6 +1195,7 @@ export function useCourseProject(projectId: string | null | undefined) {
 export function useCreateCourseProject() {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationFn: (input: CourseProjectInput) => createCourseProject(input),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: [PROJECT_KEY] });
@@ -1192,6 +1209,7 @@ export function useCreateCourseProject() {
 export function useUpdateCourseProject() {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationFn: ({
       id,
       input,
@@ -1211,6 +1229,7 @@ export function useUpdateCourseProject() {
 export function useDeleteCourseProject() {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationFn: (id: string) => deleteCourseProject(id),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: [PROJECT_KEY] });
@@ -1244,6 +1263,7 @@ export function useGenerateStyleAnchor(projectId: string) {
 export function useSetStyleAnchor(projectId: string) {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationFn: (
       body: { candidate_path: string } | { candidate: string } | { file: File },
     ) => setStyleAnchorImage(projectId, body),
@@ -1260,6 +1280,7 @@ export function useSetStyleAnchor(projectId: string) {
 export function useClearStyleAnchorCandidate(projectId: string) {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationFn: () => clearStyleAnchorCandidate(projectId),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: [PROJECT_KEY] });
@@ -1275,6 +1296,7 @@ export function useClearStyleAnchorCandidate(projectId: string) {
 export function useDeleteStyleAnchor(projectId: string) {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationFn: () => deleteStyleAnchorImage(projectId),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: [PROJECT_KEY] });
@@ -1291,6 +1313,7 @@ export function useDeleteStyleAnchor(projectId: string) {
 export function useUploadPropAsset(projectId: string) {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationFn: async (fd: FormData) => {
       const res = await fetch(
         `${getBackendBaseURL()}/api/video/projects/${encodeURIComponent(projectId)}/props/upload`,
@@ -1318,6 +1341,7 @@ export function useUploadPropAsset(projectId: string) {
 export function useDeletePropAsset(projectId: string) {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationFn: async (propId: string) => {
       const res = await fetch(
         `${getBackendBaseURL()}/api/video/projects/${encodeURIComponent(projectId)}/props/${encodeURIComponent(propId)}`,
@@ -1381,6 +1405,7 @@ export function useGenerateCharacterSheet(projectId: string) {
 export function useUploadCharacterSheet(projectId: string) {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationFn: async (fd: FormData) => {
       const res = await fetch(
         `${getBackendBaseURL()}/api/video/projects/${encodeURIComponent(projectId)}/character-sheets/upload`,
@@ -1410,6 +1435,7 @@ export function useUploadCharacterSheet(projectId: string) {
 export function useDeleteCharacterSheet(projectId: string) {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationFn: async (sheetId: string) => {
       const res = await fetch(
         `${getBackendBaseURL()}/api/video/projects/${encodeURIComponent(projectId)}/character-sheets/${encodeURIComponent(sheetId)}`,
@@ -1430,6 +1456,7 @@ export function useDeleteCharacterSheet(projectId: string) {
 export function useReorderCharacterSheets(projectId: string) {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: "always",
     // M1: body 传完整 id 数组（新顺序即数组顺序；首个 = 主角色）
     mutationFn: async (body: { ids: string[] }) => {
       const res = await fetch(
@@ -1508,6 +1535,7 @@ export function useGenerateAudio(taskId: string) {
 export function useUpdateFrameVisualSource(taskId: string) {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationFn: ({
       frameIndex,
       visualSource,
@@ -1549,6 +1577,7 @@ export function useUpdateFrameVisualSource(taskId: string) {
 export function useUpdateFrameLayout(taskId: string) {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationFn: ({
       frameIndex,
       layout,
@@ -1590,6 +1619,7 @@ export function useUpdateFrameLayout(taskId: string) {
 export function useBulkDisableGraphic(taskId: string) {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: "always",
     mutationFn: () => bulkDisableGraphic(taskId),
     onMutate: async () => {
       await qc.cancelQueries({ queryKey: [STORYBOARD_KEY, taskId] });
