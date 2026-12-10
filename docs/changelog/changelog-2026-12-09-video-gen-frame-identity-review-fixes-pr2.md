@@ -22,7 +22,7 @@
 **`video_gen/service.py`（Task 2.2）**
 
 - `_split_long_narration_frames`：段循环 `landed == 0` 分支加 `if frame.id: new_frame.id = frame.id`——首段语义上就是父帧（只缩短旁白），id 必须连续，否则在途预览 / 重生的按 id 写回全部落空（提交点找不到帧 → 静默收口）。
-- `_persist` 改成三步：① 覆盖前按 id 快照旧帧；② `asdict` 整表替换 + `ensure_frame_ids`（原样）；③ 按 id 承接旧帧有、新帧没有的键（`setdefault`，只补**缺失键**）。协议键 `preview_op_id` / `preview_round` / `regen_*` / `regen_failed_stage` / `visual_committed` 不再被这次整文件写盘抹掉；`graphic_spec` / `visible_*` 是 dataclass 字段、已在 `asdict` 里且为 `None`，不会被覆盖（「故意不透传」的决定不受影响）。**只**覆盖拆帧这一条路径，其它整文件写盘路径仍在 backlog。
+- `_persist` 改成三步：① 覆盖前按 id 快照旧帧；② `asdict` 整表替换 + `ensure_frame_ids`（原样）；③ 按 id 承接旧帧有、新帧没有的键（`setdefault`，只补**缺失键**）。协议键 `preview_op_id` / `preview_round` / `regen_*` / `regen_failed_stage` / `visual_committed` 不再被这次整文件写盘抹掉；`graphic_spec` / `visible_*` 是 dataclass 字段、已在 `asdict` 里且为 `None`，不会被覆盖（「故意不透传」的决定不受影响）。只管**这一次**写盘：承接的协议键活到本管线下一次整文件写盘为止（`_prepare_storyboard_video` 渲染完成后与 `_run_pipeline_engine` 里的 `write_storyboard_file` 仍会按 `to_dict()` 抹掉非 dataclass 键，属 backlog 的「整文件写盘丢原始键」）；草稿配音路径拆帧后只有 `_merge_audio_into_storyboard` 的读改写，承接的键能活到提交点。帧 id 是 dataclass 字段，不受整文件写盘影响。
 - docstring 补 H2 说明：首段继承父帧 id 与盘上扩展键；在途预览提交点会因 `graphic_spec` / `visible_*` 变空而判 `input` → 落可见 error 终态（不再静默）。
 
 **`video_gen/service.py`（Task 2.3）**
@@ -41,6 +41,16 @@
 ③ **计划写「`test_adjust_index_*` 五条替换成 `test_moved_index_*`」，实际原有 4 条**；替换后是 5 条（noop / 前移 / 后移 / 相邻前移 / `uses_actual_move_not_request_from_to`）。
 
 ④ **`tests/test_frame_identity.py::test_split_frames_persist_non_null_ids` 跟着 H2 改口径**（计划没列这个文件）。它原断言「子帧不继承父帧 id」（2026-12-08 批的契约）；H2 让首段继承父帧 id 后，全量首跑即红（`1 failed, 12318 passed`，唯一失败项）。改成「首段继承父帧 id、后续段不继承」，id 非空 / 互不相同 / 回填内存对象（相邻用例 `test_split_frames_keep_ids_across_pipeline_rewrites`）三条原有保证不变。这是计划要求的行为变更带来的必要适配，不是新行为。
+
+## AI 评审处置（PR #116 第 1 轮）
+
+OpenCodeReview 报 3 条（2 medium + 1 low），无 high。处置：
+
+| 严重度 | 发现 | 处置 |
+|---|---|---|
+| medium | 漂移帧只跳过 `storyboard.json` 写回，内存对象仍带「按旧旁白合成」的音，concat / SRT 用它；pending 的保留依赖改旁白端点已标；`regen_state` 已置 done | **不改代码，补注释**说明依赖已核实：改旁白端点对 ready/failed 态的旁白修改无条件标 pending（`_mark_pending = task.status in ("ready", "failed") and "narration" in edits`），批量配音只在 ready/failed 跑 → 漂移帧必已在 pending；recompose / re-render 被 pending 409 挡住、M1 只清被重配那一帧 → 音画错位不可达。回退内存侧反而有「旧产物缺失」的崩风险，故不做 |
+| medium | H2 承接的协议键会被同管线后续的整文件写盘再抹一次，注释「同时修掉本条路径上的表现」易误读 | **改注释**（事实成立）：写清承接的键只活到本管线下一次整文件写盘为止（`_prepare_storyboard_video` 渲染后 / `_run_pipeline_engine`），草稿配音路径无后续整文件写盘；帧 id 是 dataclass 字段不受影响。不在本 PR 动 `write_storyboard_file`（计划 :469「整文件写盘的其它路径只登记不改」） |
+| low | 重排后 `shot_table` 未按 `frame_index` 排序（插帧路径会 sort） | **不修**（low 默认不修）：消费方按 `frame_index` 查行，仅盘面行序差异；处置评论留在 PR #116 |
 
 ## RED 清单
 
