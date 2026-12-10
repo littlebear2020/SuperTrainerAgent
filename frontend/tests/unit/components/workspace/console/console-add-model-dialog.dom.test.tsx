@@ -1308,6 +1308,35 @@ describe("add model wizard", () => {
     expect(has('[data-testid="wizard-capability-2"]')).toBe(false);
   });
 
+  it("步骤 ②：默认能力 = 步骤 ① 选的能力；选「生视频」不会落到「生图」", async () => {
+    await renderWizard();
+    await type('[data-testid="wizard-capability"]', "video");
+    await type('[data-testid="wizard-vendor"]', "qihu_unified|qihu");
+    if (has('[data-testid="wizard-new-account"]'))
+      await click('[data-testid="wizard-new-account"]');
+    if (has('[data-testid="wizard-secret"]'))
+      await type('[data-testid="wizard-secret"]', "sk-test-key");
+    await click('[data-testid="wizard-next"]');
+
+    expect(activeStep()).toBe("wizard-step-models");
+    expect(mocks.api.createModelChannel.mock.calls[0]?.[0]).toMatchObject({
+      name: "qihu-video",
+      protocol_family: "qihu_unified",
+      preset: "qihu",
+    });
+    expect(value('[data-testid="wizard-capability-2"]')).toBe("video");
+
+    await click('[data-testid="wizard-slot-seedance"]');
+    await click('[data-testid="wizard-save"]');
+    expect(createdBodies()).toHaveLength(1);
+    expect(createdBodies()[0]).toMatchObject({
+      capability: "video",
+      channel_id: "c-new",
+      upstream_model: "bytedance/seedance-2-0",
+      params: { provider: "seedance" },
+    });
+  });
+
   // ── 步骤 ② 对话：模型列表 ───────────────────────────────────────────────
 
   it("步骤 ②（对话）：拉列表 → 多选；全库已占用的 id 标「已添加」并禁选", async () => {
