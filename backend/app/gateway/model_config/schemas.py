@@ -360,11 +360,11 @@ COMBOS: tuple[Combo, ...] = (
     Combo(CAPABILITY_IMAGE, OPENAI_COMPATIBLE_IMAGE, None, "OpenAI 兼容生图", ImageProviderParams, restart_required=True),
     Combo(CAPABILITY_VIDEO, ARK_ASYNC_TASK, "ark", "方舟生视频", VideoProviderParams, restart_required=True),
     Combo(CAPABILITY_VIDEO, QIHU_UNIFIED, "qihu", "360 生视频", VideoProviderParams, restart_required=True),
-    Combo(CAPABILITY_TTS, OPENSPEECH_TTS, "volcengine", "火山 openspeech TTS", TTSVoiceParams, pricing_provider="doubao_tts"),
-    Combo(CAPABILITY_TTS, SSE_TTS, "qihu", "360 语音合成", TTSVoiceParams, pricing_provider="qihu_tts"),
-    Combo(CAPABILITY_ASR, JSON_ASR, "qihu", "360 语音识别", FreeParams, pricing_provider="qihu_asr"),
+    Combo(CAPABILITY_TTS, OPENSPEECH_TTS, "volcengine", "火山 openspeech TTS", TTSVoiceParams, ("上游模型填火山语音控制台里的音色 id（speaker）。",), pricing_provider="doubao_tts"),
+    Combo(CAPABILITY_TTS, SSE_TTS, "qihu", "360 语音合成", TTSVoiceParams, ("上游模型填音色 id（如 zh_female_vv_uranus_bigtts）。",), pricing_provider="qihu_tts"),
+    Combo(CAPABILITY_ASR, JSON_ASR, "qihu", "360 语音识别", FreeParams, ("上游模型填识别模型 id（如 volcengine/asr-turbo）。",), pricing_provider="qihu_asr"),
     Combo(CAPABILITY_SEARCH, DDG_SEARCH, "ddg", "DuckDuckGo 搜索", FreeParams, unmetered=True, model_is_label=True),
-    Combo(CAPABILITY_SEARCH, JSON_SEARCH, "qihu", "360 智搜", Search360Params, ("按接口档位计费：上游模型填该账号开通的档位（如 aiso-pro）。",), pricing_provider="qihu_search", model_is_label=True),
+    Combo(CAPABILITY_SEARCH, JSON_SEARCH, "qihu", "360 智搜", Search360Params, ("按接口档位计费：上游模型填该账号开通的档位（如 aiso-pro）。",), pricing_provider="qihu_search"),
     Combo(CAPABILITY_FETCH, READER_FETCH, None, "Reader 抓取", FreeParams, unmetered=True, model_is_label=True),
     Combo(
         CAPABILITY_FETCH,
@@ -372,9 +372,8 @@ COMBOS: tuple[Combo, ...] = (
         "qihu",
         "360 网页分析（有损）",
         BrowserFetchParams,
-        ("有损：只抓静态页面，需要动态加载的页面效果差；新建的绑定排在能力内最后，只在 Reader 抓取之后才轮到它。",),
+        ("有损：只抓静态页面，需要动态加载的页面效果差；新建的绑定排在能力内最后，只在 Reader 抓取之后才轮到它。", "上游模型填用来读网页的对话模型 id（如 360gpt-pro）。"),
         pricing_provider="qihu_fetch",
-        model_is_label=True,
     ),
     Combo(CAPABILITY_SEARCH, JSON_SEARCH, "deepseek", "DeepSeek 网页搜索", SearchDeepSeekParams, ("按次计费。上游模型一栏只是这条绑定的显示名，不参与调用。",), pricing_provider="deepseek_search", model_is_label=True),
     Combo(
@@ -540,6 +539,9 @@ def form_schemas() -> dict[str, Any]:
                 "label": combo.label,
                 "notes": list(combo.notes),
                 "restart_required": combo.restart_required,
+                # 「模型」一栏只是显示名（可以带空白）还是发给上游的真实 id；不进成本账本（测试不弹费用确认）
+                "model_is_label": combo.model_is_label,
+                "unmetered": combo.unmetered,
                 "params_schema": schema,
                 "declared_fields": sorted(combo.params_model.model_fields),
             }

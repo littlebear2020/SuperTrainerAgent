@@ -29,7 +29,7 @@ from typing import Any
 
 import httpx
 
-from app.gateway.model_config.errors import InvalidInput
+from app.gateway.model_config.errors import InvalidInput, ModelConfigError
 from app.gateway.model_config.schemas import OPENAI_CHAT
 from app.gateway.model_config.secrets import scrub
 from app.gateway.model_config.store import ResolvedSecret
@@ -42,6 +42,9 @@ TIERS: tuple[str, ...] = (TIER_CONNECT, TIER_GENERATE)
 
 CONNECT_TIMEOUT_SECONDS = 10.0
 GENERATE_TIMEOUT_SECONDS = 30.0
+
+#: 模型列表接口一次最多回多少个 id（上游可能回上千个；超出时截断并标 ``truncated``）
+MODELS_LIST_LIMIT = 500
 
 #: 上游响应体进错误信息前的截断长度
 _EXCERPT = 200
@@ -68,6 +71,16 @@ class ProbeTarget:
     binding: dict[str, Any] | None
     secret: ResolvedSecret | None
     tier: str
+
+
+@dataclass(frozen=True)
+class ModelsList:
+    """``GET {base}/models`` 的结果：上游声明的模型 id（去重、排序、截断到 ``MODELS_LIST_LIMIT``）。"""
+
+    models: tuple[str, ...]
+    endpoint: str
+    duration_ms: int
+    truncated: bool
 
 
 Prober = Callable[[ProbeTarget], Awaitable[ProbeOutcome]]
@@ -180,6 +193,33 @@ async def _probe_openai_chat(session_factory, target: ProbeTarget) -> ProbeOutco
     return outcome
 
 
+async def list_models(channel: dict[str, Any], secret: ResolvedSecret | None) -> ModelsList:
+    """用渠道自己的凭据拉 ``GET {base}/models``，回上游声明的模型 id。
+
+    只读：不调 ``check_probe_allowed``、不调 ``record_probe``——不占探活冷却与日额度、不写审计
+    （「拉列表 → 保存 → 自动探活」不能撞 10 秒冷却）。前置校验（凭据 / 端点）由调用方走 ``validate``。
+
+    上游失败一律 502 ``models_list_failed``：非 2xx / 超时 / 连接失败用 ``_call`` 已脱敏的错误摘录；
+    响应不是 JSON 或没有 ``data`` 数组用固定文案，**不回显响应体**。
+    """
+    headers = auth_headers(channel, secret)
+    base = _llm_base_url(ProbeTarget(channel, None, secret, TIER_CONNECT))
+    url = f"{base}/models"
+    outcome, response = await _call("GET", url, headers=headers, timeout=CONNECT_TIMEOUT_SECONDS, secret=secret.value if secret else None)
+    if not outcome.ok or response is None:
+        raise ModelConfigError(502, "models_list_failed", outcome.error or "拉取模型列表失败。")
+    try:
+        payload = response.json()
+    except ValueError:
+        raise ModelConfigError(502, "models_list_failed", "上游返回的不是 JSON，无法解析模型列表。") from None
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, list):
+        raise ModelConfigError(502, "models_list_failed", "上游响应里没有 data 数组，无法解析模型列表。")
+    # 只收非空字符串 id：缺 id、id 不是字符串的条目跳过，全部被跳过就是空列表（不当失败）
+    ids = sorted({entry["id"] for entry in data if isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"]})
+    return ModelsList(tuple(ids[:MODELS_LIST_LIMIT]), url, outcome.duration_ms, len(ids) > MODELS_LIST_LIMIT)
+
+
 def register_prober(protocol_family: str, prober: Callable[[Any, ProbeTarget], Awaitable[ProbeOutcome]]) -> None:
     """给协议族登记探针实现（adapter 批次落地时调用）。签名带 session factory：估花费要查价目。"""
     if protocol_family in PROBERS:
@@ -202,6 +242,16 @@ def channel_probe_families() -> list[str]:
     from app.gateway.model_config.adapters import probing
 
     return sorted(set(PROBERS) - set(probing.PROBED_FAMILIES))
+
+
+def probe_families() -> list[str]:
+    """登记了探针的全部协议族（含只有「真实调用」一档的工具类）——前端据此决定绑定行渲不渲染「测试」。
+
+    与 ``channel_probe_families`` 的差别：后者只留能在渠道行直接探活的（不出钱的只读端点）。
+    """
+    from app.gateway.model_config.adapters import probing  # noqa: F401  # import 即工具类探针的登记动作
+
+    return sorted(PROBERS)
 
 
 def validate(channel: dict[str, Any], binding: dict[str, Any] | None, secret: ResolvedSecret | None, tier: str) -> None:
@@ -240,14 +290,18 @@ async def run(session_factory, *, channel: dict[str, Any], binding: dict[str, An
 __all__ = [
     "CONNECT_TIMEOUT_SECONDS",
     "GENERATE_TIMEOUT_SECONDS",
+    "MODELS_LIST_LIMIT",
     "PROBERS",
     "TIER_CONNECT",
     "TIER_GENERATE",
     "TIERS",
+    "ModelsList",
     "ProbeOutcome",
     "ProbeTarget",
     "auth_headers",
     "channel_probe_families",
+    "list_models",
+    "probe_families",
     "register_prober",
     "run",
     "validate",

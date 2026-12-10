@@ -454,6 +454,25 @@ def test_tools_without_an_upstream_model_treat_it_as_a_display_label() -> None:
     # 有真模型 / 音色 id 的组合照旧从严
     assert find_combo("asr", "json_asr", "qihu").model_is_label is False
     assert find_combo("tts", "stream_tts", "deepseek").model_is_label is False, "音色 id 要发给上游"
+    # 360 智搜把 upstream_model 当 ref_prom 发出去、360 网页分析当 model 发出去：不是显示名（2026-12-10 订正错标）
+    assert find_combo("search", "json_search", "qihu").model_is_label is False
+    assert find_combo("fetch", "chat_browser", "qihu").model_is_label is False
+
+
+def test_combos_that_need_a_real_model_id_say_what_to_fill() -> None:
+    """要管理员填真实 id 的组合都得有一条「填什么」的提示（取自各自 adapter 的 docstring）。"""
+    hints = {
+        ("asr", "json_asr", "qihu"): "volcengine/asr-turbo",
+        ("tts", "sse_tts", "qihu"): "zh_female_vv_uranus_bigtts",
+        ("fetch", "chat_browser", "qihu"): "360gpt-pro",
+        ("tts", "openspeech_tts", "volcengine"): "speaker",
+        ("search", "json_search", "qihu"): "aiso-pro",
+        ("tts", "stream_tts", "deepseek"): "stella",
+    }
+    for key, example in hints.items():
+        combo = find_combo(*key)
+        assert combo.model_is_label is False, key
+        assert any(example in note for note in combo.notes), f"{key} 的 notes 里没有 {example!r}"
 
 
 # ---------------------------------------------------------------------------

@@ -163,6 +163,15 @@ class TestFormSchemas:
         text = json.dumps(form_schemas(), ensure_ascii=False)
         assert '"api_key"' not in text and '"secret"' not in text and '"password"' not in text
 
+    def test_every_combo_exports_whether_the_model_is_a_label_and_whether_it_is_metered(self) -> None:
+        """向导靠这两个布尔决定「模型」一栏是 id 还是显示名、点「测试」前要不要弹费用确认。"""
+        combos = form_schemas()["combos"]
+        for exported, combo in zip(combos, COMBOS, strict=True):
+            assert exported["model_is_label"] is combo.model_is_label
+            assert exported["unmetered"] is combo.unmetered
+        assert sum(1 for combo in combos if combo["model_is_label"]) == 9, "360 智搜 / 360 网页分析把 upstream_model 发给上游，不算显示名"
+        assert {combo["label"] for combo in combos if combo["unmetered"]} == {"DuckDuckGo 搜索", "Reader 抓取"}
+
     def test_llm_schema_exposes_mode_enum(self) -> None:
         llm = next(c for c in form_schemas()["combos"] if c["capability"] == "llm")
         assert llm["params_schema"]["properties"]["modes"]["items"]["enum"] == ["flash", "standard", "ultra"]
