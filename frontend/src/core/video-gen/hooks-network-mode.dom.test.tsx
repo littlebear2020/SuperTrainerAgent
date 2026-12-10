@@ -23,9 +23,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetch } from "@/core/api/fetcher";
 import type { FrameOpVars } from "@/core/video-gen/frameOps";
 import {
+  useDeleteFrame,
   usePreviewFrame,
   useRegenerateAllAudio,
   useRegenerateFrame,
+  useUpdateStoryboardFrame,
 } from "@/core/video-gen/hooks";
 
 vi.mock("sonner", () => ({
@@ -228,5 +230,143 @@ describe("付费 mutation 离线照常发（M8 + N5）", () => {
     onlineManager.setOnline(true);
     await advance(10_000);
     expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ── L-3（2026-12-10 评审复核）：非付费写操作同样离线照常发 ──────────────────────
+// 默认 networkMode: "online" 时离线点一下会被暂停（mutationFn 一次都不调），恢复联网后自动补发：
+// 非幂等的删除会在用户毫无预期时执行；乐观更新已写进缓存、看起来像已保存。
+
+const STORYBOARD_KEY = "videoStoryboard"; // hooks.ts 的模块私有键（未导出）
+
+let latestDelete: ReturnType<typeof useDeleteFrame> | null = null;
+let latestUpdate: ReturnType<typeof useUpdateStoryboardFrame> | null = null;
+
+function DeleteProbe() {
+  const result = useDeleteFrame(TASK);
+  useEffect(() => {
+    latestDelete = result;
+  }, [result]);
+  return null;
+}
+
+function UpdateProbe() {
+  const result = useUpdateStoryboardFrame(TASK);
+  useEffect(() => {
+    latestUpdate = result;
+  }, [result]);
+  return null;
+}
+
+describe("非付费写操作离线照常发（L-3）", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let qc: QueryClient;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    latestDelete = null;
+    latestUpdate = null;
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+        "Date",
+      ],
+      now: Date.parse("2026-12-10T06:00:00Z"),
+    });
+    qc = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    onlineManager.setOnline(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+      await drainMacrotasks();
+    });
+    await act(async () => {
+      root.unmount();
+    });
+    qc.clear();
+    container.remove();
+    vi.useRealTimers();
+  });
+
+  async function renderProbe(ProbeComponent: ComponentType) {
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <ProbeComponent />
+        </QueryClientProvider>,
+      );
+    });
+  }
+
+  async function advance(ms: number) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+      await drainMacrotasks();
+    });
+  }
+
+  it("useDeleteFrame：离线点击当场发出请求并以网络错误结案、提示；恢复联网不补发（非幂等删除不得静默执行）", async () => {
+    mockFetch.mockRejectedValue(new TypeError("Failed to fetch"));
+    await renderProbe(DeleteProbe);
+
+    onlineManager.setOnline(false);
+    await act(async () => {
+      current(latestDelete).mutate({ frameIndex: 0, frameId: "fid-0" });
+    });
+
+    // 离线不是暂停：请求在同一个 tick 内发出（默认 networkMode: "online" 时这里一次都不会发）
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    await advance(1);
+    expect(current(latestDelete).isPaused).toBe(false);
+    expect(current(latestDelete).isError).toBe(true);
+    expect(toast.error).toHaveBeenCalledTimes(1);
+
+    onlineManager.setOnline(true);
+    await advance(10_000);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("useUpdateStoryboardFrame：离线的乐观更新当场回滚并提示；恢复联网不补发", async () => {
+    const before = { frames: [{ index: 0, narration: "旧旁白" }] };
+    qc.setQueryData([STORYBOARD_KEY, TASK], before);
+    mockFetch.mockRejectedValue(new TypeError("Failed to fetch"));
+    await renderProbe(UpdateProbe);
+
+    onlineManager.setOnline(false);
+    await act(async () => {
+      current(latestUpdate).mutate({
+        frameIndex: 0,
+        updates: { narration: "新旁白" },
+        frameId: "fid-0",
+      });
+    });
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    await advance(1);
+    expect(current(latestUpdate).isPaused).toBe(false);
+    expect(current(latestUpdate).isError).toBe(true);
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(qc.getQueryData([STORYBOARD_KEY, TASK])).toEqual(before); // 回滚，不是「看起来已保存」
+
+    onlineManager.setOnline(true);
+    await advance(10_000);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(qc.getQueryData([STORYBOARD_KEY, TASK])).toEqual(before);
   });
 });
