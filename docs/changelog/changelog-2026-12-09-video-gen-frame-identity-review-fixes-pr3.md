@@ -1,6 +1,6 @@
 # Video-gen 帧身份复核修复 PR3：前端
 
-> **状态**：已执行（2026-12-10；执行计划 `docs/plans/2026-12-09-video-gen-frame-identity-review-fixes-plan.md` §4 Task 3.1–3.5；分支 `frame-review-fixes-pr3` → PR #__ → main（rebase 合入；合入 commit 在收尾 docs 批回填）；未部署、未调用付费 API、未跑 live）。
+> **状态**：已执行（2026-12-10；执行计划 `docs/plans/2026-12-09-video-gen-frame-identity-review-fixes-plan.md` §4 Task 3.1–3.5；分支 `frame-review-fixes-pr3` → PR #117 → main（rebase 合入 `bc6ef5fa`）；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：四处列表挂载键从帧下标改成帧 id（增删 / 重排后换到该下标的另一帧不再复用同一个实例）；14 个付费 / 写操作 mutation 显式 `networkMode: "always"`（断网点点击当场发出并可见失败，不再静默暂停、恢复联网后突然补发）；课程分镜页的批量配音在途标志改读随分镜轮询的实时字段；E2E mock 补齐两条批量路由、模式不同 409、在途未解决阶段 409、GET storyboard 合并 `audio_regen_running`。另订正 A3。
 > **关键决策**：挂载键用 `frame.id ?? frame.index`（旧分镜无 id 时退回下标；选帧语义不变，`selectedFrame` 仍是下标）；批量标志在轮询条件里从查询缓存读（React Query 在 render 期同步求值 `refetchInterval`，thunk 读声明在轮询之后的 const 会 TDZ 炸页）；模式不同 409 在 mock 里用 `json` 不用 `reject`（后者会作废在途那一轮尚未绑定的排队终态，后端在改任何状态之前就抛 409）。
 > **影响面**：`frontend/src/components/workspace/video-gen/{video-gen-detail,video-gen-frame-strip,video-gen-storyboard,remotion-course-storyboard}.tsx`、`frontend/src/core/video-gen/{hooks,types}.ts`、`frontend/tests/e2e/utils/mock-video-api.ts`、`frontend/tests/e2e/video-gen-frame-regen.spec.ts`、4 个单测文件（3 个新增）；`docs/plans/2026-12-08-video-gen-frame-op-identity-plan.md`（A3）；`config_version` 未碰；backend、worker、镜像一行未动。
@@ -89,6 +89,21 @@
 - mock 的重排正例仍是 PR2 M1 之前的口径（移除后 `splice(to_index, 0, …)`），`to > cur` 且 `to < n` 时落点与后端差一位；也缺后端的 draft-only 409 与 `_structural_edit_blocked` 409。当前没有任何 e2e spec 走重排（`grep -rln reorder frontend/tests/e2e/*.spec.ts` 为空），今天既不会假绿也不会假红；未改（计划第 5 项只列负例）。
 - mock 的批量登记没有逐帧推进 / 结束出口（用例要「批次结束后」的行为时用 `upsertStoryboard` 重写盘面并自行清 payload 标志）。
 - `video-gen-frame-visual-isolation.spec.ts:243`（连续重生 10→13→15→20）在全量 e2e 的一轮里等「帧 13 画面已更新」超时（15s）：同一份代码单跑该 spec `2 passed (12.1s)`、下一轮全量 `73 passed`，本批改动不涉及该 spec 的路径（详情页帧重生 + mock 的排队终态）——按偶发记录，未改。
+
+## AI 评审处置（PR #117 第 1 轮）
+
+OpenCodeReview（run `48479412321-1`）报 6 条（3 medium + 3 low），无 high；PR 侧 CI 6 项全绿（`review` / `e2e-tests` / `frontend-unit-tests` / `lint-frontend` / `perf-budgets` / `quick-checks`）。本轮不推修复轮，处置：
+
+| 严重度 | 发现 | 处置 |
+|---|---|---|
+| medium | `mock-video-api.ts:1191` 批量配音只写 `regenInflight`，不把帧置 running、不写 `regen_op_id` / `regen_mode` → `queueRegenOutcome` 排的终态不会被 GET storyboard 的消费循环落盘 | **不修**（测试替身的完整性，非产品行为；见「已知遗留」第 3 条——本轮评审之前已登记）。修它要动共享 harness 的十来个摘除点 + 改批量登记时的帧状态 + 补用例 + 全量 e2e 复跑，属计划 Task 3.4 四项之外，不算「成本低」；现有 4 条新用例只断言批量**在途**行为，不会假绿 |
+| medium | `mock-video-api.ts:1194` `task.payload.audio_regen_running` 置 true 后没有清除路径（后端在 finally 里 pop） | **不修**，同上 |
+| medium | `mock-video-api.ts:1241` `previewAllRunning` 只 add 不 delete（后端在 finally 里清） | **不修**，同上。评审指出的「注释与行为自相矛盾」成立，留到给 mock 加结束 helper 时一并改 |
+| low | `hooks.ts` L210 另 6 个写操作 mutation（上传素材 / 删任务 / 加帧等）未跟进 `networkMode`；建议改 QueryClient `defaultOptions.mutations.networkMode` 统一兜底 | **不修**：计划 Task 3.2 逐个列出 14 个 hook，并写明「不改 `query-client-provider.tsx`」「不改任何非付费 mutation」；改全站默认值超出本批授权 |
+| low | `hooks.ts` L210 同一段注释 + `networkMode` 逐字重复 14 次，建议收敛为单一来源 | **不修**：同上一条（收敛到 QueryClient 默认值是计划明确不做的备选） |
+| low | `hooks.ts` L540 离线时 fetch 立即失败仍走 D9 重试 3 次 + 「未确认」跟踪，建议先判 `onlineManager.isOnline()` | **不修**：「请求根本没出设备、不存在已受理歧义」成立，但 D9 的重试 / 未确认跟踪是既有协议（本批只加 `networkMode`），识别离线属于新行为 |
+
+处置评论：https://github.com/littlebear2020/SuperTrainerAgent/pull/117#issuecomment-7576341102 。`docs/findings-backlog.md` 的追加行数由计划 §6 固定为 8 条，本轮 6 条未塞进去（与 PR2 同口径）。
 
 ## 文档订正（附录 A）
 
