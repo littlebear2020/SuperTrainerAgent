@@ -15,6 +15,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ConsolePage } from "@/components/workspace/console/console-page";
+import { DialogProvider } from "@/components/workspace/dialog-provider";
 import { AuthProvider } from "@/core/auth/AuthProvider";
 import { ConsoleApiError } from "@/core/console/api";
 import type { ConsoleScope } from "@/core/console/types";
@@ -162,7 +163,9 @@ describe("Batch A: console panel error states", () => {
                 needs_setup: false,
               }}
             >
-              <ConsolePage />
+              <DialogProvider>
+                <ConsolePage />
+              </DialogProvider>
             </AuthProvider>
           </I18nProvider>
         </QueryClientProvider>,
@@ -180,6 +183,20 @@ describe("Batch A: console panel error states", () => {
     return el;
   };
 
+  /** 管理员默认落在「模型」页：断言总览内容之前先点回总览。 */
+  const openOverview = async (page: HTMLElement) => {
+    await act(async () => {
+      page
+        .querySelector<HTMLElement>('[data-testid="console-tab-overview"]')!
+        .click();
+    });
+    for (let i = 0; i < 5; i++) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    }
+  };
+
   describe("UsageChart error state", () => {
     it("shows inline error on 500, not the empty-state text", async () => {
       apiFns.fetchConsoleUsage.mockRejectedValueOnce(
@@ -187,6 +204,7 @@ describe("Batch A: console panel error states", () => {
       );
 
       const page = await renderPage();
+      await openOverview(page);
 
       expect(
         page.querySelector<HTMLElement>('[data-testid="usage-chart-error"]'),
@@ -201,6 +219,7 @@ describe("Batch A: console panel error states", () => {
       );
 
       const page = await renderPage();
+      await openOverview(page);
 
       expect(
         page.querySelector<HTMLElement>('[data-testid="usage-chart-error"]'),
@@ -214,6 +233,7 @@ describe("Batch A: console panel error states", () => {
       );
 
       const page = await renderPage();
+      await openOverview(page);
 
       expect(page.textContent).toContain(rendered.console.errorForbidden);
     });
@@ -224,6 +244,7 @@ describe("Batch A: console panel error states", () => {
         .mockResolvedValueOnce(emptyUsage);
 
       const page = await renderPage();
+      await openOverview(page);
 
       const errorEl = page.querySelector<HTMLElement>(
         '[data-testid="usage-chart-error"]',
@@ -251,6 +272,7 @@ describe("Batch A: console panel error states", () => {
 
     it("shows empty-state text on 200 with empty data (regression)", async () => {
       const page = await renderPage();
+      await openOverview(page);
 
       expect(
         page.querySelector<HTMLElement>('[data-testid="usage-chart-error"]'),
@@ -268,6 +290,7 @@ describe("Batch A: console panel error states", () => {
       );
 
       const page = await renderPage();
+      await openOverview(page);
 
       expect(
         page.querySelector<HTMLElement>('[data-testid="stat-cards-error"]'),
@@ -282,6 +305,7 @@ describe("Batch A: console panel error states", () => {
       );
 
       const page = await renderPage();
+      await openOverview(page);
       await act(async () => {
         page
           .querySelector<HTMLElement>('[data-testid="chart-tab-cost"]')!
@@ -307,6 +331,7 @@ describe("Batch A: console panel error states", () => {
         .mockResolvedValueOnce({ users: [] });
 
       const page = await renderPage();
+      await openOverview(page);
       expect(
         page.querySelector<HTMLElement>('[data-testid="users-table-error"]'),
       ).not.toBeNull();
@@ -500,6 +525,7 @@ describe("Batch A: console panel error states", () => {
       );
 
       const page = await renderPage();
+      await openOverview(page);
 
       expect(
         page.querySelector<HTMLElement>('[data-testid="console-error"]'),

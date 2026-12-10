@@ -234,6 +234,9 @@ export const zhCN: Translations = {
     // 模型渠道 / 能力配置（model-config 批次 1a）
     tabChannels: "模型渠道",
     tabCapabilities: "能力配置",
+    // 「模型」页与「高级配置」（easy-setup 批次）
+    tabModels: "模型",
+    tabAdvanced: "高级配置",
     mcActions: "操作",
     mcAddCredential: "凭据",
     mcAddCredentialFor: (channel: string) => `为「${channel}」添加凭据`,

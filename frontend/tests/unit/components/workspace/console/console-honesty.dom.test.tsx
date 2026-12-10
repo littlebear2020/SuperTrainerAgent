@@ -31,6 +31,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ConsolePage } from "@/components/workspace/console/console-page";
+import { DialogProvider } from "@/components/workspace/dialog-provider";
 import { AuthProvider } from "@/core/auth/AuthProvider";
 import type { ConsoleScope } from "@/core/console/types";
 import { I18nProvider } from "@/core/i18n/context";
@@ -162,7 +163,9 @@ describe("D1/D2 console honesty", () => {
                 needs_setup: false,
               }}
             >
-              <ConsolePage />
+              <DialogProvider>
+                <ConsolePage />
+              </DialogProvider>
             </AuthProvider>
           </I18nProvider>
         </QueryClientProvider>,
@@ -180,9 +183,24 @@ describe("D1/D2 console honesty", () => {
     return el;
   };
 
+  /** 管理员默认落在「模型」页：断言总览内容之前先点回总览。 */
+  const openOverview = async (page: HTMLElement) => {
+    await act(async () => {
+      page
+        .querySelector<HTMLElement>('[data-testid="console-tab-overview"]')!
+        .click();
+    });
+    for (let i = 0; i < 5; i++) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    }
+  };
+
   describe("D2: the cost card states what it does not cover", () => {
     it("discloses the LLM/media split on the full-chain cost card (C3)", async () => {
       const page = await renderPage();
+      await openOverview(page);
 
       // The card is full-chain now (C3); the honest disclosure is the
       // breakdown itself — LLM and media must both be named next to the
@@ -233,6 +251,7 @@ describe("D1/D2 console honesty", () => {
         currency: null,
       });
       const page = await renderPage();
+      await openOverview(page);
 
       expect(page.textContent).toContain(rendered.console.costUnpriced);
     });
@@ -248,12 +267,14 @@ describe("D1/D2 console honesty", () => {
         currency: "CNY",
       });
       const page = await renderPage();
+      await openOverview(page);
 
       expect(page.textContent).toContain(rendered.console.costUnpriced);
     });
 
     it("shows the legacy label and cost figure when total_cost_all is omitted", async () => {
       const page = await renderPage();
+      await openOverview(page);
       const card = page.querySelector<HTMLElement>(
         '[data-testid="stat-card-cost-all"]',
       )!;
@@ -272,6 +293,7 @@ describe("D1/D2 console honesty", () => {
         currency: "CNY",
       });
       const page = await renderPage();
+      await openOverview(page);
       const card = page.querySelector<HTMLElement>(
         '[data-testid="stat-card-cost-all"]',
       )!;
@@ -291,6 +313,7 @@ describe("D1/D2 console honesty", () => {
         currency: "CNY",
       });
       const page = await renderPage();
+      await openOverview(page);
       const costCard = page.querySelector<HTMLElement>(
         '[data-testid="stat-card-cost-all"]',
       )!;

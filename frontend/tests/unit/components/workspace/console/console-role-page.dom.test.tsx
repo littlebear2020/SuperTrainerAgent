@@ -88,6 +88,16 @@ vi.mock("@/components/workspace/console/console-user-picker", () => ({
   ALL_USERS_VALUE: "all",
   ConsoleUserPicker: () => null,
 }));
+// 本文件没有 QueryClientProvider：模型配置三个面板都打桩，只看页签与角色门控
+vi.mock("@/components/workspace/console/console-models-panel", () => ({
+  ConsoleModelsPanel: () => <div data-testid="models-panel" />,
+}));
+vi.mock("@/components/workspace/console/console-channels-panel", () => ({
+  ConsoleChannelsPanel: () => <div data-testid="channels-panel" />,
+}));
+vi.mock("@/components/workspace/console/console-capabilities-panel", () => ({
+  ConsoleCapabilitiesPanel: () => <div data-testid="capabilities-panel" />,
+}));
 
 import { ConsoleRolePage } from "@/components/workspace/console/console-role-page";
 import {
@@ -165,20 +175,34 @@ describe("ConsoleRolePage", () => {
     expect(useMediaPricing).not.toHaveBeenCalled();
   });
 
-  it("mounts admin console without redirect and redirects on admin-to-user", async () => {
+  it("mounts admin console on the models tab, keeps pricing under advanced, and redirects on admin-to-user", async () => {
     h.isAdmin = true;
     await renderPage();
     expect(h.replace).not.toHaveBeenCalled();
+    // 管理员默认落在「模型」页，总览要点了才出来
+    expect(
+      container.querySelector("[data-testid='models-panel']"),
+    ).not.toBeNull();
+    expect(
+      container.querySelector("[data-testid='admin-analysis']"),
+    ).toBeNull();
+    expect(usePersonalUsage).not.toHaveBeenCalled();
+
+    const click = async (testId: string) => {
+      await act(async () => {
+        container
+          .querySelector(`[data-testid='${testId}']`)!
+          .dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+    };
+    await click("console-tab-overview");
     expect(
       container.querySelector("[data-testid='admin-analysis']"),
     ).not.toBeNull();
-    expect(usePersonalUsage).not.toHaveBeenCalled();
 
-    await act(async () => {
-      container
-        .querySelector("[data-testid='console-tab-pricing']")!
-        .dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
+    // 定价管理收在「高级配置」的二级页签里
+    await click("console-tab-advanced");
+    await click("console-tab-pricing");
     expect(
       container.querySelector("[data-testid='pricing-panel']"),
     ).not.toBeNull();

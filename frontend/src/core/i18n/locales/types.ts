@@ -211,6 +211,9 @@ export interface Translations {
     // 模型渠道 / 能力配置（model-config 批次 1a）
     tabChannels: string;
     tabCapabilities: string;
+    // 「模型」页与「高级配置」（easy-setup 批次）
+    tabModels: string;
+    tabAdvanced: string;
     mcActions: string;
     mcAddCredential: string;
     mcAddCredentialFor: (channel: string) => string;

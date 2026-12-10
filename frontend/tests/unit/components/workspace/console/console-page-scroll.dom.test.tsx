@@ -27,6 +27,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ConsolePage } from "@/components/workspace/console/console-page";
+import { DialogProvider } from "@/components/workspace/dialog-provider";
 import { AuthProvider } from "@/core/auth/AuthProvider";
 import type { ConsoleScope } from "@/core/console/types";
 import { I18nProvider } from "@/core/i18n/context";
@@ -186,7 +187,9 @@ describe("A1 console page: scroll container", () => {
                 needs_setup: false,
               }}
             >
-              <ConsolePage />
+              <DialogProvider>
+                <ConsolePage />
+              </DialogProvider>
             </AuthProvider>
           </I18nProvider>
         </QueryClientProvider>,

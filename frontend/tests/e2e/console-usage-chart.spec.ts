@@ -197,6 +197,8 @@ test.describe("Console usage chart - bar visibility (P0-1)", () => {
     const { peakDay } = mockConsoleAPI(page);
     await page.goto("/workspace/console");
     await page.waitForLoadState("networkidle");
+    // 管理员默认落在「模型」页：用量图在总览里
+    await page.getByTestId("console-tab-overview").click();
 
     const bar = page.getByTestId(`usage-bar-${peakDay.date}`);
     await expect(bar).toBeVisible({ timeout: 10_000 });
@@ -212,6 +214,8 @@ test.describe("Console usage chart - bar visibility (P0-1)", () => {
     const { smallDay } = mockConsoleAPI(page);
     await page.goto("/workspace/console");
     await page.waitForLoadState("networkidle");
+    // 管理员默认落在「模型」页：用量图在总览里
+    await page.getByTestId("console-tab-overview").click();
 
     const bar = page.getByTestId(`usage-bar-${smallDay.date}`);
     await expect(bar).toBeVisible({ timeout: 10_000 });
@@ -226,6 +230,8 @@ test.describe("Console usage chart - bar visibility (P0-1)", () => {
     const { zeroDay } = mockConsoleAPI(page);
     await page.goto("/workspace/console");
     await page.waitForLoadState("networkidle");
+    // 管理员默认落在「模型」页：用量图在总览里
+    await page.getByTestId("console-tab-overview").click();
 
     const bar = page.getByTestId(`usage-bar-${zeroDay.date}`);
     // The bar element exists but its height is 0.
