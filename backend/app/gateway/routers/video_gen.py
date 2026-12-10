@@ -223,13 +223,20 @@ def _op_response(status: str, op_id: str, rnd: int | None, started_at: str | Non
     return resp
 
 
-def _join_or_replay(entry: InflightOp, joined: RoundStart | None, disk_started_at: str | None, op_key: str | None, *, mode: str | None) -> dict:
+def _join_or_replay(entry: InflightOp, joined: RoundStart | None, disk_started_at: str | None, op_key: str | None, *, mode: str | None, requested_mode: str | None = None) -> dict:
     """§3.4 第 4 步：请求遇上了在途条目。同一个 key（等于条目的 op_id，或曾加入过这一轮）→ ``replayed``，不开新轮、
     不派发（D7）；别的 key → 记进条目的 ``aliases`` 并返回 ``already_running``（D8），客户端改盯这一轮的 op_id。
-    ``started_at``：等占位拿到的本轮 RoundStart，否则按盘面现值（开头的快照可能早于在途请求写 running）。"""
+    ``started_at``：等占位拿到的本轮 RoundStart，否则按盘面现值（开头的快照可能早于在途请求写 running）。
+
+    ``requested_mode``（2026-12-09 复核批 M2）：本次请求要的重生模式。在途那一轮是 ``audio_only`` 而本次要画面
+    （或反过来）→ 409，不得「加入」：加入后调用方按在途那一轮的 ``mode`` 判终态，本次要的这一段根本没人做。
+    ``entry.mode is None``（旧登记 / 测试桩）与 ``requested_mode is None``（预览只有一种模式）不判；同一个 key 的
+    重放不受影响。"""
     started_at = (joined.started_at if joined is not None else None) or disk_started_at
     if op_key is not None and (op_key == entry.op_id or op_key in entry.aliases):
         return _op_response("replayed", entry.op_id, entry.round, started_at, mode=mode)
+    if entry.mode is not None and requested_mode is not None and entry.mode != requested_mode:
+        raise HTTPException(status_code=409, detail="该镜正在以另一种模式重新生成，请等待完成后再操作")
     if op_key is not None:
         entry.aliases.add(op_key)
     return _op_response("already_running", entry.op_id, entry.round, started_at, mode=mode)
@@ -1640,8 +1647,14 @@ async def get_storyboard(request: Request, task_id: str):
     if isinstance(storyboard, dict):
         # 条目 35（2026-09-12）：GET 高频轮询路径——>10min 的 running 只读出折算为
         # error（前端不再无限 pending），不落盘（写入口由 POST 预检落盘重置）。
-        fold_stale_running_states(storyboard)
+        # M7（2026-12-09 复核批）：本进程在途的帧（重生 / 预览）跳过折算——长生视频重生最坏约 13.5min > 10min
+        # 阈值，折算会把真在跑的帧显示成失败；跨进程在途（多 worker）仍按 10min 折算兜底。
+        _inflight_ids = {k[1] for k in _regen_inflight if k[0] == task_id} | {k[1] for k in _preview_inflight if k[0] == task_id}
+        fold_stale_running_states(storyboard, skip_frame_ids=_inflight_ids)
         storyboard["audio_ready"] = payload.get("audio_ready", False)
+        # M9 后端半（2026-12-09 复核批）：课程分镜页的「批量配音中」原来读冻结的 task payload（enabled:false），
+        # 改读这个实时字段（前端半在 PR3）；payload 无该键 → False。
+        storyboard["audio_regen_running"] = bool(payload.get("audio_regen_running"))
         if payload.get("audio_error"):
             storyboard["audio_error"] = payload["audio_error"]
         # Plan A Task 3（2026-10-18）：同轮次失败阶段透传（tts|concat|subtitle|merge）——
@@ -1733,6 +1746,11 @@ async def update_storyboard_config(
     edits = {k: v for k, v in body.model_dump().items() if v is not None}
     if not edits and not _explicit_voice_null:
         raise HTTPException(status_code=400, detail="No config fields provided")
+
+    # N2（2026-12-09 复核批，D4）：有帧重生在途时改配音设置 → 409（与 M5 字幕守卫同口径）。在途重生的 bg 按
+    # 受理时的音色 / 语速 / 字幕样式出配音与字幕，期间改这些会被它覆盖或对不上；bgm_volume 不参与配音，不拦。
+    if any(k[0] == task_id for k in _regen_inflight) and ({"voice_id", "tts_speed", "subtitle_style"} & edits.keys() or _explicit_voice_null):
+        raise HTTPException(status_code=409, detail="有帧正在重新生成，请等待完成后再修改配音设置")
 
     # 所有任务都在落盘前拒绝退役音色；显式 null（清空回退）放行。
     if edits.get("voice_id"):
@@ -1996,6 +2014,10 @@ async def update_subtitle(request: Request, task_id: str, body: UpdateSubtitleRe
         raise HTTPException(status_code=404, detail="Task not found")
     if task.status not in ("ready", "failed"):
         raise HTTPException(status_code=409, detail="Task must be ready or failed to edit subtitles")
+    # M5（2026-12-09 复核批，D2：只挡在途重生）：在途重生的 bg 会重写 subtitle.srt / subtitle.ass（按受理时
+    # 的旁白与样式），此时手改字幕会被它覆盖——任务级判定：任一帧重生在途即拒（归属校验已在上方完成）。
+    if any(k[0] == task_id for k in _regen_inflight):
+        raise HTTPException(status_code=409, detail="有帧正在重新生成，请等待完成后再修改字幕")
     for cue in body.cues:
         start_sec = _srt_ts_to_seconds(cue.start)
         end_sec = _srt_ts_to_seconds(cue.end)
@@ -2166,10 +2188,18 @@ async def update_storyboard_frame(
     # 修前 draft 分支不标 pending、不清 audio_path、不重置 audio_ready，
     # 改完旁白「准备音频」仍短路、试听仍是旧音。
     _draft_audio_invalidate = task.status == DRAFT and "narration" in edits
+    # M3（2026-12-09 复核批）：在途重生的帧不得改生成输入 → 409。锁内复核（见 updater 首行）。
+    edit_blocked: list[bool] = [False]
 
     def _frame_edit_updater(data: dict) -> None:
         # 按 id 找目标帧（帧身份计划 D3）：读盘与写入之间前面的帧被删，写回仍落在同一帧上；帧已不在则什么都不写。
         target = _target_in(data, _frame_id, frame_index)
+        # M3 锁内复核（D2：只挡在途**重生**；在途预览由 D16 提交点指纹复核收口，语义是「用户更新的输入优先」）：
+        # 入口快照与写盘之间有窗口，而重生 bg 按受理时的输入出图 / 配音——期间改输入会让终态与盘面输入对不上。
+        # 失效的 running（进程重启后 bg 丢失、>10min，GET 侧已折算 error）视同非在途，与上传端点同口径。
+        if target is not None and edits and target.get("regen_state") == "running" and not _frame_state_is_stale(target, "regen_state", "regen_state_at"):
+            edit_blocked[0] = True
+            return
         if target is not None:
             for k, v in edits.items():
                 target[k] = v
@@ -2194,6 +2224,8 @@ async def update_storyboard_frame(
                 pending.append(_cur)
 
     await svc._update_storyboard(task_dir, _frame_edit_updater)
+    if edit_blocked[0]:
+        raise HTTPException(status_code=409, detail=_regen_inflight_detail(task, task_id, frame_index))
     if _draft_audio_invalidate:
         # B5 锁序（v5）：_invalidate_audio_artifacts 内部进 _synth_lock_guard，
         # 必须在 _update_storyboard **返回之后**调用——updater 在全局 _sb_write_lock
@@ -2241,6 +2273,10 @@ async def bulk_visual_source(request: Request, task_id: str, body: BulkVisualSou
         raise HTTPException(status_code=404, detail="Task not found")
     if task.status not in (DRAFT, "failed", "ready"):
         raise HTTPException(status_code=409, detail="Task is not in draft/failed/ready status")
+    # N1（2026-12-09 复核批，D2：只挡在途重生）：一键关图文卡会改全部 graphic 帧的生成输入，在途重生期间
+    # 不得改——与单帧 PUT 同一口径（任务级判定：任一帧重生在途即拒）。
+    if any(k[0] == task_id for k in _regen_inflight):
+        raise HTTPException(status_code=409, detail="有帧正在重新生成，请等待完成后再关闭图文卡")
     storyboard_path = Path(svc._storage_dir) / user_id / "tasks" / task_id / "storyboard.json"
     if not storyboard_path.exists():
         raise HTTPException(status_code=404, detail="Storyboard file not found")
@@ -2389,6 +2425,10 @@ async def regenerate_frame_prompt(
     _frame_id = _raw_frame.get("id")
     # 目标帧的当前 index：带 id 时是盘面现值（过期页面的 index 可能已指向别的帧）
     frame_index = _disk_index(_raw_frame, frame_index) if x_frame_id else frame_index
+    # M3（2026-12-09 复核批，D2：只挡在途重生）：在途重生的帧不得改画面描述——在任何 LLM 调用之前就拒，
+    # 不让付费调用白跑。
+    if (task_id, _frame_id) in _regen_inflight:
+        raise HTTPException(status_code=409, detail=_regen_inflight_detail(task, task_id, frame_index))
     frame = next((f for f in storyboard.frames if f.id == _frame_id), None) if x_frame_id else storyboard.frames[frame_index]
     video_type = storyboard.config.video_type
 
@@ -2706,6 +2746,10 @@ async def render_from_draft(
     _preview_blocked = _task_level_preview_guard_detail(task_id, "开始渲染", _storyboard_path_for(svc, user_id, task_id))
     if _preview_blocked is not None:
         raise HTTPException(status_code=409, detail=_preview_blocked)
+    # 在途重生预检（2026-12-09 复核批 H1）：与 /recompose、/re-render 同款判定——修前 /render 只查在途预览，
+    # 单帧 / 批量配音在途时启动渲染，worker 会读到正在重写的 audio.mp3 / subtitle.srt。
+    if any(k[0] == task_id for k in _regen_inflight):
+        raise HTTPException(status_code=409, detail="有帧正在重新生成，请等待完成后再开始渲染")
     # 重复请求预检（OCR R2）：同任务已有任务级调用启动中 / 管线在途 → 挡在 service 之前（见 _task_level_pipeline_active）。
     if _task_level_pipeline_active(svc, task_id):
         raise HTTPException(status_code=409, detail=_TASK_LEVEL_BUSY_DETAIL)
@@ -3420,8 +3464,9 @@ async def regenerate_frame(
 
     # H4 互斥①：任务级 pipeline（recompose/re-render/render）在跑 → 拒绝
     # （regenerate 会重写 audio.mp3/subtitle.srt，worker 可能正在读）。
-    existing = svc._active_tasks.get(task_id)
-    if existing is not None and not existing.done():
+    # 2026-12-09 复核批 H1：认「启动中」窗口（_task_level_starting）而不只是 _active_tasks——帧 id 已齐时
+    # `_frame_ids_ready` 的 guard 不会被咨询（无需补齐），这道是启动中窗口的唯一防线。
+    if _task_level_pipeline_active(svc, task_id):
         raise HTTPException(status_code=409, detail="任务正在合成中，请等待完成后再重新生成帧")
 
     key = (task_id, frame_id)
@@ -3440,7 +3485,7 @@ async def regenerate_frame(
         entry, joined = await _join_inflight(entry)
         if entry is not None:
             # 开头的 storyboard 快照可能早于在途请求写 running：started_at 按盘面现值
-            return _join_or_replay(entry, joined, _regen_started_at(sb_path, frame_id), op_key, mode=entry.mode)
+            return _join_or_replay(entry, joined, _regen_started_at(sb_path, frame_id), op_key, mode=entry.mode, requested_mode=mode)
     if entry is None and op_key is not None and _frame.get("regen_op_id") == op_key:
         # §3.4 第 5 步：没有在途条目，但帧上记着这个 key——那一轮已经受理过（多半已结束），重发不重跑。
         return _op_response("replayed", op_key, _frame.get("regen_round"), _running_started_at(_frame, "regen_state"), mode=_frame.get("regen_mode"))
@@ -3558,8 +3603,9 @@ async def dismiss_frame_regen(request: Request, task_id: str, frame_index: int, 
     _cur = _disk_index(_frame, frame_index)
     if (task_id, _fid) in _regen_inflight:
         raise HTTPException(status_code=409, detail=_regen_inflight_detail(task, task_id, _cur))
-    existing = svc._active_tasks.get(task_id)
-    if existing is not None and not existing.done():
+    # 2026-12-09 复核批 H1：认「启动中」窗口而不只是 _active_tasks——帧 id 已齐时 `_frame_ids_ready` 的 guard
+    # 不会被咨询，这道是启动中窗口的唯一防线。
+    if _task_level_pipeline_active(svc, task_id):
         raise HTTPException(status_code=409, detail="任务正在合成中，请等待完成后再操作")
     if _frame.get("regen_state") != "error":
         raise HTTPException(status_code=409, detail="该镜没有未解决的重生失败，无需放弃")
@@ -4052,8 +4098,9 @@ async def regenerate_all_audio(request: Request, task_id: str):
         raise HTTPException(status_code=409, detail=f"仅已完成或失败的任务可批量重生配音（当前状态：{task.status}）")
 
     # 决策 3 双重互斥①：任务级 pipeline（渲染/recompose/re-render）在跑 → 409
-    existing = svc._active_tasks.get(task_id)
-    if existing is not None and not existing.done():
+    # 2026-12-09 复核批 H1：认「启动中」窗口而不只是 _active_tasks——帧 id 已齐时 `_frame_ids_ready` 的 guard
+    # 不会被咨询，这道是启动中窗口的唯一防线。
+    if _task_level_pipeline_active(svc, task_id):
         raise HTTPException(status_code=409, detail="任务正在合成中，请等待完成后再重生配音")
     # 反向互斥：单帧重生在跑（帧级键空间前缀匹配，与 recompose/re-render 守卫同口径）
     if any(k[0] == task_id for k in _regen_inflight):
@@ -4167,6 +4214,13 @@ async def trigger_draft_audio(task_id: str, request: Request):
         return {"status": "already_ready", "total_duration": payload.get("total_duration")}
 
     task_dir = Path(svc._storage_dir) / user_id / "tasks" / task_id
+    # N3（2026-12-09 复核批）：草稿配音已在途 → 200 already_running（与 preview_all 的 already_running 同惯例——
+    # 前端 onSuccess 只 invalidate，不会弹「失败」）；任务级管线启动中 / 在途 → 409（修前会再开一次付费 TTS，
+    # 与正在跑的管线抢同一份 storyboard / audio.mp3）。
+    if task_id in svc._draft_audio_inflight:
+        return {"status": "already_running"}
+    if _task_level_pipeline_active(svc, task_id):
+        raise HTTPException(status_code=409, detail=_TASK_LEVEL_BUSY_DETAIL)
     asyncio.create_task(svc._generate_draft_audio(task_id, task_dir, user_id=user_id))
     return {"status": "started"}
 

@@ -1424,3 +1424,68 @@ async def test_upload_visual_during_batch_audio_regen_gives_dubbing_specific_409
     finally:
         for i in range(3):
             router._regen_inflight.pop(_k("vg_batch", task_dir, i), None)
+
+
+# ── 2026-12-09 复核批 M2：模式不同不得「加入」在途那一轮 ────────────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("requested_mode,inflight_mode", [("visual_only", "audio_only"), ("audio_only", "all")])
+async def test_join_inflight_with_different_mode_is_409(tmp_path, requested_mode, inflight_mode):
+    """在途那一轮的模式与本次请求不同 → 409（在途条目的 aliases 不被写入、不重复派发）。
+    修前「加入」按在途那一轮的 mode 返回 already_running：点「重生画面」被并入音频轮，
+    调用方按 audio_only 判终态，画面这一段根本没人做，UI 却提示「配音已更新」。"""
+    from app.gateway.routers.video_gen import InflightOp, RegenerateFrameRequest, _regen_inflight, regenerate_frame
+
+    svc = _make_service(tmp_path)
+    task_dir = _task_dir(tmp_path, "vg_mode_409", "ai_image")
+    _route_svc(svc, "ai_image")
+    svc.repo.add_dirty_frame = AsyncMock()
+    svc._regenerate_frame_staged = AsyncMock(return_value={"frame_index": 1})
+    gate = asyncio.Event()
+    bg_task = asyncio.ensure_future(gate.wait())
+    entry = InflightOp(frame_id=frame_id(task_dir, 1), frame_index=1, op_id="a" * 32, task=bg_task, mode=inflight_mode)
+    _regen_inflight[_k("vg_mode_409", task_dir, 1)] = entry
+    try:
+        with pytest.raises(HTTPException) as ei:
+            await regenerate_frame(_make_route_request(svc), "vg_mode_409", 1, RegenerateFrameRequest(mode=requested_mode))
+
+        assert ei.value.status_code == 409
+        assert "该镜正在以另一种模式重新生成，请等待完成后再操作" in ei.value.detail
+        assert entry.aliases == set(), "被拒的请求不得写进在途条目的 aliases"
+        assert _regen_inflight[_k("vg_mode_409", task_dir, 1)] is entry, "在途条目不得被替换"
+        assert svc._regenerate_frame_staged.await_count == 0, "不得重复派发后台"
+    finally:
+        gate.set()
+        await bg_task
+        _regen_inflight.pop(_k("vg_mode_409", task_dir, 1), None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("inflight_mode", ["audio_only", None])
+async def test_join_inflight_same_mode_still_joins(tmp_path, inflight_mode):
+    """同模式（或旧登记 / 测试桩的 mode=None）仍按 D8 形状加入：already_running + round 为 null + mode 取在途那一轮。"""
+    from app.gateway.routers.video_gen import InflightOp, RegenerateFrameRequest, _regen_inflight, regenerate_frame
+
+    svc = _make_service(tmp_path)
+    task_dir = _task_dir(tmp_path, "vg_mode_join", "ai_image")
+    _route_svc(svc, "ai_image")
+    svc.repo.add_dirty_frame = AsyncMock()
+    svc._regenerate_frame_staged = AsyncMock(return_value={"frame_index": 1})
+    gate = asyncio.Event()
+    bg_task = asyncio.ensure_future(gate.wait())
+    entry = InflightOp(frame_id=frame_id(task_dir, 1), frame_index=1, op_id="b" * 32, task=bg_task, mode=inflight_mode)
+    _regen_inflight[_k("vg_mode_join", task_dir, 1)] = entry
+    try:
+        resp = await regenerate_frame(_make_route_request(svc), "vg_mode_join", 1, RegenerateFrameRequest(mode="audio_only"))
+
+        expected = {"status": "already_running", "op_id": "b" * 32, "round": None, "started_at": None}
+        if inflight_mode is not None:  # mode 读得到才带（与 _op_response 同口径）
+            expected["mode"] = inflight_mode
+        assert resp == expected
+        assert entry.aliases == set(), "无 Idempotency-Key 的请求不带 key，不写 aliases"
+        assert svc._regenerate_frame_staged.await_count == 0
+    finally:
+        gate.set()
+        await bg_task
+        _regen_inflight.pop(_k("vg_mode_join", task_dir, 1), None)

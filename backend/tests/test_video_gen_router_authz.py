@@ -24,6 +24,9 @@ class _FakeSvc:
     """
 
     _storage_dir = "/tmp/vg-authz-test"
+    # N3（2026-12-09 复核批）：trigger_draft_audio 的两道新前置读这两个属性（去重门 / 任务级管线）
+    _draft_audio_inflight: set = set()
+    _active_tasks: dict = {}
 
     def __init__(self):
         self.spawned = None

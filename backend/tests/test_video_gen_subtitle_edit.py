@@ -243,3 +243,29 @@ async def test_put_subtitle_preserves_user_punctuation(tmp_path):
     body = vg.UpdateSubtitleRequest(cues=[vg.SubtitleCue(start="00:00:00,000", end="00:00:02,000", text="你好。")])
     resp = await vg.update_subtitle(_make_request(_Svc(tmp_path)), "vg_sub", body)
     assert resp["cues"][0]["text"] == "你好。", "手改路径不得改写用户文本（D4）"
+
+
+@pytest.mark.asyncio
+async def test_put_subtitle_rejected_while_frame_regen_in_flight(tmp_path):
+    """2026-12-09 复核批 M5：帧重生在途时保存字幕 → 409，SRT 一个字节都不变。
+    反向时序：重生开始 → 保存字幕 200 → 重生写回覆盖 SRT（用户手改静默丢失）。"""
+    from _regen_helpers import frame_id
+
+    from app.gateway.routers import video_gen as vg
+
+    task_dir = _write_storyboard(tmp_path, "vg_sub")
+    srt = task_dir / "subtitle.srt"
+    srt.write_text("1\n00:00:00,000 --> 00:00:02,000\n原始字幕\n", encoding="utf-8")
+    before = srt.read_bytes()
+    fid = frame_id(task_dir, 0)
+    vg._regen_inflight[("vg_sub", fid)] = vg.InflightOp(frame_id=fid, frame_index=0, op_id="op-inflight", task=None)
+    try:
+        body = vg.UpdateSubtitleRequest(cues=[vg.SubtitleCue(start="00:00:00,000", end="00:00:02,000", text="改过的字幕")])
+        with pytest.raises(HTTPException) as exc:
+            await vg.update_subtitle(_make_request(_Svc(tmp_path)), "vg_sub", body)
+
+        assert exc.value.status_code == 409
+        assert "有帧正在重新生成，请等待完成后再修改字幕" in exc.value.detail
+        assert srt.read_bytes() == before, "被拒的字幕保存不得写盘"
+    finally:
+        vg._regen_inflight.pop(("vg_sub", fid), None)

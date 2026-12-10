@@ -393,3 +393,104 @@ def test_put_frame_on_legacy_storyboard_writes_by_id_after_migration(tmp_path, m
     assert [f["image_prompt"] for f in frames] == ["p1", "p2"], "帧 0 已删，剩下原帧 1、2"
     assert frames[1]["narration"] == "改的是原第 3 镜", "编辑落在原来那一帧（现在是第 2 镜）"
     assert calls == [1]
+
+
+def test_regenerate_prompt_on_legacy_storyboard_writes_by_id_after_migration(tmp_path, monkeypatch):
+    """`_write_entry_snapshot` 服务的第二个入口（重生画面描述）：旧分镜（无帧 id）第一次被碰到——受理快照先
+    补齐 id，写回按 id 定位；读快照与写回之间前面的帧被删，重生结果仍落在原来那一帧上。"""
+    client, task_dir, svc = _app(tmp_path, n=3)
+    legacy = _disk(task_dir)
+    for f in legacy["frames"]:
+        f.pop("id", None)
+    (task_dir / "storyboard.json").write_text(json.dumps(legacy, ensure_ascii=False), encoding="utf-8")
+    original = svc._update_storyboard
+    calls: list[int] = []
+
+    async def _delete_earlier_before_real_commit(task_dir_, updater, **kwargs):
+        if getattr(updater, "__name__", "") != "<lambda>" and not calls:  # 补齐 id 的那次迁移不算
+            calls.append(1)
+            await svc._delete_frame(T, U, 0)
+        return await original(task_dir_, updater, **kwargs)
+
+    monkeypatch.setattr(svc, "_update_storyboard", _delete_earlier_before_real_commit)
+
+    async def _fake_prompts(llm, narrations, **kwargs):
+        return ["重生后的画面描述"]
+
+    with patch("deerflow.models.create_chat_model", return_value=MagicMock()), patch("app.gateway.video_gen.orchestration.storyboard_planner._generate_image_prompts", new=AsyncMock(side_effect=_fake_prompts)):
+        resp = client.post(f"{BASE}/storyboard/frames/2/regenerate_prompt")
+
+    assert resp.status_code == 200, resp.text
+    frames = _disk(task_dir)["frames"]
+    assert len(frames) == 2 and all(f.get("id") for f in frames), "受理时已补齐帧 id"
+    assert frames[0]["image_prompt"] == "p1", "帧 0 已删，剩下原帧 1、2"
+    assert frames[1]["image_prompt"].startswith("重生后的画面描述"), "重生落在原来那一帧（现在是第 2 镜）"
+    assert calls == [1]
+
+
+def test_upload_on_legacy_storyboard_commits_by_id_after_migration(tmp_path, monkeypatch):
+    """`_write_entry_snapshot` 服务的第三个入口（上传替换）：旧分镜（无帧 id）第一次被碰到——受理快照先补齐
+    id，提交按 id 定位；读快照与提交之间前面的帧被删，上传仍落在原来那一帧上、邻帧不被写入。"""
+    client, task_dir, svc = _app(tmp_path, n=4)
+    legacy = _disk(task_dir)
+    for f in legacy["frames"]:
+        f.pop("id", None)
+    (task_dir / "storyboard.json").write_text(json.dumps(legacy, ensure_ascii=False), encoding="utf-8")
+    original = svc._update_storyboard
+    calls: list[int] = []
+
+    async def _delete_earlier_before_real_commit(task_dir_, updater, **kwargs):
+        if getattr(updater, "__name__", "") != "<lambda>" and not calls:  # 补齐 id 的那次迁移不算
+            calls.append(1)
+            await svc._delete_frame(T, U, 0)
+        return await original(task_dir_, updater, **kwargs)
+
+    monkeypatch.setattr(svc, "_update_storyboard", _delete_earlier_before_real_commit)
+
+    resp = client.post(f"{BASE}/frames/2/upload-visual", files={"file": ("f.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 32, "image/png")})
+
+    assert resp.status_code == 200, resp.text
+    frames = _disk(task_dir)["frames"]
+    assert len(frames) == 3 and all(f.get("id") for f in frames), "受理时已补齐帧 id"
+    assert frames[1]["local_visual_path"] == resp.json()["path"], "上传落在原来那一帧（现在是第 2 镜）"
+    assert frames[2]["local_visual_path"] is None, "邻帧（原帧 3，现在第 3 镜）不被写入"
+    svc.repo.add_dirty_frame.assert_awaited_once_with(T, 1)  # dirty 用 updater 内取到的当前 index
+    assert calls == [1]
+
+
+# ── 盘面缺 id + 任务级管线在途 → 409 而非 500（2026-12-09 复核批 Task 1.8） ──
+
+_IDS_BLOCKED_CASES = [
+    ("preview", "/frames/0/preview", None, "任务正在合成中，请等待完成后再生成预览图"),
+    ("preview-all", "/preview-all", None, "任务正在合成中，请等待完成后再生成预览图"),
+    ("regenerate", "/frames/0/regenerate", {"mode": "all"}, "任务正在合成中，请等待完成后再重新生成帧"),
+    ("dismiss", "/frames/0/regenerate/dismiss", None, "任务正在合成中，请等待完成后再操作"),
+    ("regenerate-audio", "/regenerate-audio", None, "任务正在合成中，请等待完成后再重生配音"),
+]
+
+
+@pytest.mark.parametrize("entry, path, body, busy_detail", _IDS_BLOCKED_CASES, ids=[c[0] for c in _IDS_BLOCKED_CASES])
+def test_ids_missing_while_task_level_pipeline_active_is_409_not_500(tmp_path, entry, path, body, busy_detail):
+    """旧分镜（无帧 id）+ 任务级管线「启动中」：补齐被 guard 拦下、盘面仍缺 id → 按该入口「任务正在合成中」的
+    原文案 409，而不是带着缺 id 的分镜往下走（``frame["id"]`` KeyError → 500）。五个写入口各钉一条。
+
+    批量配音入口在到达 ``_ids_blocked_409`` 之前就有同文案的任务级管线预检，两条路都落到同一个 409——这里钉的是
+    入口级结果（409 + 不写盘）。"""
+    from app.gateway.routers import video_gen as router_mod
+
+    client, task_dir, _ = _app(tmp_path, status="ready", n=2)
+    legacy = _disk(task_dir)
+    for f in legacy["frames"]:
+        f.pop("id", None)
+    (task_dir / "storyboard.json").write_text(json.dumps(legacy, ensure_ascii=False), encoding="utf-8")
+    before = (task_dir / "storyboard.json").read_bytes()
+
+    router_mod._task_level_starting.add(T)
+    try:
+        resp = client.post(f"{BASE}{path}", json=body)
+    finally:
+        router_mod._task_level_starting.discard(T)
+
+    assert resp.status_code == 409, f"{entry}: 应 409，got {resp.status_code}: {resp.text}"
+    assert resp.json()["detail"] == busy_detail
+    assert (task_dir / "storyboard.json").read_bytes() == before, "被拒的请求不得写盘（帧 id 也不得补齐）"

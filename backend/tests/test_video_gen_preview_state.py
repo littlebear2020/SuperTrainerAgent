@@ -302,3 +302,105 @@ def test_get_storyboard_folds_stale_running_without_disk_write(tmp_path):
     assert f0["preview_error"] == "预览中断，请重试"
     # 不落盘：磁盘仍是 running（写入口才落盘）
     assert _read_frame(task_dir)["preview_state"] == "running"
+
+
+# ── 2026-12-09 复核批 M7：GET 折算跳过本进程在途帧 ───────────────────────────
+
+
+def _write_two_running_frames(tmp_path, task_id):
+    """两帧都在 20 分钟前写了 running（远超 10 分钟折算线），帧 id 固定为 a*32 / b*32。"""
+    from datetime import UTC, datetime, timedelta
+
+    task_dir = tmp_path / "test-user-autouse" / "tasks" / task_id
+    task_dir.mkdir(parents=True, exist_ok=True)
+    at = (datetime.now(UTC) - timedelta(minutes=20)).isoformat()
+    frames = [{"index": i, "id": c * 32, "narration": f"n{i}", "image_prompt": f"p{i}", "regen_state": "running", "regen_state_at": at, "preview_state": "running", "preview_state_at": at} for i, c in enumerate("ab")]
+    (task_dir / "storyboard.json").write_text(json.dumps({"title": "t", "config": {"video_type": "ai_image", "width": 1080, "height": 1920}, "frames": frames}), encoding="utf-8")
+    return task_dir
+
+
+def test_get_storyboard_does_not_fold_inflight_running_frame(tmp_path):
+    """GET 集成：同一份盘面，帧 a 在 ``_regen_inflight`` / ``_preview_inflight`` 里 → 读出仍是 running；
+    帧 b 不在途 → 照常折成 error。清空登记表后两帧都折成 error（证明只跳过在途，不是整体不折算）。
+    修前本进程仍在途的长生重生（最坏约 13.5min > 10min 阈值）被折成 error → 前端判 resolved →
+    假失败 + 轮询停 → 真成功永不提示。"""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.gateway.routers import video_gen as vg
+    from app.gateway.routers.video_gen import router
+
+    task_dir = _write_two_running_frames(tmp_path, "vg_inflight_fold")
+    app = FastAPI()
+    app.include_router(router)
+    svc = MagicMock()
+    svc.get_task = AsyncMock(return_value=SimpleNamespace(status="ready", payload="{}", progress=100))
+    svc._storage_dir = str(tmp_path)
+    app.state.video_gen_service = svc
+    client = TestClient(app)
+
+    vg._regen_inflight[("vg_inflight_fold", "a" * 32)] = vg.InflightOp(frame_id="a" * 32, frame_index=0, op_id="op-regen", task=None)
+    vg._preview_inflight[("vg_inflight_fold", "a" * 32)] = vg.InflightOp(frame_id="a" * 32, frame_index=0, op_id="op-preview", task=None)
+    try:
+        frames = client.get("/api/video/tasks/vg_inflight_fold/storyboard").json()["frames"]
+        assert frames[0]["regen_state"] == "running" and frames[0]["preview_state"] == "running", "本进程在途的帧不得被折算"
+        assert frames[1]["regen_state"] == "error" and frames[1]["preview_state"] == "error", "不在途的帧照常折算"
+    finally:
+        vg._regen_inflight.clear()
+        vg._preview_inflight.clear()
+
+    frames = client.get("/api/video/tasks/vg_inflight_fold/storyboard").json()["frames"]
+    assert [f["regen_state"] for f in frames] == ["error", "error"], "没有在途登记时两帧都折算（跨进程 / 崩溃残留兜底不变）"
+    assert _read_frame(task_dir)["regen_state"] == "running", "折算只改响应，不落盘"
+
+
+def test_fold_stale_running_states_skips_inflight_frames():
+    """纯函数级：``skip_frame_ids`` 命中 / 未命中 / ``None`` 三态（缺省行为不变）。"""
+    from datetime import UTC, datetime, timedelta
+
+    from app.gateway.video_gen.service import fold_stale_running_states
+
+    at20 = (datetime.now(UTC) - timedelta(minutes=20)).isoformat()
+
+    def _frame(fid: str) -> dict:
+        return {"index": 0, "id": fid, "preview_state": "running", "preview_state_at": at20, "regen_state": "running", "regen_state_at": at20}
+
+    data = {"frames": [_frame("hit"), _frame("miss")]}
+    fold_stale_running_states(data, skip_frame_ids={"hit"})
+    assert data["frames"][0]["regen_state"] == "running" and data["frames"][0]["preview_state"] == "running"
+    assert data["frames"][1]["regen_state"] == "error" and data["frames"][1]["preview_state"] == "error"
+
+    for kwargs in ({}, {"skip_frame_ids": None}, {"skip_frame_ids": set()}):
+        d = {"frames": [_frame("hit")]}
+        fold_stale_running_states(d, **kwargs)
+        assert d["frames"][0]["regen_state"] == "error" and d["frames"][0]["preview_state"] == "error", kwargs
+
+
+# ── 2026-12-09 复核批 M9 后端半：GET storyboard 合并 audio_regen_running ──────
+
+
+@pytest.mark.parametrize("payload,expected", [('{"audio_regen_running": true}', True), ("{}", False), ('{"audio_regen_running": false}', False)])
+def test_get_storyboard_exposes_audio_regen_running(tmp_path, payload, expected):
+    """课程分镜页的 batchAudioRunning 原来读冻结的 task payload（``enabled:false``），改读随 storyboard 轮询的
+    实时字段：GET 响应必须带 ``audio_regen_running``（payload 有 / 无该键两种）。"""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.gateway.routers.video_gen import router
+
+    _write_two_running_frames(tmp_path, "vg_audio_flag")
+    app = FastAPI()
+    app.include_router(router)
+    svc = MagicMock()
+    svc.get_task = AsyncMock(return_value=SimpleNamespace(status="ready", payload=payload, progress=100))
+    svc._storage_dir = str(tmp_path)
+    app.state.video_gen_service = svc
+
+    resp = TestClient(app).get("/api/video/tasks/vg_audio_flag/storyboard")
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["audio_regen_running"] is expected

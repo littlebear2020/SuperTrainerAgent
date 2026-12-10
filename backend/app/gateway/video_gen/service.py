@@ -1641,13 +1641,19 @@ def _relax_committed_visual_stage(frame: dict) -> None:
         frame["regen_failed_stage"] = "tts"
 
 
-def fold_stale_running_states(data: dict) -> None:
+def fold_stale_running_states(data: dict, *, skip_frame_ids: set[str] | None = None) -> None:
     """GET storyboard 读出折算：>10min 的 running 视为失效（error + 可重试文案），
-    只改响应 dict、不落盘（写入口由 _expire_stale_running_state 负责）。"""
+    只改响应 dict、不落盘（写入口由 _expire_stale_running_state 负责）。
+
+    ``skip_frame_ids``（2026-12-09 复核批 M7）：本进程仍在途的帧 id——这些帧的 running 是真的在跑
+    （长生视频重生最坏约 13.5min > 10min 阈值），不得折算；缺省行为不变。
+    """
     frames = data.get("frames") if isinstance(data, dict) else None
     if not isinstance(frames, list):
         return
     for f in frames:
+        if skip_frame_ids and isinstance(f, dict) and f.get("id") in skip_frame_ids:
+            continue
         if _frame_state_is_stale(f, "preview_state", "preview_state_at"):
             f["preview_state"] = "error"
             f["preview_error"] = STALE_PREVIEW_RESET_MESSAGE
@@ -1885,6 +1891,8 @@ class VideoGenService(BaseTaskService):
         self._tts = tts_service
         self._sandbox = sandbox_provider
         self._sb_write_lock = asyncio.Lock()
+        # N3（2026-12-09 复核批）：草稿配音在途登记（task_id）——手动触发与草稿管线自动配音的去重门，见 _generate_draft_audio。
+        self._draft_audio_inflight: set[str] = set()
         # app.state singletons (run_manager / stream_bridge / run_context) for the
         # remotion agent delegation path; None in tests / when remotion_engine != agent.
         self._app_state = app_state
@@ -3958,6 +3966,18 @@ class VideoGenService(BaseTaskService):
         return merged_count, drifted
 
     async def _generate_draft_audio(self, task_id: str, task_dir: Path, user_id: str | None = None) -> None:
+        """薄壳（N3，2026-12-09 复核批）：按 task_id 去重。手动触发（``/generate-audio``）与草稿管线自动配音可同时
+        在途，修前会开两次付费 TTS、两次 payload 写。``finally`` 释放登记——失败后再次触发照常执行，不留永久「在途」。"""
+        if task_id in self._draft_audio_inflight:
+            logger.info("draft audio already in flight for task %s; skip duplicate", task_id)
+            return
+        self._draft_audio_inflight.add(task_id)
+        try:
+            await self._generate_draft_audio_impl(task_id, task_dir, user_id=user_id)
+        finally:
+            self._draft_audio_inflight.discard(task_id)
+
+    async def _generate_draft_audio_impl(self, task_id: str, task_dir: Path, user_id: str | None = None) -> None:
         """Background task: generate TTS audio after draft completes.
 
         Does not block draft return. Updates storyboard.json with audio_path/duration,

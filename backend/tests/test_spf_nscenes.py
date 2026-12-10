@@ -41,6 +41,7 @@ async def test_draft_audio_passes_seconds_per_frame(tmp_path):
     (task_dir / "storyboard.json").write_text(json.dumps(sb.to_dict()), encoding="utf-8")
 
     svc = VideoGenService.__new__(VideoGenService)
+    svc._draft_audio_inflight = set()  # N3：薄壳 _generate_draft_audio 的去重登记（__new__ 绕过 __init__）
     captured: dict = {}
 
     async def fake_synth(storyboard, task_dir, voice_id, seconds_per_frame=None, task_id=None, **kwargs):

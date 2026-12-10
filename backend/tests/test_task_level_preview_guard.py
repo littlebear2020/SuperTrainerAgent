@@ -23,6 +23,7 @@ _WAIT = 5
 PIPELINE_ACTIVE = "任务正在合成中，请等待完成后再生成预览图"
 REGEN_IN_FLIGHT_RECOMPOSE = "有帧正在重新生成，请等待完成后再重新合成"
 REGEN_IN_FLIGHT_RERENDER = "有帧正在重新生成，请等待完成后再重新生成画面"
+REGEN_IN_FLIGHT_RENDER = "有帧正在重新生成，请等待完成后再开始渲染"  # 2026-12-09 复核批 H1：/render 补上在途重生预检
 # (入口, 用户向动词)
 _ENTRIES = (("recompose", "重新合成"), ("re-render", "重新生成画面"), ("render", "开始渲染"))
 
@@ -317,10 +318,11 @@ async def test_starting_marker_held_only_while_service_call_in_flight(tmp_path, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["audio_only", "batch_dubbing"])
-@pytest.mark.parametrize("entry,original", [("recompose", REGEN_IN_FLIGHT_RECOMPOSE), ("re-render", REGEN_IN_FLIGHT_RERENDER), ("render", None)])
+@pytest.mark.parametrize("entry,original", [("recompose", REGEN_IN_FLIGHT_RECOMPOSE), ("re-render", REGEN_IN_FLIGHT_RERENDER), ("render", REGEN_IN_FLIGHT_RENDER)])
 async def test_dubbing_in_flight_does_not_trigger_new_guard(tmp_path, monkeypatch, entry, original, kind):
-    """(d) 对照：配音在途不进新 guard——/recompose、/re-render 仍只被**既有** ``_regen_inflight`` 预检按原文案 409
-    （不是新 guard 的预览文案，也不是「正常受理」）；/render 没有 regen 预检，照常走到 service。
+    """(d) 对照：配音在途不进新 guard——三入口都只被**既有** ``_regen_inflight`` 预检按原文案 409
+    （不是新 guard 的预览文案，也不是「正常受理」）；/render 原先没有 regen 预检、照常走到 service，
+    2026-12-09 复核批（H1）补上后同样 409。
     audio_only = 真实路由 + 挂起 TTS；batch_dubbing = 与 regenerate_all_audio 入口同形：只登记 _regen_inflight。"""
     from app.gateway.routers.video_gen import RegenerateFrameRequest, _regen_inflight, regenerate_frame
 
@@ -338,14 +340,10 @@ async def test_dubbing_in_flight_does_not_trigger_new_guard(tmp_path, monkeypatc
         for i in (0, 1):
             _regen_inflight[_k(tid, _task_dir, i)] = inflight_op(_task_dir, i)
     try:
-        if original is None:
-            assert await _call_entry(entry, req, tid) == {"ok": True}, "配音在途不得挡 /render"
-            assert pipeline.call_count == 1
-        else:
-            with pytest.raises(HTTPException) as ei:
-                await _call_entry(entry, req, tid)
-            assert ei.value.status_code == 409 and original in ei.value.detail
-            assert pipeline.call_count == 0
+        with pytest.raises(HTTPException) as ei:
+            await _call_entry(entry, req, tid)
+        assert ei.value.status_code == 409 and original in ei.value.detail
+        assert pipeline.call_count == 0, "被拒的请求不得启动管线"
         assert tid not in _starting()
     finally:
         tts.release.set()
@@ -394,3 +392,69 @@ async def test_render_returns_404_for_non_owner_even_with_preview_in_flight(tmp_
     finally:
         preview_p.release.set()
         await _drain(_preview_inflight, _k("tl_owner", _task_dir, 1))
+
+
+# ── (f) 2026-12-09 复核批 H1：/render 补在途重生预检；帧级三入口认「任务级启动中」 ──
+
+
+@pytest.mark.asyncio
+async def test_render_rejected_while_frame_regen_in_flight(tmp_path):
+    """同任务有帧重生在途（``_regen_inflight`` 有条目）→ POST /render 409；不登记启动中、不进 service。
+    修前 /render 只查在途预览与重复任务级请求，在途重生的后台正在改写 audio.mp3/storyboard，
+    渲染会静默用旧图（与 /recompose、/re-render 的既有预检同款判定）。"""
+    from app.gateway.routers.video_gen import RenderRequest, _regen_inflight, render_from_draft
+
+    tid = "tl_render_regen"
+    svc, _task_dir = _svc(tmp_path, tid, [_fr(i) for i in range(3)], preview_provider=_GateProvider(), regen_provider=_GateProvider())
+    req = _make_route_request(svc)
+    pipeline = _stub_task_level(svc)
+    _regen_inflight[_k(tid, _task_dir, 1)] = inflight_op(_task_dir, 1)
+    try:
+        with pytest.raises(HTTPException) as ei:
+            await render_from_draft(req, tid, RenderRequest())
+
+        assert ei.value.status_code == 409
+        assert REGEN_IN_FLIGHT_RENDER in ei.value.detail
+        assert tid not in _starting(), "被拒的请求不得留下启动中标记"
+        assert pipeline.call_count == 0, "被拒的请求不得启动管线"
+        assert svc._active_tasks == {}, "被拒的请求不得留下管线登记"
+    finally:
+        _regen_inflight.pop(_k(tid, _task_dir, 1), None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["regenerate", "dismiss", "regenerate-audio"])
+async def test_frame_entries_rejected_while_task_level_starting(tmp_path, entry):
+    """任务级管线「启动中」（``_active_tasks`` 空、只在 ``_task_level_starting``）→ 帧级三入口各 409。
+    帧 id 已齐时 ``_frame_ids_ready`` 的 guard 不会被咨询，这道是启动中窗口的唯一防线。"""
+    from app.gateway.routers import video_gen as vg
+
+    tid = "tl_" + entry.replace("-", "_") + "_starting"
+    svc, _task_dir = _svc(tmp_path, tid, [_fr(i) for i in range(3)], preview_provider=_GateProvider(), regen_provider=_GateProvider())
+    req = _make_route_request(svc)
+    expected = {
+        "regenerate": "任务正在合成中，请等待完成后再重新生成帧",
+        "dismiss": "任务正在合成中，请等待完成后再操作",
+        "regenerate-audio": "任务正在合成中，请等待完成后再重生配音",
+    }[entry]
+    _starting().add(tid)
+    try:
+        with pytest.raises(HTTPException) as ei:
+            if entry == "regenerate":
+                await vg.regenerate_frame(req, tid, 1, vg.RegenerateFrameRequest())
+            elif entry == "dismiss":
+                await vg.dismiss_frame_regen(req, tid, 1)
+            else:
+                await vg.regenerate_all_audio(req, tid)
+
+        assert ei.value.status_code == 409
+        assert expected in ei.value.detail
+        assert vg._regen_inflight == {}, "被拒的请求不得登记在途"
+    finally:
+        _starting().discard(tid)
+        for key in [k for k in vg._regen_inflight if k[0] == tid]:
+            entry_op = vg._regen_inflight.pop(key, None)
+            bg = getattr(entry_op, "task", None)
+            if bg is not None and bg is not asyncio.current_task():
+                bg.cancel()
+                await asyncio.gather(bg, return_exceptions=True)
