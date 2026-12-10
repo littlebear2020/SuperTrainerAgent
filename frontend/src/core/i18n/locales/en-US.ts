@@ -433,6 +433,8 @@ export const enUS: Translations = {
     // Add-model wizard (step 1 account → step 2 models)
     mwAccountCreatedKeyFailed: (reason: string) =>
       `The account was created, but the key was not saved: ${reason}`,
+    mwAccountMissing:
+      "This account is no longer in the account list (it may have been deleted or is outside the current scope). Go back to step 1 and pick an account again.",
     mwAccountName: "Account name",
     mwAccountNameHint: (auto: string) => `Leave blank to name it ${auto}`,
     mwAdded: (count: number) => `Added ${count} model(s)`,
@@ -445,6 +447,7 @@ export const enUS: Translations = {
     mwAuthHeaderRequired:
       "An auth header name is required when the auth style is header.",
     mwAuthStyle: "Auth style",
+    mwBackToAccount: "Back to step 1 to pick an account",
     mwBindingName: "Binding name",
     mwCapability: "Capability",
     mwChatDisplayName: "Display name",

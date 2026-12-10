@@ -969,19 +969,21 @@ describe("add model wizard", () => {
     queryClient.clear();
   });
 
-  const renderWizard = async (channelId: string | null = null) => {
+  const wizardTree = (channelId: string | null, open: boolean) => (
+    <QueryClientProvider client={queryClient}>
+      <I18nProvider initialLocale="zh-CN">
+        <ConsoleAddModelDialog
+          open={open}
+          channelId={channelId}
+          onOpenChange={onOpenChange}
+        />
+      </I18nProvider>
+    </QueryClientProvider>
+  );
+
+  const renderWizard = async (channelId: string | null = null, open = true) => {
     await act(async () => {
-      root.render(
-        <QueryClientProvider client={queryClient}>
-          <I18nProvider initialLocale="zh-CN">
-            <ConsoleAddModelDialog
-              open={true}
-              channelId={channelId}
-              onOpenChange={onOpenChange}
-            />
-          </I18nProvider>
-        </QueryClientProvider>,
-      );
+      root.render(wizardTree(channelId, open));
     });
     await tick();
   };
@@ -1041,6 +1043,32 @@ describe("add model wizard", () => {
     mocks.api.createCapabilityBinding.mock.calls.map(
       ([body]) => body as CapabilityBindingCreateBody,
     );
+
+  /** Radix Dialog 的两条「点外面关闭」路径（口径同重置密码弹窗的测试）。 */
+  const pressEscape = async () => {
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    });
+  };
+
+  const pressOverlay = async () => {
+    const overlay = one<HTMLElement>(
+      document.body,
+      "[data-slot='dialog-overlay']",
+    );
+    await act(async () => {
+      overlay.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          pointerType: "mouse",
+        }),
+      );
+    });
+  };
 
   // ── 步骤 ① 账号 ─────────────────────────────────────────────────────────
 
@@ -1240,6 +1268,22 @@ describe("add model wizard", () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
+  it("步骤 ①：密钥没存上时只剩「重试保存密钥」与「停用这个账号」，Esc 与点遮罩关不掉向导", async () => {
+    mocks.api.addModelChannelCredential.mockRejectedValueOnce(
+      new ModelConfigApiError(422, "缺少加密主密钥。", "credential_missing"),
+    );
+    await renderWizard();
+    await newChatAccount();
+
+    expect(has('[data-testid="wizard-key-error"]')).toBe(true);
+    // 账号已经启用、只是没密钥：直接关掉会留下一个启用着但没有密钥的账号
+    expect(has('[data-testid="wizard-cancel"]')).toBe(false);
+    await pressEscape();
+    await pressOverlay();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(activeStep()).toBe("wizard-step-account");
+  });
+
   it("步骤 ①：鉴权方式选 header 时必须填鉴权头名，并写进 extra_json", async () => {
     await renderWizard();
     await type('[data-testid="wizard-vendor"]', "openai_chat|qihu");
@@ -1284,6 +1328,20 @@ describe("add model wizard", () => {
       "360 对话",
     );
     expect(has('[data-testid="wizard-vendor"]')).toBe(false);
+  });
+
+  it("从账号卡片进来但账号已不在列表里：给错误与返回入口，不停在「加载中」", async () => {
+    await renderWizard("c-missing");
+
+    expect(has('[data-testid="wizard-account-missing"]')).toBe(true);
+    expect(text('[data-testid="wizard-account-missing"]')).toBe(
+      C.mwAccountMissing,
+    );
+    expect(has('[data-testid="wizard-account-summary"]')).toBe(false);
+
+    await click('[data-testid="wizard-back-to-account"]');
+    expect(activeStep()).toBe("wizard-step-account");
+    expect(has('[data-testid="wizard-vendor"]')).toBe(true);
   });
 
   it("账号的协议族支持多个能力时显示能力选择；单能力账号不显示", async () => {
@@ -2046,6 +2104,90 @@ describe("add model wizard", () => {
     });
     await tick();
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  // ── 保存在途时不可关闭（口径同重置密码弹窗）────────────────────────────
+  // 保存序列是「建绑定 → 探活 → 逐条启用」，中途关掉向导，后台还会接着探活并启用——
+  // 管理员以为取消了，模型却悄悄上线了。
+
+  it("不忙时 Esc 与点遮罩照常关闭向导（in-flight 用例的对照）", async () => {
+    await renderWizard("c-search");
+
+    await pressEscape();
+    expect(onOpenChange).toHaveBeenCalledTimes(1);
+    await pressOverlay();
+    expect(onOpenChange).toHaveBeenCalledTimes(2);
+  });
+
+  it("保存在途时 Esc 与点遮罩都关不掉向导；放行后照常保存完", async () => {
+    let release: ((value: unknown) => void) | undefined;
+    mocks.api.createCapabilityBinding.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    await renderWizard("c1");
+    await click('[data-testid="wizard-fetch-models"]');
+    await click('[data-testid="wizard-model-qwen-max"] input');
+    await click('[data-testid="wizard-save"]');
+    await flush();
+    expect(mocks.api.createCapabilityBinding).toHaveBeenCalledTimes(1);
+
+    await pressEscape();
+    await pressOverlay();
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    await act(async () => {
+      release?.(
+        makeBinding({
+          id: "b-new-1",
+          name: "qwen-max",
+          upstream_model: "qwen-max",
+          enabled: false,
+          priority: 11,
+        }),
+      );
+    });
+    await tick();
+    expect(mocks.api.probeModelChannel).toHaveBeenCalledTimes(1);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("保存在途时向导被父级关掉：不再探活、不再启用", async () => {
+    let release: ((value: unknown) => void) | undefined;
+    mocks.api.createCapabilityBinding.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    await renderWizard("c1");
+    await click('[data-testid="wizard-fetch-models"]');
+    await click('[data-testid="wizard-model-qwen-max"] input');
+    await click('[data-testid="wizard-save"]');
+    await flush();
+    expect(mocks.api.createCapabilityBinding).toHaveBeenCalledTimes(1);
+
+    await renderWizard("c1", false);
+
+    await act(async () => {
+      release?.(
+        makeBinding({
+          id: "b-new-1",
+          name: "qwen-max",
+          upstream_model: "qwen-max",
+          enabled: false,
+          priority: 11,
+        }),
+      );
+    });
+    await tick();
+
+    expect(mocks.api.probeModelChannel).not.toHaveBeenCalled();
+    expect(mocks.api.patchCapabilityBinding).not.toHaveBeenCalled();
+    expect(mocks.toast.success).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalled();
   });
 
   // ── 部分失败 ────────────────────────────────────────────────────────────

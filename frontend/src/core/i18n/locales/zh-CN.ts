@@ -413,6 +413,8 @@ export const zhCN: Translations = {
     // 添加模型向导（① 账号 → ② 模型）
     mwAccountCreatedKeyFailed: (reason: string) =>
       `账号已创建，但密钥没保存：${reason}`,
+    mwAccountMissing:
+      "这个账号已经不在账号列表里（可能被删除，或当前范围看不到）。请返回步骤 ① 重新选择账号。",
     mwAccountName: "账号名称",
     mwAccountNameHint: (auto: string) => `留空则自动命名为 ${auto}`,
     mwAdded: (count: number) => `已添加 ${count} 个模型`,
@@ -424,6 +426,7 @@ export const zhCN: Translations = {
     mwAuthHeaderName: "鉴权头名",
     mwAuthHeaderRequired: "鉴权方式为 header 时必须填写鉴权头名。",
     mwAuthStyle: "鉴权方式",
+    mwBackToAccount: "返回步骤 ① 选账号",
     mwBindingName: "绑定名",
     mwCapability: "能力",
     mwChatDisplayName: "显示名",

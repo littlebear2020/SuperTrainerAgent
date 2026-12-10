@@ -308,8 +308,17 @@ export function ConsoleAddModelDialog({
 }) {
   const { t } = useI18n();
   const c = t.console;
+  // 步骤里的「在途 / 待处理」：保存序列在途、或账号已建好但密钥没存上时，Esc 与点遮罩
+  // 关不掉向导（口径同重置密码弹窗）——中途关掉，管理员以为取消了，后台却还在探活、启用。
+  const [dismissBlocked, setDismissBlocked] = useState(false);
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && dismissBlocked) return;
+        onOpenChange(next);
+      }}
+    >
       <DialogContent
         data-testid="add-model-dialog"
         showCloseButton={false}
@@ -324,6 +333,7 @@ export function ConsoleAddModelDialog({
             key={channelId ?? "account"}
             channelId={channelId}
             onClose={() => onOpenChange(false)}
+            onBlockedChange={setDismissBlocked}
           />
         ) : null}
       </DialogContent>
@@ -334,9 +344,12 @@ export function ConsoleAddModelDialog({
 function AddModelWizard({
   channelId,
   onClose,
+  onBlockedChange,
 }: {
   channelId: string | null;
   onClose: () => void;
+  /** 步骤把自己的「在途 / 待处理」状态报给外壳，外壳据此拦住 Esc 与点遮罩。 */
+  onBlockedChange: (blocked: boolean) => void;
 }) {
   const { t } = useI18n();
   const c = t.console;
@@ -427,6 +440,7 @@ function AddModelWizard({
           channels={channels}
           invalidate={invalidate}
           onClose={onClose}
+          onBlockedChange={onBlockedChange}
           onReady={(channel, created, capability) => {
             setSnapshot(channel);
             setCreatedByWizard(created);
@@ -435,7 +449,23 @@ function AddModelWizard({
           }}
         />
       ) : account === null ? (
-        <p className="text-muted-foreground text-xs">{c.loading}</p>
+        // 账号列表已经回来了、却没有这个账号（被删了 / 当前范围看不到）：给说法和回步骤 ① 的入口，
+        // 不能停在「加载中」——那是个永远等不到的状态
+        <div className="flex flex-col items-start gap-3">
+          <p
+            data-testid="wizard-account-missing"
+            className="text-xs text-red-600 dark:text-red-400"
+          >
+            {c.mwAccountMissing}
+          </p>
+          <Button
+            variant="outline"
+            data-testid="wizard-back-to-account"
+            onClick={() => setAccountId(null)}
+          >
+            {c.mwBackToAccount}
+          </Button>
+        </div>
       ) : (
         <ModelsStep
           key={account.id}
@@ -447,6 +477,7 @@ function AddModelWizard({
           refetchBindings={refetchBindings}
           invalidate={invalidate}
           onClose={onClose}
+          onBlockedChange={onBlockedChange}
         />
       )}
     </div>
@@ -498,12 +529,14 @@ function AccountStep({
   channels,
   invalidate,
   onClose,
+  onBlockedChange,
   onReady,
 }: {
   forms: ModelConfigForms;
   channels: ModelConfigChannel[];
   invalidate: () => void;
   onClose: () => void;
+  onBlockedChange: (blocked: boolean) => void;
   onReady: (
     channel: ModelConfigChannel,
     created: boolean,
@@ -534,6 +567,12 @@ function AccountStep({
   useEffect(() => {
     if (focusTick > 0) nameRef.current?.focus();
   }, [focusTick]);
+
+  // 在途、或账号已建好但密钥没存上时，不给 Esc / 点遮罩关闭（见外壳的 dismissBlocked）
+  useEffect(() => {
+    onBlockedChange(busy || pending !== null);
+    return () => onBlockedChange(false);
+  }, [busy, pending, onBlockedChange]);
 
   const options = vendorOptions(forms, draft.capability);
   const option = options.find((item) => item.key === draft.vendorKey) ?? null;
@@ -719,6 +758,8 @@ function AccountStep({
   };
 
   if (pending !== null) {
+    // 账号已经启用、只是没密钥：只有两条出路——把密钥存上，或把它停用掉。
+    // 不给「取消」：取消会留下一个启用着但没有密钥的账号。
     return (
       <div className="flex flex-col gap-3">
         <p
@@ -742,14 +783,6 @@ function AccountStep({
             onClick={() => void disablePending()}
           >
             {c.mwDisableAccount}
-          </Button>
-          <Button
-            variant="ghost"
-            data-testid="wizard-cancel"
-            disabled={busy}
-            onClick={onClose}
-          >
-            {c.mcCancel}
           </Button>
         </div>
       </div>
@@ -1083,6 +1116,7 @@ function ModelsStep({
   refetchBindings,
   invalidate,
   onClose,
+  onBlockedChange,
 }: {
   account: ModelConfigChannel;
   forms: ModelConfigForms;
@@ -1093,6 +1127,7 @@ function ModelsStep({
   refetchBindings: () => Promise<ModelConfigBinding[]>;
   invalidate: () => void;
   onClose: () => void;
+  onBlockedChange: (blocked: boolean) => void;
 }) {
   const { t } = useI18n();
   const c = t.console;
@@ -1137,6 +1172,22 @@ function ModelsStep({
   const [disableError, setDisableError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  // 保存序列是「建绑定 → 探活 → 逐条启用」。向导在途中被关掉（父级卸载、路由跳走）后
+  // 没有人看着结果：到此为止，不再探活、不再启用，只失效缓存让列表重取。
+  const unmountedRef = useRef(false);
+
+  // 在途时不给 Esc / 点遮罩关闭（见外壳的 dismissBlocked）
+  useEffect(() => {
+    onBlockedChange(busy);
+    return () => onBlockedChange(false);
+  }, [busy, onBlockedChange]);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+    };
+  }, []);
 
   const modelsQuery = useChannelModels(account.id, listRequested && isChat);
   const list = modelsQuery.data ?? null;
@@ -1337,6 +1388,8 @@ function ModelsStep({
       } catch (error) {
         if (attempt === 0 && isCode(error, "probe_cooldown")) {
           await wait(PROBE_COOLDOWN_RETRY_MS);
+          // 等完向导已经关了：不再发第二次探活（调用方紧接着检查 unmountedRef，不会据此启用）
+          if (unmountedRef.current) break;
           continue;
         }
         return modelConfigErrorDetail(error, c);
@@ -1387,6 +1440,7 @@ function ModelsStep({
       return outcomes;
     }
     const failure = await probeAccount();
+    if (unmountedRef.current) return outcomes;
     if (failure !== null) {
       return outcomes.map((outcome) =>
         outcome.status === "disabled"
@@ -1396,6 +1450,11 @@ function ModelsStep({
     }
     const next: Outcome[] = [];
     for (const outcome of outcomes) {
+      // 向导已关：剩下的保持原样，不启用
+      if (unmountedRef.current) {
+        next.push(outcome);
+        continue;
+      }
       next.push(
         outcome.status === "disabled" ? await enableBinding(outcome) : outcome,
       );
@@ -1466,6 +1525,25 @@ function ModelsStep({
     setSelected([]);
   };
 
+  /**
+   * 建绑定 → 探活 → 启用 → 收尾；`carry` 是重试时带上的已建成条目。
+   *
+   * 每个 await 之后都看一眼向导是否已被关掉：关掉就只失效缓存，不再往下写。
+   */
+  const runSave = async (items: Item[], carry: Outcome[] = []) => {
+    const outcomes = [...carry, ...(await createAll(items))];
+    if (unmountedRef.current) {
+      invalidate();
+      return;
+    }
+    const enabled = await enableCreated(outcomes);
+    if (unmountedRef.current) {
+      invalidate();
+      return;
+    }
+    finish(enabled);
+  };
+
   const submit = async () => {
     if (busyRef.current) return;
     const items = buildItems();
@@ -1473,10 +1551,10 @@ function ModelsStep({
     busyRef.current = true;
     setBusy(true);
     try {
-      finish(await enableCreated(await createAll(items)));
+      await runSave(items);
     } finally {
       busyRef.current = false;
-      setBusy(false);
+      if (!unmountedRef.current) setBusy(false);
     }
   };
 
@@ -1488,6 +1566,7 @@ function ModelsStep({
     try {
       // 先重拉绑定：上一轮「响应丢了但库里其实建成了」的条目不能再建一条
       const fresh = await refetchBindings();
+      if (unmountedRef.current) return;
       const carry = results.filter(
         (outcome) =>
           outcome.status === "created" ||
@@ -1529,12 +1608,10 @@ function ModelsStep({
           body: outcome.body,
         });
       }
-      finish(
-        await enableCreated([...carry, ...reused, ...(await createAll(items))]),
-      );
+      await runSave(items, [...carry, ...reused]);
     } finally {
       busyRef.current = false;
-      setBusy(false);
+      if (!unmountedRef.current) setBusy(false);
     }
   };
 
