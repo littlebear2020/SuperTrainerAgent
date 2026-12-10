@@ -386,6 +386,7 @@ export interface Translations {
     mwChatMultiHint: string;
     mwChatName: string;
     mwCreated: string;
+    mwCreatedButDisabled: (count: number) => string;
     mwDisableAccount: string;
     mwEndpoint: string;
     mwEndpointOptional: string;

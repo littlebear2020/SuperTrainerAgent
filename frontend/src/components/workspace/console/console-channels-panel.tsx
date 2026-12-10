@@ -11,6 +11,7 @@ import {
 } from "@/components/workspace/dialog-provider";
 import { consoleErrorMessage } from "@/core/console/errors";
 import { ModelConfigApiError } from "@/core/console/model-config/api";
+import { EMPTY_FORMS } from "@/core/console/model-config/constants";
 import {
   useAddModelChannelCredential,
   useCreateModelChannel,
@@ -90,21 +91,6 @@ const EMPTY_CREDENTIAL: CredentialDraft = {
   secret: "",
   label: "",
   activate: true,
-};
-
-const EMPTY_FORMS: ModelConfigForms = {
-  capabilities: [],
-  protocol_families: [],
-  presets: [],
-  combos: [],
-  auth_styles: [],
-  probe_statuses: [],
-  credential_sources: [],
-  skill_export_env_names: [],
-  channel_probe_families: [],
-  probe_families: [],
-  provider_slots: { image: [], video: [] },
-  master_key_configured: false,
 };
 
 function channelDraft(channel: ModelConfigChannel): ChannelDraft {

@@ -456,6 +456,8 @@ export const enUS: Translations = {
       "With several models selected, the registered and display names are derived from the model id; pick just one to edit them.",
     mwChatName: "Registered name",
     mwCreated: "Created",
+    mwCreatedButDisabled: (count: number) =>
+      `Saving was interrupted when the wizard closed: ${count} chat model(s) were created but not enabled. Check them on the Models page, then enable.`,
     mwDisableAccount: "Disable this account",
     mwEndpoint: "Endpoint URL",
     mwEndpointOptional:

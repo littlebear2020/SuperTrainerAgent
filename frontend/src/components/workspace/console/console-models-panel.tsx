@@ -12,6 +12,7 @@ import {
 import { consoleErrorMessage } from "@/core/console/errors";
 import { formatCost, formatDateTime } from "@/core/console/format";
 import { ModelConfigApiError } from "@/core/console/model-config/api";
+import { EMPTY_FORMS } from "@/core/console/model-config/constants";
 import {
   useAddModelChannelCredential,
   useCapabilityBindings,
@@ -62,21 +63,6 @@ const RANKED_CAPABILITIES: readonly ModelConfigCapability[] = [
 const RANK_LIMIT = 2;
 /** 失败原因在卡片 / 行上最多显示多少字；全文放 title。 */
 const DETAIL_MAX = 80;
-
-const EMPTY_FORMS: ModelConfigForms = {
-  capabilities: [],
-  protocol_families: [],
-  presets: [],
-  combos: [],
-  auth_styles: [],
-  probe_statuses: [],
-  credential_sources: [],
-  skill_export_env_names: [],
-  channel_probe_families: [],
-  probe_families: [],
-  provider_slots: { image: [], video: [] },
-  master_key_configured: false,
-};
 
 type PricingSection = "model" | "media";
 
