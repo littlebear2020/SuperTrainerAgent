@@ -900,6 +900,53 @@ async def test_t6f_batch_audio_tolerates_frame_id_missing_from_op_snapshot(tmp_p
     assert frames[1]["regen_state"] == "done" and re.fullmatch(r"[0-9a-f]{32}", frames[1]["regen_op_id"]), "兜底生成的 op_id 落在帧上"
 
 
+@pytest.mark.asyncio
+async def test_t6f_narration_edited_during_bulk_keeps_pending_and_old_audio(tmp_path, monkeypatch):
+    """M4（2026-12-09 复核批）：批量配音途中某帧旁白被改 → 该帧不写回旧音、保留 pending。
+
+    修前 writeback 只按 index 把新合成的 audio_path / duration / srt / speech_duration 覆盖上去，
+    并把成功帧的 pending 清掉——结果是「旁白是新文本、音频是旧旁白合成的」，且 recompose /
+    re-render 的守卫不再 409 提醒用户重配这一帧。
+    """
+    monkeypatch.setattr("app.gateway.video_gen.orchestration.tts.synthesize", _tts_fake())
+    monkeypatch.setattr("app.gateway.video_gen.service.run_ffmpeg", _ffmpeg_fake)
+
+    task_dir, sb = _seed_regen_task(tmp_path, pending=[0, 1])
+    # 音色已改（PUT config 已落盘）→ 本轮 CAS miss、新音落新文件：这样「不写回」对 audio_path
+    # 本身也可观测（音色不变时新旧同 hash，「不写回」只能从 duration / srt / speech_duration 看出）。
+    sb["config"]["voice_id"] = "doubao:zh_male_liufei_uranus_bigtts"
+    (task_dir / "storyboard.json").write_text(json.dumps(sb, ensure_ascii=False), encoding="utf-8")
+    old_path, old_duration, old_srt, old_speech = sb["frames"][0]["audio_path"], sb["frames"][0]["duration"], sb["frames"][0]["srt"], sb["frames"][0]["speech_duration"]
+    other_old_path = sb["frames"][1]["audio_path"]
+    svc = _regen_service(tmp_path)
+
+    original = svc._update_storyboard
+    calls = {"n": 0}
+
+    async def _edit_narration_mid_bulk(td, updater):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            # 入口快照之后、writeback 之前：用户在另一个标签页改了第 0 镜的旁白
+            path = Path(td) / "storyboard.json"
+            data = json.loads(path.read_text(encoding="utf-8"))
+            data["frames"][0]["narration"] = "批量配音途中被改的旁白"
+            path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        return await original(td, updater)
+
+    svc._update_storyboard = _edit_narration_mid_bulk
+
+    result = await svc.regenerate_all_audio("vg_edit", USER, _op_ids(task_dir, sb))
+
+    disk = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))
+    f0, f1 = disk["frames"]
+    assert f0["narration"] == "批量配音途中被改的旁白", "用户的改动本身不被覆盖"
+    assert f0["audio_path"] == old_path, "按旧旁白合成的音不写回"
+    assert (f0["duration"], f0["srt"], f0["speech_duration"]) == (old_duration, old_srt, old_speech)
+    assert disk["pending_regen_frames"] == [0], "漂移帧保留 pending → recompose / re-render 继续 409 引导重配"
+    assert f1["audio_path"] != other_old_path and f1["srt"] != "old", "其余帧正常写回"
+    assert result == {"failed_frames": [], "regenerated": 2}
+
+
 # ---------------------------------------------------------------------------
 # review 收尾（2026-09-28）：B4 启动清理守护
 # ---------------------------------------------------------------------------

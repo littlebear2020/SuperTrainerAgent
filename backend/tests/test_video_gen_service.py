@@ -893,51 +893,68 @@ async def test_generate_draft_audio_merges_audio_by_frame_index(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# P3-1: _adjust_index
+# P3-1: frame_ops.moved_index（2026-12-09 复核批 M1：从 router._adjust_index 搬来，
+# 按**实际位移** cur / insert_pos 映射，不再看请求里的 from / to）
 # ---------------------------------------------------------------------------
 
 
-def test_adjust_index_noop():
-    """_adjust_index should return original when from == to."""
-    from app.gateway.routers.video_gen import _adjust_index
+def test_moved_index_noop():
+    """位移区间之外的帧不动。"""
+    from app.gateway.video_gen.frame_ops import moved_index
 
-    assert _adjust_index(5, 3, 3) == 5
-
-
-def test_adjust_index_move_forward():
-    """Move frame at index 2 to index 5 (forward)."""
-    from app.gateway.routers.video_gen import _adjust_index
-
-    # The moved frame goes to to_idx - 1
-    assert _adjust_index(2, 2, 5) == 4  # moved frame → new position
-    # Frames 3, 4 shift left
-    assert _adjust_index(3, 2, 5) == 2
-    assert _adjust_index(4, 2, 5) == 3
-    # Frame 5 stays
-    assert _adjust_index(5, 2, 5) == 5
-    # Frame 0, 1 stay
-    assert _adjust_index(0, 2, 5) == 0
-    assert _adjust_index(1, 2, 5) == 1
+    # 前移 cur=1 → insert_pos=3：区间外 0 与 4 都不动
+    assert moved_index(0, 1, 3) == 0
+    assert moved_index(4, 1, 3) == 4
+    # 后移 cur=3 → insert_pos=1：区间外 0 与 4 都不动
+    assert moved_index(0, 3, 1) == 0
+    assert moved_index(4, 3, 1) == 4
 
 
-def test_adjust_index_move_backward():
-    """Move frame at index 5 to index 2 (backward)."""
-    from app.gateway.routers.video_gen import _adjust_index
+def test_moved_index_move_forward():
+    """帧 2 前移到 4（cur=2 < insert_pos=4）。"""
+    from app.gateway.video_gen.frame_ops import moved_index
 
-    # The moved frame goes to to_idx
-    assert _adjust_index(5, 5, 2) == 2  # moved frame → new position
-    # Frames 2, 3, 4 shift right
-    assert _adjust_index(2, 5, 2) == 3
-    assert _adjust_index(3, 5, 2) == 4
-    assert _adjust_index(4, 5, 2) == 5
-    # Frame 0, 1 stay
-    assert _adjust_index(0, 5, 2) == 0
-    assert _adjust_index(1, 5, 2) == 1
+    assert moved_index(2, 2, 4) == 4  # 被移动的帧落到 insert_pos
+    assert moved_index(3, 2, 4) == 2  # (cur, insert_pos] 整体左移一位
+    assert moved_index(4, 2, 4) == 3
+    assert moved_index(5, 2, 4) == 5
+    assert moved_index(0, 2, 4) == 0
+    assert moved_index(1, 2, 4) == 1
 
 
-def test_adjust_index_adjacent_forward():
-    """Move frame at index 2 to index 3 (adjacent forward)."""
-    from app.gateway.routers.video_gen import _adjust_index
+def test_moved_index_move_backward():
+    """帧 5 后移到 2（cur=5 > insert_pos=2）。"""
+    from app.gateway.video_gen.frame_ops import moved_index
 
-    assert _adjust_index(2, 2, 3) == 2  # moved → to - 1 = 2 (stays same position visually)
-    assert _adjust_index(3, 2, 3) == 3  # not in range (from, to] is empty, stays
+    assert moved_index(5, 5, 2) == 2  # 被移动的帧落到 insert_pos
+    assert moved_index(2, 5, 2) == 3  # [insert_pos, cur) 整体右移一位
+    assert moved_index(3, 5, 2) == 4
+    assert moved_index(4, 5, 2) == 5
+    assert moved_index(0, 5, 2) == 0
+    assert moved_index(1, 5, 2) == 1
+
+
+def test_moved_index_adjacent_forward():
+    """帧 2 前移到相邻的 3（cur=2 < insert_pos=3）。"""
+    from app.gateway.video_gen.frame_ops import moved_index
+
+    assert moved_index(2, 2, 3) == 3  # 被移动的帧落到 insert_pos（真的换了一位）
+    assert moved_index(3, 2, 3) == 2  # 原 3 让位左移
+    assert moved_index(4, 2, 3) == 4
+
+
+def test_moved_index_uses_actual_move_not_request_from_to():
+    """映射只看实际位移（cur / insert_pos），与请求里的 from / to 无关。
+
+    修前 `_adjust_index(fi, from, to)` 按请求参数算：过期页面带 `X-Frame-Id` 时被移动的是
+    另一帧（cur != from），或 `from == to`（帧仍会移到 `to - 1`）——两种情况分组都被写坏。
+    """
+    from app.gateway.video_gen.frame_ops import moved_index
+
+    # 实际移动的是帧 2（cur=2）到位置 1；请求里的 from=0、to=1
+    assert moved_index(2, 2, 1) == 1  # 被移动的帧
+    assert moved_index(1, 2, 1) == 2  # 原 1 让位右移
+    assert moved_index(0, 2, 1) == 0  # 请求里的 from 那一帧其实没动
+    # from == to：cur=1、insert_pos=to-1=0，帧 1 仍会落到 0
+    assert moved_index(1, 1, 0) == 0
+    assert moved_index(0, 1, 0) == 1

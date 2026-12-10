@@ -189,7 +189,8 @@ async def test_update_storyboard_assigns_ids_after_wholesale_replacement(tmp_pat
 
 @pytest.mark.asyncio
 async def test_split_frames_persist_non_null_ids(tmp_path):
-    """草稿期拆帧：子帧拿**新** id（内容已变，不继承父帧），非空且互不相同。"""
+    """草稿期拆帧：子帧 id 非空且互不相同；**首段继承父帧 id**（H2，2026-12-09 复核批：首段语义上
+    就是父帧、只缩短旁白，id 断了在途预览 / 重生的按 id 写回会全部落空），后续段拿新 id。"""
     svc = _make_service(tmp_path)
     sb_path = tmp_path / "storyboard.json"
     parent_id = "a" * 32
@@ -205,7 +206,8 @@ async def test_split_frames_persist_non_null_ids(tmp_path):
     assert len(ids) == 3, "超长旁白帧应拆成 3 段"
     assert all(isinstance(i, str) and _ID_RE.fullmatch(i) for i in ids), f"拆帧子帧 id 不得为 null —— {ids}"
     assert len(set(ids)) == 3
-    assert parent_id not in ids, "子帧不继承父帧 id"
+    assert ids[0] == parent_id, "首段继承父帧 id"
+    assert parent_id not in ids[1:], "后续段不继承父帧 id"
 
 
 @pytest.mark.asyncio

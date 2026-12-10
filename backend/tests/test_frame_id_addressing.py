@@ -155,6 +155,61 @@ def test_reorder_follows_frame_id_and_mismatch_409(tmp_path):
     assert (task_dir / "storyboard.json").read_bytes() == before
 
 
+def _set_scene_groups(task_dir: Path, groups: list[dict]) -> None:
+    """把 scene_groups 写进盘面（_write 走 Storyboard.to_dict，不带分组）。"""
+    raw = _disk(task_dir)
+    raw["scene_groups"] = groups
+    (task_dir / "storyboard.json").write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def test_reorder_with_frame_id_remaps_groups_by_actual_move(tmp_path):
+    """带头重排时分组按**实际位移**重映射（2026-12-09 复核批 M1）。
+
+    请求的 from_index 指向 A、X-Frame-Id 指向 C → 被移动的是 C，分组里的 frame_indices
+    必须跟着 C 的真实位移走。修前按请求的 from/to 映射，分组指错帧。
+    """
+    client, task_dir, _ = _app(tmp_path, n=4)
+    ids = _ids(task_dir)
+    _set_scene_groups(
+        task_dir,
+        [
+            {"index": 0, "title": "组A", "frame_indices": [0, 1]},
+            {"index": 1, "title": "组B", "frame_indices": [2, 3]},
+        ],
+    )
+
+    resp = client.put(f"{BASE}/storyboard/reorder", json={"from_index": 0, "to_index": 1}, headers=_hdr(ids[2]))
+    assert resp.status_code == 200, resp.text
+    assert _ids(task_dir) == [ids[0], ids[2], ids[1], ids[3]], "被移动的是 id 对应的那一帧"
+
+    raw = _disk(task_dir)
+    groups = raw["scene_groups"]
+    idx_of = {f["id"]: f["index"] for f in raw["frames"]}
+    assert sorted(groups[0]["frame_indices"]) == sorted([idx_of[ids[0]], idx_of[ids[1]]]), "组A 仍只含原来的两帧"
+    assert sorted(groups[1]["frame_indices"]) == sorted([idx_of[ids[2]], idx_of[ids[3]]]), "组B 仍只含原来的两帧"
+    flat = [i for g in groups for i in g["frame_indices"]]
+    assert len(flat) == 4 and sorted(flat) == list(range(4)), "值域 0..n-1 且无重复"
+
+
+def test_reorder_from_equals_to_still_remaps_groups(tmp_path):
+    """from == to 仍是一次真实位移（insert_pos = to - 1）：帧换了位置，分组必须跟着换。
+
+    修前 `_adjust_index` 在 from == to 时返回恒等映射，分组就停在旧下标上。
+    """
+    client, task_dir, _ = _app(tmp_path, n=3)
+    ids = _ids(task_dir)
+    _set_scene_groups(task_dir, [{"index": i, "title": f"组{i}", "frame_indices": [i]} for i in range(3)])
+
+    resp = client.put(f"{BASE}/storyboard/reorder", json={"from_index": 1, "to_index": 1})
+    assert resp.status_code == 200, resp.text
+    assert _ids(task_dir) == [ids[1], ids[0], ids[2]], "from == to 时帧仍会前移一位"
+
+    raw = _disk(task_dir)
+    idx_of = {f["id"]: f["index"] for f in raw["frames"]}
+    assert [g["frame_indices"] for g in raw["scene_groups"]] == [[idx_of[ids[0]]], [idx_of[ids[1]]], [idx_of[ids[2]]]]
+    assert [g["frame_indices"] for g in raw["scene_groups"]] != [[0], [1], [2]], "不再是恒等映射"
+
+
 def test_upload_commits_to_frame_by_id_when_earlier_frame_deleted_mid_upload(tmp_path, monkeypatch):
     """临时文件写入与提交之间删掉帧 0 → 上传结果落在目标 id 的帧上，邻帧（原帧 3，现在占 index 2）的
     ``local_visual_path`` 不变。修前按列表下标提交，上传会落到邻帧上。"""
