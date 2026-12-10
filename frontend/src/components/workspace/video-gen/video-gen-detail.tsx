@@ -317,7 +317,6 @@ export function VideoGenDetailPage() {
   // storyboardRefetchInterval 在 audio_ready/audio_error 后自停，不会空转。
   // 批量重生配音在途（音频设置区发起）：逐帧 running 由它自己的 watcher 负责反馈，
   // 详情页不再把这些帧当「首见 running」逐帧跟踪（否则每帧弹一次成功、帧条反复刷新）
-  const batchAudioRunning = task?.payload?.audio_regen_running === true;
   const { data: storyboard } = useStoryboardWithAudioPolling(
     showTimeline ? params.taskId : undefined,
     audioGenerating || task?.status === "draft",
@@ -327,13 +326,25 @@ export function VideoGenDetailPage() {
     // 本地 5 分钟超时只停转圈不停轮询——服务端 10min 折算保证它一定会离开 running，终态到达仍提示一次。
     // 超时后保留的跟踪项在批量配音进行中也继续轮询：那一帧多半还排在队列里、帧上没有 running，而逐帧
     // running 之间的空档会让 hasRunningRegen 短暂为 false，那时停了轮询就再也读不到它的终态
-    () =>
-      regenPending.size > 0 ||
-      (batchAudioRunning && regenOpsRef.current.size > 0) ||
-      hasRunningRegen(
-        qc.getQueryData<StoryboardData>([STORYBOARD_KEY, params.taskId]),
-      ),
+    () => {
+      const cached = qc.getQueryData<StoryboardData>([
+        STORYBOARD_KEY,
+        params.taskId,
+      ]);
+      return (
+        regenPending.size > 0 ||
+        (cached?.audio_regen_running === true &&
+          regenOpsRef.current.size > 0) ||
+        hasRunningRegen(cached)
+      );
+    },
   );
+  // M9（2026-12-10 评审复核）：task 查询在 ready 态不轮询（refetchInterval 只在 composing / recompose
+  // 宽限内），payload 里的标志被冻结——冻结为 true 则 D11 接回腿与「上传替换」长期失效，冻结为 false 则
+  // 批量在途时逐帧弹「配音已更新」。改读随 storyboard 轮询的实时字段（PR1 后端已在 GET storyboard
+  // 合并 audio_regen_running）。注：React Query 在 render 期同步求值 refetchInterval，所以上面的轮询
+  // 条件只能读缓存、不能读这个绑定（TDZ）；render 期的 batchAudioRunning 留给 effect 与面板用。
+  const batchAudioRunning = storyboard?.audio_regen_running === true;
   // 2026-10-20 Task 4：帧数走服务端摘要（盘面 storyboard），镜头数来自渲染 manifest。
   const storyboardCounts = resolveStoryboardCounts(task, storyboard);
   const reorderMut = useReorderFrames(params.taskId);
