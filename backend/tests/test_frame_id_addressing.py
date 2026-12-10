@@ -210,6 +210,36 @@ def test_reorder_from_equals_to_still_remaps_groups(tmp_path):
     assert [g["frame_indices"] for g in raw["scene_groups"]] != [[0], [1], [2]], "不再是恒等映射"
 
 
+def test_reorder_with_non_int_group_index_returns_200(tmp_path):
+    """分组的 frame_indices 里有脏数据（非整数）时重排不得 500（2026-12-10 评审复核 M-4）。
+
+    修前分组重映射对每一项都调 moved_index，str / None 与 int 比较 → TypeError → 500。
+    修后整数项照常按实际位移重映射，非整数项原样保留。
+    """
+    client, task_dir, _ = _app(tmp_path, n=3)
+    ids = _ids(task_dir)
+    _set_scene_groups(
+        task_dir,
+        [
+            {"index": 0, "title": "组A", "frame_indices": [0, "脏"]},
+            {"index": 1, "title": "组B", "frame_indices": [1, None, 2]},
+        ],
+    )
+
+    resp = client.put(f"{BASE}/storyboard/reorder", json={"from_index": 1, "to_index": 1})
+    assert resp.status_code == 200, resp.text
+    assert _ids(task_dir) == [ids[1], ids[0], ids[2]], "from == to 时帧仍会前移一位"
+
+    raw = _disk(task_dir)
+    idx_of = {f["id"]: f["index"] for f in raw["frames"]}
+    groups = raw["scene_groups"]
+    a_ints = [i for i in groups[0]["frame_indices"] if isinstance(i, int) and not isinstance(i, bool)]
+    b_ints = [i for i in groups[1]["frame_indices"] if isinstance(i, int) and not isinstance(i, bool)]
+    assert a_ints == [idx_of[ids[0]]], "组A 的整数项跟着它那帧走"
+    assert b_ints == sorted([idx_of[ids[1]], idx_of[ids[2]]]), "组B 的整数项跟着它那两帧走"
+    assert "脏" in groups[0]["frame_indices"] and None in groups[1]["frame_indices"], "非整数项原样保留"
+
+
 def test_upload_commits_to_frame_by_id_when_earlier_frame_deleted_mid_upload(tmp_path, monkeypatch):
     """临时文件写入与提交之间删掉帧 0 → 上传结果落在目标 id 的帧上，邻帧（原帧 3，现在占 index 2）的
     ``local_visual_path`` 不变。修前按列表下标提交，上传会落到邻帧上。"""
