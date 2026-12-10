@@ -126,6 +126,8 @@ export interface MockStoryboard {
   scene_groups?: Array<Record<string, unknown>>;
   total_duration?: number;
   audio_ready?: boolean;
+  /** M9（2026-12-09 复核批 PR1）：GET storyboard 由后端从 task payload 合并（恒为 bool）。 */
+  audio_regen_running?: boolean;
   status?: string;
   progress?: number;
 }
@@ -537,7 +539,13 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
   // 帧身份计划 PR4：单帧预览的在途登记（按 taskId + 帧 id，值 = 那一轮）、请求记录与 202 响应记录
   const previewInflight = new Map<
     string,
-    { opId: string; round: number | null; startedAt: string; aliases: string[] }
+    {
+      opId: string;
+      round: number | null;
+      /** 批量预览登记时还没开轮 → null（后端 `_op_response` 的 started_at 同样为 null）。 */
+      startedAt: string | null;
+      aliases: string[];
+    }
   >();
   const framePreviewRequests: {
     method: string;
@@ -580,8 +588,9 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
     string,
     {
       opId: string;
-      round: number;
-      startedAt: string;
+      /** 批量配音登记时还没开轮 → null（D8）。 */
+      round: number | null;
+      startedAt: string | null;
       aliases: string[];
       mode: string;
       /** 本轮开轮之前该帧的重生字段（「迟到的开轮前画面」用它回放；缺的键显式为 undefined）。 */
@@ -598,6 +607,9 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
   const frameRegenResponses: MockRegenAccepted[] = [];
   let dropRegenResponse = false;
   let regenOpSeq = 0;
+  // 2026-12-09 复核批 Task 3.4：批量入口的登记（/preview-all 的任务级去重 + 批量 op id 序号）。
+  const previewAllRunning = new Set<string>();
+  let batchOpSeq = 0;
   // PR3：重新合成脚本化——composing 后第 N 次 task GET 翻 ready 并更新交付时间、清 dirty
   // 按任务记的重合成脚本（composing 后第 N 次 task GET 翻 ready），多任务互不覆盖
   const pendingRecompose = new Map<string, number>();
@@ -1004,6 +1016,10 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
           const stored = storyboard.frames?.find((fr) => fr.id === frameKey);
           if (stored) Object.assign(stored, patch);
         }
+        // M9（2026-12-09 复核批 PR1）：与后端同口径——GET storyboard 合并 task payload 的
+        // audio_regen_running（恒为 bool；课程分镜页读这个实时字段）
+        payload.audio_regen_running =
+          task.payload?.audio_regen_running === true;
         return json(route, 200, payload);
       }
 
@@ -1133,6 +1149,108 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         return json(route, 200, { disabled });
       }
 
+      // 2026-12-09 复核批 Task 3.4：批量入口与后端同口径（routers/video_gen.py 的 regenerate_all_audio /
+      // preview_all_frames）。批量登记的帧「还没开轮」——批量期间帧级请求得到 already_running、该帧的批量
+      // op_id、round 为 null（D8）。mock 不做逐帧推进：终态仍由用例 queueRegenOutcome / queuePreviewOutcome 排。
+      if (suffix === "regenerate-audio" && method === "POST") {
+        // 与后端同序：状态门 → 单帧重生在途 → payload 防重入 → storyboard → 无帧
+        if (task.status !== "ready" && task.status !== "failed") {
+          return json(route, 409, {
+            detail: `仅已完成或失败的任务可批量重生配音（当前状态：${task.status}）`,
+          });
+        }
+        if (
+          [...regenInflight.keys()].some((key) => key.startsWith(`${taskId}:`))
+        ) {
+          return json(route, 409, {
+            detail: "有帧正在重新生成，请等待完成后再重生配音",
+          });
+        }
+        if (task.payload?.audio_regen_running === true) {
+          return json(route, 409, {
+            detail: "配音批量重生进行中，请勿重复发起",
+          });
+        }
+        const storyboard = storyboards.get(taskId);
+        if (!storyboard?.frames) {
+          return json(route, 404, { detail: "Storyboard not found" });
+        }
+        const frames = storyboard.frames;
+        if (frames.length === 0) {
+          return json(route, 400, { detail: "无帧可重生配音" });
+        }
+        // 入口一次性登记全部目标帧（每帧一个 op id、mode = audio_only、round 尚未开）
+        for (const frame of frames) {
+          regenInflight.set(frameOpKey(taskId, frame), {
+            opId: `mock-batch-audio-${(batchOpSeq += 1)}`,
+            round: null,
+            startedAt: null,
+            aliases: [],
+            mode: "audio_only",
+            beforeRound: {},
+          });
+        }
+        // 后端在后台任务里置 payload 标记（任务详情与 GET storyboard 都读得到）
+        task.payload = { ...(task.payload ?? {}), audio_regen_running: true };
+        return json(route, 200, {
+          status: "started",
+          frames: frames.map((frame) => frame.index),
+        });
+      }
+
+      if (suffix === "preview-all" && method === "POST") {
+        // 与后端同序：状态门 → storyboard → 任务级去重 → 待生成帧 → 画面重生在途 → 登记
+        if (
+          task.status !== "draft" &&
+          task.status !== "ready" &&
+          task.status !== "failed"
+        ) {
+          return json(route, 409, {
+            detail: "Preview only available for draft, ready, or failed tasks",
+          });
+        }
+        const storyboard = storyboards.get(taskId);
+        if (!storyboard?.frames) {
+          return json(route, 404, { detail: "Storyboard not found" });
+        }
+        if (previewAllRunning.has(taskId)) {
+          return json(route, 200, { status: "already_running", count: 0 });
+        }
+        // 待生成帧：无 visual_url 且非用户上传（upload_frame_visual 的命名前缀 visuals/frame_）
+        const pending = storyboard.frames.filter(
+          (frame) =>
+            !frame.visual_url &&
+            !frame.local_visual_path?.startsWith("visuals/frame_"),
+        );
+        if (pending.length === 0) {
+          return json(route, 200, { status: "already_done", count: 0 });
+        }
+        // D8：待生成帧含画面重生在途帧 → 整个请求 409 并列出镜号（1 基、升序）；audio_only 与批量配音在途不触发
+        const blocked = pending
+          .filter((frame) => {
+            const entry = regenInflight.get(frameOpKey(taskId, frame));
+            return entry && entry.mode !== "audio_only";
+          })
+          .map((frame) => frame.index)
+          .sort((a, b) => a - b);
+        if (blocked.length > 0) {
+          return json(route, 409, {
+            detail: `第 ${blocked.map((i) => i + 1).join("、")} 镜正在重新生成画面，请等待完成后再批量生成预览`,
+          });
+        }
+        previewAllRunning.add(taskId);
+        // 批量不写 running：逐帧登记预览在途（round 尚未开），终态写入时才开轮（后端 _preview_all_bg）
+        for (const frame of pending) {
+          previewInflight.set(frameOpKey(taskId, frame), {
+            opId: `mock-batch-preview-${(batchOpSeq += 1)}`,
+            round: null,
+            startedAt: null,
+            aliases: [],
+          });
+        }
+        return json(route, 200, { status: "started", count: pending.length });
+      }
+
       if (
         suffix.startsWith("frames/") &&
         suffix.endsWith("/regenerate") &&
@@ -1212,8 +1330,12 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
         // 与后端入口规则同口径（R-11）：帧有未解决错误阶段时，不覆盖该阶段的操作不得启动——
         // 同步 409、不改状态、不登记在途（文案同 _regen_entry_block_message）。
         // 在途帧按它的快照判，排在重放判定之前（与后端同序）。
+        // 未解决 = 阶段 ∈ {visual, tts, srt} 且 regen_state ∈ {error, running}（visual_availability.py 的
+        // frame_unresolved_regen_stage；running = 覆盖操作运行中，旧错误按状态模型保留）。
         const unresolved =
-          frame.regen_state === "error" && frame.regen_failed_stage
+          frame.regen_failed_stage &&
+          ["visual", "tts", "srt"].includes(frame.regen_failed_stage) &&
+          (frame.regen_state === "error" || frame.regen_state === "running")
             ? frame.regen_failed_stage
             : null;
         const blocked = unresolved && !covers.includes(unresolved);
@@ -1237,6 +1359,15 @@ export function mockVideoAPI(page: Page): MockVideoAPI {
               round: entry.round,
               started_at: entry.startedAt,
               mode: entry.mode,
+            });
+          }
+          // M2（2026-12-09 复核批，文案与后端 _join_or_replay 逐字一致）：在途那一轮是另一种模式 → 409，
+          // 不得「加入」——加入后调用方按在途那一轮的 mode 判终态，本次要的这一段根本没人做。
+          // 同一个 key 的重放不受影响；这里不改任何状态（不用 reject：它会作废这一帧尚未绑定的排队终态，
+          // 而那条终态可能正属于在途那一轮）。
+          if (entry.mode && entry.mode !== mode) {
+            return json(route, 409, {
+              detail: "该镜正在以另一种模式重新生成，请等待完成后再操作",
             });
           }
           if (key && !entry.aliases.includes(key)) entry.aliases.push(key);

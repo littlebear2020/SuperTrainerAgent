@@ -520,7 +520,7 @@ export function FrameStrip({
                     if (!l) return null;
                     return (
                       <ThumbClip
-                        key={frame.index}
+                        key={frame.id ?? frame.index}
                         frame={frame}
                         taskId={taskId}
                         layout={l}

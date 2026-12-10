@@ -83,6 +83,11 @@ vi.mock("@/core/video-gen/hooks", async (importOriginal) => {
     useVideoTask: (...args: unknown[]) => h.useVideoTask(...args),
     useStoryboardWithAudioPolling: (...args: unknown[]) => {
       h.pollArgs = args;
+      // 真 React Query 在 render 期同步求值 refetchInterval（createResult → updateRefetchInterval），
+      // 第 4 参 thunk 因此在本次 render 内就被调用——thunk 引用了声明在轮询之后的 const 会 TDZ 炸页
+      // （2026-12-10 e2e 实测：Cannot access 'U' before initialization）。同口径求值，让单测拦得住。
+      const pollNow = args[3];
+      if (typeof pollNow === "function") (pollNow as () => boolean)();
       return { data: h.storyboard.data };
     },
     useUpdateStoryboardFrame: () => ({
@@ -1009,13 +1014,15 @@ describe("RemotionCourseStoryboard", () => {
     expect(toast.success).toHaveBeenCalledWith("帧 1 画面已更新");
   });
 
-  it("批量重生配音在途（payload.audio_regen_running）：不接回逐帧 running，终态不提示", async () => {
+  it("批量重生配音在途（storyboard.audio_regen_running，M9 改读实时字段）：不接回逐帧 running，终态不提示；标志为 false 时照常接回并提示", async () => {
     setStatus("ready");
-    h.task.data = { ...h.task.data, payload: { audio_regen_running: true } };
+    // task payload 不带标志：真实页面 task 查询拿到一次即 enabled:false，payload 里的标志被冻结——
+    // 批量配音结束后才打开分镜页的话，读 payload 永远是「不在途」
     setFrames(
       [idFrame(0, { ...AI_IMG, ...runningOf("op-b", "visual_only", 5) })],
       {
         status: "ready",
+        audio_regen_running: true,
       },
     );
     await renderStoryboard();
@@ -1023,16 +1030,38 @@ describe("RemotionCourseStoryboard", () => {
       [idFrame(0, { ...AI_IMG, ...doneOf("op-b", "visual_only", 5) })],
       {
         status: "ready",
+        audio_regen_running: true,
       },
     );
     await renderStoryboard();
     noToast();
+    // 标志翻 false（批量结束，轮询读到的实时值）：同一段 running → done 照常接回并提示
+    setFrames(
+      [idFrame(0, { ...AI_IMG, ...runningOf("op-c", "visual_only", 6) })],
+      {
+        status: "ready",
+        audio_regen_running: false,
+      },
+    );
+    await renderStoryboard();
+    setFrames(
+      [idFrame(0, { ...AI_IMG, ...doneOf("op-c", "visual_only", 6) })],
+      {
+        status: "ready",
+        audio_regen_running: false,
+      },
+    );
+    await renderStoryboard();
+    expect(toast.success).toHaveBeenCalledTimes(1);
+    expect(toast.success).toHaveBeenCalledWith("帧 1 画面已更新");
   });
 
   it("批量配音进行中点「重新生成」（排进队列，round 为 null）：该帧轮到并结束后按那一轮结案，纯配音轮次不提示", async () => {
     setStatus("ready");
-    h.task.data = { ...h.task.data, payload: { audio_regen_running: true } };
-    setFrames([idFrame(0, AI_IMG)], { status: "ready" });
+    setFrames([idFrame(0, AI_IMG)], {
+      status: "ready",
+      audio_regen_running: true,
+    });
     await renderStoryboard();
     h.onRegen = () =>
       Promise.resolve(
@@ -1051,6 +1080,7 @@ describe("RemotionCourseStoryboard", () => {
       [idFrame(0, { ...AI_IMG, ...runningOf("op-batch", "audio_only", 7) })],
       {
         status: "ready",
+        audio_regen_running: true,
       },
     );
     await renderStoryboard();
@@ -1059,6 +1089,7 @@ describe("RemotionCourseStoryboard", () => {
       [idFrame(0, { ...AI_IMG, ...doneOf("op-batch", "audio_only", 7) })],
       {
         status: "ready",
+        audio_regen_running: true,
       },
     );
     await renderStoryboard();
@@ -1068,10 +1099,14 @@ describe("RemotionCourseStoryboard", () => {
 
   it("批量配音排队的那一帧本地超时后仍继续轮询：轮到并结束的那一轮照常结案（PR #104 评审第 1 轮）", async () => {
     setStatus("ready");
-    h.task.data = { ...h.task.data, payload: { audio_regen_running: true } };
-    setFrames([idFrame(0, AI_IMG)], { status: "ready" });
+    setFrames([idFrame(0, AI_IMG)], {
+      status: "ready",
+      audio_regen_running: true,
+    });
     await renderStoryboard();
     const pollNow = () => h.pollArgs[3] as () => boolean;
+    // 真 React Query 的缓存里就是最近一次 GET 的原始分镜（select 恒等）；thunk 从缓存读批量配音标志
+    h.cache[JSON.stringify(["videoStoryboard", "t1"])] = h.storyboard.data;
     h.onRegen = () =>
       Promise.resolve(
         reply(202, {
@@ -1094,10 +1129,12 @@ describe("RemotionCourseStoryboard", () => {
     // 轮到这一帧：running → done（画面轮次）
     setFrames([idFrame(0, { ...AI_IMG, ...runningOf("op-batch", "all", 7) })], {
       status: "ready",
+      audio_regen_running: true,
     });
     await renderStoryboard();
     setFrames([idFrame(0, { ...AI_IMG, ...doneOf("op-batch", "all", 7) })], {
       status: "ready",
+      audio_regen_running: true,
     });
     await renderStoryboard();
     expect(toast.success).toHaveBeenCalledTimes(1);

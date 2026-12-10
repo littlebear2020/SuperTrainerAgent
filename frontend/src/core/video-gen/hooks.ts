@@ -207,6 +207,9 @@ export function useCostEstimate(
 export function useSubmitVideo() {
   const qc = useQueryClient();
   return useMutation({
+    // M8/N5：离线也照常发，失败按既有重试/提示；默认 networkMode: "online" 会让 mutation
+    // 离线暂停、恢复联网后自动补发——用户点完关 Wi-Fi 再打开会在毫无提示的情况下突然开轮。
+    networkMode: "always",
     mutationFn: (req: CreateVideoRequest) => submitVideo(req),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: [VIDEO_KEY] });
@@ -435,6 +438,9 @@ export function useUpdateStoryboardFrame(taskId: string) {
 export function useRenderFromDraft(taskId: string) {
   const qc = useQueryClient();
   return useMutation({
+    // M8/N5：离线也照常发，失败按既有重试/提示；默认 networkMode: "online" 会让 mutation
+    // 离线暂停、恢复联网后自动补发——用户点完关 Wi-Fi 再打开会在毫无提示的情况下突然开轮。
+    networkMode: "always",
     mutationFn: (params?: {
       frameEdits?: Record<string, Record<string, string>>;
       quality?: "draft" | "standard" | "high" | "preview";
@@ -529,6 +535,9 @@ export function useRegenerateFrame(
 ) {
   const qc = useQueryClient();
   return useMutation({
+    // M8/N5：离线也照常发，失败按既有重试/提示；默认 networkMode: "online" 会让 mutation
+    // 离线暂停、恢复联网后自动补发——用户点完关 Wi-Fi 再打开会在毫无提示的情况下突然开轮。
+    networkMode: "always",
     mutationFn: (vars: RegenVars) => regenerateFrame(taskId, vars),
     // D9：与 usePreviewFrame 同一条重试规则——非 4xx 失败用同一个 Idempotency-Key 重发（服务端命中 replayed：
     // 不开新轮、不重复派发）。TanStack 的 retry 收到的 failureCount 从 0 起、在递增之前判定
@@ -606,6 +615,9 @@ export function useUpdateStoryboardConfig(taskId: string) {
 export function useRegenerateAllAudio(taskId: string) {
   const qc = useQueryClient();
   return useMutation({
+    // M8/N5：离线也照常发，失败按既有重试/提示；默认 networkMode: "online" 会让 mutation
+    // 离线暂停、恢复联网后自动补发——用户点完关 Wi-Fi 再打开会在毫无提示的情况下突然开轮。
+    networkMode: "always",
     mutationFn: () => regenerateAllAudio(taskId),
     onSuccess: () => {
       // 帧级 regen_state running 起步——立即失效让调用方轮询看到
@@ -724,6 +736,9 @@ export function usePreviewFrame(
 ) {
   const qc = useQueryClient();
   return useMutation({
+    // M8/N5：离线也照常发，失败按既有重试/提示；默认 networkMode: "online" 会让 mutation
+    // 离线暂停、恢复联网后自动补发——用户点完关 Wi-Fi 再打开会在毫无提示的情况下突然开轮。
+    networkMode: "always",
     mutationFn: (vars: FrameOpVars) => previewFrame(taskId, vars),
     // D9：非 4xx 失败用同一个 Idempotency-Key 重发（服务端命中 replayed：不开新轮、不重复派发）。
     // TanStack 的 retry 收到的 failureCount 从 0 起、在递增之前判定——query-core 5.90.20 `retryer.js:87-93`
@@ -768,6 +783,9 @@ export function usePreviewAll(
 ) {
   const qc = useQueryClient();
   return useMutation({
+    // M8/N5：离线也照常发，失败按既有重试/提示；默认 networkMode: "online" 会让 mutation
+    // 离线暂停、恢复联网后自动补发——用户点完关 Wi-Fi 再打开会在毫无提示的情况下突然开轮。
+    networkMode: "always",
     mutationFn: () => previewAll(taskId),
     onSuccess: () => {
       // 2026-12-04 Task 3（D4）：重试先乐观清旧 preview_error——修前后端重试不清旧错、前端把
@@ -869,6 +887,9 @@ export function useRegenerateFramePrompt(
       /** 帧稳定身份（帧身份计划 D3）：调用点传 frame.id，请求经 X-Frame-Id 定位。 */
       frameId?: string | null;
     }) => regenerateFramePrompt(taskId!, frameIndex, frameId),
+    // M8/N5：离线也照常发，失败按既有重试/提示；默认 networkMode: "online" 会让 mutation
+    // 离线暂停、恢复联网后自动补发——用户点完关 Wi-Fi 再打开会在毫无提示的情况下突然开轮。
+    networkMode: "always",
     onSuccess: () => {
       (
         onInvalidate ??
@@ -1010,6 +1031,9 @@ export function useExtractScript() {
     // （返回 extract_id/expires_at/ignored_images + 【图片N】 标记文本）。
     mutationFn: ({ file, withImages }: { file: File; withImages?: boolean }) =>
       extractScript(file, withImages ?? false),
+    // M8/N5：离线也照常发，失败按既有重试/提示；默认 networkMode: "online" 会让 mutation
+    // 离线暂停、恢复联网后自动补发——用户点完关 Wi-Fi 再打开会在毫无提示的情况下突然开轮。
+    networkMode: "always",
     onError: (err) => {
       toast.error(
         `文档解析失败：${err instanceof Error ? err.message : "未知错误"}`,
@@ -1087,6 +1111,9 @@ function toastAction409(
 export function useRecomposeTask(taskId: string, opts?: RecomposeNavOptions) {
   const qc = useQueryClient();
   return useMutation({
+    // M8/N5：离线也照常发，失败按既有重试/提示；默认 networkMode: "online" 会让 mutation
+    // 离线暂停、恢复联网后自动补发——用户点完关 Wi-Fi 再打开会在毫无提示的情况下突然开轮。
+    networkMode: "always",
     mutationFn: () => recomposeTask(taskId),
     // F4: don't invalidate video src here — new mp4 doesn't exist yet (async).
     // useVideoTask will poll composing → ready; the useEffect in detail page
@@ -1109,6 +1136,9 @@ export function useRecomposeTask(taskId: string, opts?: RecomposeNavOptions) {
 export function useReRenderTask(taskId: string, opts?: RecomposeNavOptions) {
   const qc = useQueryClient();
   return useMutation({
+    // M8/N5：离线也照常发，失败按既有重试/提示；默认 networkMode: "online" 会让 mutation
+    // 离线暂停、恢复联网后自动补发——用户点完关 Wi-Fi 再打开会在毫无提示的情况下突然开轮。
+    networkMode: "always",
     mutationFn: () => reRenderTask(taskId),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: [VIDEO_KEY, taskId] });
@@ -1198,6 +1228,9 @@ export function useGenerateStyleAnchor(projectId: string) {
   return useMutation({
     mutationFn: (vars: { prompt: string; includePeople: boolean }) =>
       generateStyleAnchorImage(projectId, vars.prompt, vars.includePeople),
+    // M8/N5：离线也照常发，失败按既有重试/提示；默认 networkMode: "online" 会让 mutation
+    // 离线暂停、恢复联网后自动补发——用户点完关 Wi-Fi 再打开会在毫无提示的情况下突然开轮。
+    networkMode: "always",
     onError: (err) => {
       toast.error(
         err instanceof Error ? err.message : "风格图生成失败，请重试",
@@ -1306,6 +1339,9 @@ export function useDeletePropAsset(projectId: string) {
 export function useGenerateCharacterSheet(projectId: string) {
   const qc = useQueryClient();
   return useMutation({
+    // M8/N5：离线也照常发，失败按既有重试/提示；默认 networkMode: "online" 会让 mutation
+    // 离线暂停、恢复联网后自动补发——用户点完关 Wi-Fi 再打开会在毫无提示的情况下突然开轮。
+    networkMode: "always",
     mutationFn: async (body: {
       name: string;
       description: string;
@@ -1421,6 +1457,9 @@ export function useReorderCharacterSheets(projectId: string) {
 export function useRedoVimaxShot(taskId: string) {
   const qc = useQueryClient();
   return useMutation({
+    // M8/N5：离线也照常发，失败按既有重试/提示；默认 networkMode: "online" 会让 mutation
+    // 离线暂停、恢复联网后自动补发——用户点完关 Wi-Fi 再打开会在毫无提示的情况下突然开轮。
+    networkMode: "always",
     mutationFn: async (shotId: number) => {
       const res = await fetch(
         `${getBackendBaseURL()}/api/video/tasks/${encodeURIComponent(taskId)}/vimax-shots/${shotId}/redo`,
@@ -1446,6 +1485,9 @@ export function useRedoVimaxShot(taskId: string) {
 export function useGenerateAudio(taskId: string) {
   const qc = useQueryClient();
   return useMutation({
+    // M8/N5：离线也照常发，失败按既有重试/提示；默认 networkMode: "online" 会让 mutation
+    // 离线暂停、恢复联网后自动补发——用户点完关 Wi-Fi 再打开会在毫无提示的情况下突然开轮。
+    networkMode: "always",
     mutationFn: () => generateDraftAudio(taskId),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: [STORYBOARD_KEY, taskId] });

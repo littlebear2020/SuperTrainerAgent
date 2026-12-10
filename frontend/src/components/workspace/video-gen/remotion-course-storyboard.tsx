@@ -799,8 +799,6 @@ export function RemotionCourseStoryboard({ taskId }: { taskId: string }) {
   useEffect(() => {
     if (!resolvedTask && task) setResolvedTask(true);
   }, [task, resolvedTask]);
-  // 批量重生配音在途：逐帧 running 由音频设置区 watcher 反馈，本页不逐帧接回
-  const batchAudioRunning = task?.payload?.audio_regen_running === true;
   // 帧身份计划 PR5：单帧重生跟踪——与详情页同一套协议（帧 id + 本轮 op_id），判定入口是 decideOpStep（§3.5），
   // 这里只做输入投影与副作用。点击即登记；202 到达后改盯服务端给的那一轮（already_running 时是他人在途的 op）；
   // 刷新后仍在 running 的帧按帧上的 op 接回（D11）。
@@ -879,11 +877,27 @@ export function RemotionCourseStoryboard({ taskId }: { taskId: string }) {
     taskId,
     false,
     false,
-    () =>
-      regenPending.size > 0 ||
-      (batchAudioRunning && regenOpsRef.current.size > 0) ||
-      hasRunningRegen(qc.getQueryData([STORYBOARD_KEY, taskId])),
+    pollWhileTrackedRegen,
   );
+  // 批量重生配音在途：逐帧 running 由音频设置区 watcher 反馈，本页不逐帧接回。
+  // M9（2026-12-09 复核批）：task 查询拿到一次即 enabled:false，payload 里的标志被冻结；改读随 storyboard
+  // 轮询的实时字段（PR1 后端已在 GET storyboard 合并 audio_regen_running）。
+  const batchAudioRunning = storyboard?.audio_regen_running === true;
+  /**
+   * 轮询条件（thunk）：本页在等的重生、批量配音期间仍保留的跟踪项、或分镜里有帧 running 时为真。
+   *
+   * 注：React Query 在 render 期同步求值 refetchInterval（见上方 usePreviewTracker 处的 TDZ 注），
+   * 所以只能读声明在轮询之前的绑定——批量配音标志从查询缓存里读（与 hasRunningRegen 同一个缓存对象，
+   * 恒为最近一次 GET 的原始分镜；select 是恒等映射）。render 期的 batchAudioRunning 留给 effect 用。
+   */
+  function pollWhileTrackedRegen(): boolean {
+    const cached = qc.getQueryData<StoryboardData>([STORYBOARD_KEY, taskId]);
+    return (
+      regenPending.size > 0 ||
+      (cached?.audio_regen_running === true && regenOpsRef.current.size > 0) ||
+      hasRunningRegen(cached)
+    );
+  }
   // 在途期间每 5s 推进一次本地时钟（见 regenClock）
   const hasPendingRegen = regenPending.size > 0;
   useEffect(() => {

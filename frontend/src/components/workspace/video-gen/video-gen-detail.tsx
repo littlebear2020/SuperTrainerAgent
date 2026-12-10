@@ -1166,7 +1166,7 @@ export function VideoGenDetailPage() {
                   ).find((r) => r?.frame_index === f?.index);
                   return f ? (
                     <FrameOpsPanel
-                      key={f.index}
+                      key={f.id ?? f.index}
                       taskId={task.id}
                       frame={f}
                       taskStatus={task.status}
@@ -1180,7 +1180,10 @@ export function VideoGenDetailPage() {
                       onRegenSyncError={settleTrackedRegen}
                       onRegenUnconfirmed={settleTrackedRegen}
                       onVisualChanged={() => {
-                        // 面板以 key={f.index} 挂载：闭包绑定的是上传时的那一帧，没有选帧漂移
+                        // M6（2026-12-09 复核批）：面板以 key={f.id ?? f.index} 挂载——按下标挂载时，
+                        // 增删 / 重排后换到该下标的那一帧会复用同一个实例（本地草稿、进行中的上传闭包
+                        // 都留在上面）→ 换帧必重挂。selectedFrame 仍是下标（选帧语义未改）：帧序变了而
+                        // 选中下标不变时，面板显示的是换到该下标的那一帧，重挂后不带旧草稿。
                         bumpThumbVersion(f.index);
                         // P3-2: 上传修复也是有效修复，精确移除该帧的冲突高亮
                         setConflictFrames((prev) =>
