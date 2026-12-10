@@ -1,6 +1,6 @@
 # 模型配置「一眼会用」改造计划（管理员配一次密钥，团队都能用）
 
-> **状态**：未执行（2026-12-10 定稿，同日按代码复核订正，裁定 2 / 5 / 11 / 12 / 13 已由用户确认；基准 commit `5eb52cd7`；执行时逐项勾选，各 PR 与门禁记录回填本行与 changelog）
+> **状态**：已执行（2026-12-10；基准 commit `5eb52cd7`；分支 `model-config-easy-setup` → PR #120 → rebase 合入 main `f4ce80b9`；计划外增 4 笔评审修复 commit `d57993ab` / `73c575d9` / `6d4dd60f` / `f4ce80b9`；门禁全绿、CI 四轮全绿、AI 评审 4 轮且无未处理的 high；未部署、未调用付费 API；`docs/findings-backlog.md` 的登记按用户要求只追加在工作区、不提交；changelog：`docs/changelog/changelog-2026-12-10-model-config-easy-setup.md`）
 > **TL;DR**：新增控制台「模型」页——一张卡 = 一个账号（厂商 + 端点 + 密钥末四位 + 探活状态与延迟），「添加模型」两步向导（① 账号 ② 模型）覆盖全部 8 类能力，成员在聊天框模型选择器里直接选。
 > 关键决策：前端为主 + 后端只读增量（拉上游模型列表接口；`forms` 补 `model_is_label` / `unmetered` / `probe_families` / `provider_slots`、订正两处错标、补几条提示）；不改数据模型、不动成员选择器、不做成员自带密钥；现有「模型渠道 / 能力配置 / 定价管理」原样收进「高级配置」。
 > 影响面：`frontend/src/components/workspace/console/**`、`frontend/src/core/console/model-config/**`、两份 i18n locale、8 个既有测试文件；后端只改 `model_config/{probe,schemas}.py` 与 `routers/admin_model_config.py`（只读增量），`materialize.py` 与 `video_gen/providers/registry.py` 只被读取、不改；不碰核心路径清单里的文件。
@@ -282,10 +282,10 @@
 
 ### 批次 4 —— 验收与收尾
 
-- [ ] 在 worktree 起本地栈（gateway + 前端 + nginx；本地起栈口径见根 AGENTS.md「服务器与部署」与 `docs/personal-server-deployment-guide.md`；**不部署**），按 §6.2 实走并计时。
-- [ ] `make check`；`cd backend && make test`；`cd frontend && pnpm check && pnpm test` 全绿。
-- [ ] `gh pr create --draft` → 自查 → `gh pr ready` → 等 AI 评审与 CI（后台通知驱动，不轮询）→ 按 3 轮上限处置 → `gh pr merge --rebase`。
-- [ ] 收尾 docs：changelog（含「验收记录」）、本计划状态回填、`docs/findings-backlog.md` 登记（§9 的遗留项 + 更新既有条目 200 / 202）。
+- [x] 在 worktree 起本地栈（gateway + 前端 + nginx；本地起栈口径见根 AGENTS.md「服务器与部署」与 `docs/personal-server-deployment-guide.md`；**不部署**），按 §6.2 实走并计时。
+- [x] `make check`；`cd backend && make test`；`cd frontend && pnpm check && pnpm test` 全绿。
+- [x] `gh pr create --draft` → 自查 → `gh pr ready` → 等 AI 评审与 CI（后台通知驱动，不轮询）→ 按 3 轮上限处置 → `gh pr merge --rebase`。
+- [x] 收尾 docs：changelog（含「验收记录」）、本计划状态回填、`docs/findings-backlog.md` 登记（§9 的遗留项 + 更新既有条目 200 / 202；按用户要求 backlog 只追加在工作区、不提交）。
 
 ---
 
