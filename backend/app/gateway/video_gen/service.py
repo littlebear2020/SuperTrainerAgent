@@ -2327,6 +2327,7 @@ class VideoGenService(BaseTaskService):
             storyboard.recompute_duration()
 
             by_index = {f.index: f for f in storyboard.frames}
+            drifted: list[int] = []
 
             def _writeback(data: dict) -> None:
                 # 决策 1：清锁——SRT 将按新配音重切（弹层文案已明示覆盖手改文本）。
@@ -2335,15 +2336,24 @@ class VideoGenService(BaseTaskService):
                     new = by_index.get(f.get("index"))
                     if new is None or new.index in failed_frames or new.index in skipped_frames:
                         continue  # 失败/跳过帧保留旧音/旧元数据兜底
+                    # M4（2026-12-09 复核批）：入口快照之后、writeback 之前这一帧的旁白被改 →
+                    # 按旧旁白合成的音不写回（否则新旁白配旧音）。改旁白端点只挡**已在跑**的帧
+                    # （PR1 的 409），尚未开跑的帧仍可改；本帧保留 pending → recompose / re-render
+                    # 守卫继续 409 引导用户重配该帧。
+                    if f.get("narration") != new.narration:
+                        drifted.append(new.index)
+                        continue
                     f["audio_path"] = new.audio_path
                     f["duration"] = new.duration
                     f["srt"] = new.srt
                     f["speech_duration"] = new.speech_duration
                 pend = data.get("pending_regen_frames")
                 if isinstance(pend, list):
-                    data["pending_regen_frames"] = [i for i in pend if i not in succeeded]
+                    data["pending_regen_frames"] = [i for i in pend if i not in succeeded or i in drifted]
 
             await self._update_storyboard(task_dir, _writeback)
+            if drifted:
+                logger.warning("regenerate-audio: narration changed during bulk dubbing for frames %s (task %s); kept their pending markers", drifted, task_id)
             # 与磁盘清锁对齐——_write_storyboard_srt 的 locked 守卫读内存对象
             # （_regenerate_frame 同款注释）。
             storyboard.subtitle_locked = False
@@ -3780,6 +3790,9 @@ class VideoGenService(BaseTaskService):
         每段保留原帧的 visual_url/local_visual_path 等产物（旁白变了视觉还能用；
         T1 起从「仅首段」扩为全段继承——后续段无预览图会让机制 M 落空、
         三视图兜底闪现，见拆帧处 T1 注释）。
+
+        H2（2026-12-09 复核批）：首段继承父帧 id 与盘上扩展键（见 _persist）；在途预览的提交点
+        会因 graphic_spec / visible_* 变空而判 `input` → 落可见 error 终态（不再静默）。
         """
         from .orchestration.script import SHOT_MAX_NARRATION_SECONDS, split_long_narration
         from .storyboard import StoryboardFrame
@@ -3850,6 +3863,10 @@ class VideoGenService(BaseTaskService):
                     # 它是原资产 ffprobe 实测时长；后续段视频将新生成，继承会
                     # 毒化 visual shortfall 判定。
                     new_frame.actual_visual_duration = frame.actual_visual_duration
+                    # H2（2026-12-09 复核批）：首段语义上就是父帧（只缩短旁白），id 必须连续，
+                    # 否则在途预览 / 重生的按 id 写回全部落空（提交点找不到帧 → 静默收口）。
+                    if frame.id:
+                        new_frame.id = frame.id
                 new_frames.append(new_frame)
                 old_to_new.setdefault(old_index, []).append(next_index)
                 next_index += 1
@@ -3884,11 +3901,23 @@ class VideoGenService(BaseTaskService):
             # merge 的 index 键两侧同代。复用 _update_storyboard（锁 + 原子写，
             # 与 _generate_draft_audio 的并发纪律一致）。
             def _persist(data: dict) -> None:
+                # H2（2026-12-09 复核批）：① 覆盖前先按 id 快照旧帧——整表替换是 `asdict` 的输出，
+                # 协议键（preview_op_id / preview_round / regen_* / regen_failed_stage /
+                # visual_committed 等）不是 dataclass 字段，会被这次写盘抹掉。
+                old_by_id = {f.get("id"): f for f in (data.get("frames") or []) if isinstance(f, dict) and f.get("id")}
                 data["frames"] = [asdict(f) for f in new_frames]
                 # 子帧的 id 在这里定下来并回填内存对象（PR #99 评审第 2 轮）：同一条管线后面还会整文件
                 # 落盘（write_storyboard_file），只靠 _update_storyboard 的后置补齐的话，内存侧子帧的 id
                 # 仍是 None，下次写盘会被重新分配——两次落盘的 id 不同，期间拿到 id 的页面全部失效。
                 ensure_frame_ids(data)
+                # ② 按 id 承接旧帧有、新帧没有的键——只补**缺失键**：graphic_spec / visible_* 是
+                # dataclass 字段，已在 asdict 里且为 None，不会被覆盖（「故意不透传」的决定不受影响）。
+                # 这一步同时修掉「整文件写盘丢原始键」在**本条路径**上的表现；其它整文件写盘路径仍在 backlog。
+                for raw in data["frames"]:
+                    old = old_by_id.get(raw.get("id"))
+                    if old is not None:
+                        for k, v in old.items():
+                            raw.setdefault(k, v)
                 for f, raw in zip(new_frames, data["frames"], strict=False):
                     f.id = raw["id"]
                 data["total_duration"] = storyboard.total_duration

@@ -25,6 +25,7 @@ from app.gateway._shared.safe_download import safe_download
 from app.gateway._shared.task_framework.error_messages import to_user_message
 from app.gateway._shared.task_framework.schemas import DRAFT, TERMINAL_STATUSES, TaskBrief, TaskDeliveryMetadata, TaskDetail
 from app.gateway.video_gen.degradations import KIND_MODEL_ROSTER_MISS, record_degradation
+from app.gateway.video_gen.frame_ops import moved_index, remap_shot_table_after_reorder
 from app.gateway.video_gen.frame_rounds import RoundStart, parse_idempotency_key
 from app.gateway.video_gen.schemas import (
     CreateVideoRequest,
@@ -3966,33 +3967,6 @@ async def get_frame_visual(
 # ---------------------------------------------------------------------------
 
 
-def _adjust_index(old_idx: int, from_idx: int, to_idx: int) -> int:
-    """Map old frame index to new index after reorder (from→to).
-
-    Frames stay in their original scene_groups — only global position changes.
-    """
-    if from_idx == to_idx:
-        return old_idx
-    if from_idx < to_idx:
-        # Frame moved forward: moved frame goes to to_idx - 1
-        # Frames strictly between (from, to) shift left by 1
-        if old_idx == from_idx:
-            return to_idx - 1
-        elif from_idx < old_idx < to_idx:
-            return old_idx - 1
-        else:
-            return old_idx
-    else:
-        # Frame moved backward (from > to): moved frame goes to to_idx
-        # Frames in [to, from) shift right by 1
-        if old_idx == from_idx:
-            return to_idx
-        elif to_idx <= old_idx < from_idx:
-            return old_idx + 1
-        else:
-            return old_idx
-
-
 @router.put("/tasks/{task_id}/storyboard/reorder")
 async def reorder_frames(
     request: Request,
@@ -4003,7 +3977,8 @@ async def reorder_frames(
     """Reorder frames in the storyboard (drag-and-drop).
 
     Frames stay in their original scene_groups — only global array position changes.
-    scene_groups[].frame_indices are remapped via _adjust_index.
+    scene_groups[].frame_indices 与 shot_table[].frame_index 按**实际位移**
+    （`frame_ops.moved_index`）重映射。
     Audio files use CAS naming so no file renaming is needed.
 
     帧稳定身份（2026-12-08 帧身份计划 D3）：``X-Frame-Id`` = 被移动的那帧，带头时按 id 找它的当前位置
@@ -4030,6 +4005,8 @@ async def reorder_frames(
     frm, to = body.from_index, body.to_index
 
     # Validate bounds against current storyboard before mutation（带帧 id 时被移动的帧由 id 决定，不查 from_index）
+    # 2026-12-09 复核批 M1：这里**故意不改**——分组与调度表的映射已改用锁内的 `cur` / `insert_pos`，
+    # 过期页面的 `frm` 不再参与任何映射，`frm >= n_frames` 这道越界检查对它已无害。
     sb_path = task_dir / "storyboard.json"
     if sb_path.exists():
         sb_data = json.loads(sb_path.read_text(encoding="utf-8"))
@@ -4054,9 +4031,15 @@ async def reorder_frames(
         # Re-index all frames
         for i, f in enumerate(frames):
             f["index"] = i
-        # Remap scene_groups frame_indices (frames stay in their original groups)
+        # Remap scene_groups frame_indices (frames stay in their original groups).
+        # 2026-12-09 复核批 M1：按**实际位移**（cur / insert_pos）映射，不再按请求里的 from / to。
+        # 旧映射漏掉两种场景：① cur != frm（过期页面带 X-Frame-Id，被移动的是另一帧）；
+        # ② from == to（帧仍会移到 to - 1，旧映射返回恒等）。
         for group in data.get("scene_groups", []):
-            group["frame_indices"] = sorted(_adjust_index(fi, frm, to) for fi in group.get("frame_indices", []))
+            group["frame_indices"] = sorted(moved_index(fi, cur, insert_pos) for fi in group.get("frame_indices", []))
+        # M10：shot_table 的行仍绑原帧，frame_index 跟着实际位移走（修前重排完全不碰调度表）。
+        if data.get("shot_table"):
+            data["shot_table"] = remap_shot_table_after_reorder(data["shot_table"], cur, insert_pos)
 
     await svc._update_storyboard(task_dir, _reorder_updater)
     # Invalidate manifest: segment positions changed after reorder, so next render rebuilds all segments

@@ -78,3 +78,25 @@ def remap_shot_table_after_delete(rows: list[dict] | None, deleted_index: int) -
         if isinstance(fi, int) and not isinstance(fi, bool) and fi > deleted_index:
             r["frame_index"] = fi - 1
     return kept
+
+
+def moved_index(old_idx: int, cur: int, insert_pos: int) -> int:
+    """帧重排后旧下标 → 新下标，按**实际位移**算（不看请求里的 from/to）。"""
+    if old_idx == cur:
+        return insert_pos
+    if cur < insert_pos:
+        # 前移：原 (cur, insert_pos] 的帧整体左移一位
+        return old_idx - 1 if cur < old_idx <= insert_pos else old_idx
+    # 后移：原 [insert_pos, cur) 的帧整体右移一位
+    return old_idx + 1 if insert_pos <= old_idx < cur else old_idx
+
+
+def remap_shot_table_after_reorder(rows: list[dict] | None, cur: int, insert_pos: int) -> list[dict] | None:
+    """帧重排后的 shot_table 同步：行仍绑原帧，frame_index 按实际位移重映射。无表原样返回。"""
+    if not rows:
+        return rows
+    for r in rows:
+        fi = r.get("frame_index")
+        if isinstance(fi, int) and not isinstance(fi, bool):
+            r["frame_index"] = moved_index(fi, cur, insert_pos)
+    return rows

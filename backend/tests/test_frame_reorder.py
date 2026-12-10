@@ -57,7 +57,7 @@ async def test_reorder_failed_status_rejected(tmp_path):
 
 @pytest.mark.asyncio
 async def test_reorder_remaps_planner_scene_groups(tmp_path):
-    """T6（2026-08-18）schema 消费链回归：reorder 的 _adjust_index 重映射对 planner
+    """T6（2026-08-18）schema 消费链回归：reorder 的分组重映射对 planner
     产出的 scene_groups 同样成立（T6 起普通任务 storyboard.json 非空 groups 成为
     常态）——帧 0 移到末尾后各组 frame_indices 跟随帧身位、逐组保序。
 
@@ -110,3 +110,69 @@ async def test_reorder_remaps_planner_scene_groups(tmp_path):
     assert [f["index"] for f in resp["storyboard"]["frames"]] == [0, 1, 2], "帧重编号为全局连续序"
     assert [f["narration"] for f in resp["storyboard"]["frames"]] == ["b", "a", "c"], "帧序已按 reorder 变更"
     assert all(g.get("origin") == "planner" for g in groups), "origin 随 groups 落盘不丢（worker v3 栅栏判据）"
+
+
+async def _reorder_with_storyboard(tmp_path, task_id: str, raw: dict, frm: int, to: int) -> dict:
+    """落一份 storyboard → 走真端点 → 返回响应里的 storyboard。"""
+    task_dir = tmp_path / "test-user-autouse" / "tasks" / task_id
+    task_dir.mkdir(parents=True)
+    (task_dir / "storyboard.json").write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+
+    class _Repo:
+        async def clear_dirty_frames(self, task_id):
+            pass
+
+    class _Svc:
+        _storage_dir = str(tmp_path)
+        repo = _Repo()
+
+        async def get_task(self, task_id, user_id):
+            class T:
+                status = "draft"
+
+            return T()
+
+        async def _update_storyboard(self, td, updater):
+            data = json.loads((td / "storyboard.json").read_text(encoding="utf-8"))
+            updater(data)
+            (td / "storyboard.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+        async def touch_task(self, task_id):
+            pass
+
+    resp = await reorder_frames(_make_request(_Svc()), task_id, ReorderRequest(from_index=frm, to_index=to))
+    return resp["storyboard"]
+
+
+def _three_frames() -> list[dict]:
+    return [{"index": 0, "narration": "a"}, {"index": 1, "narration": "b"}, {"index": 2, "narration": "c"}]
+
+
+@pytest.mark.asyncio
+async def test_reorder_remaps_shot_table_rows(tmp_path):
+    """M10（2026-12-09 复核批）：重排同步 shot_table——行仍绑原帧，只改 frame_index。
+
+    修前重排完全不碰 shot_table：帧序变了、调度表还指着旧下标（行绑到了别的帧）。
+    帧 0 移到末尾（pop(0)+insert(1)）→ 帧序 [b,a,c] → 行 0→1、1→0、2→2。
+    """
+    rows = [{"frame_index": i, "shot_size": f"s{i}", "camera_move": f"m{i}", "note": f"n{i}"} for i in range(3)]
+    sb = await _reorder_with_storyboard(tmp_path, "vg_ro3", {"title": "t", "config": {}, "frames": _three_frames(), "shot_table": rows}, 0, 2)
+
+    assert [f["narration"] for f in sb["frames"]] == ["b", "a", "c"], "帧序已按 reorder 变更"
+    table = sb["shot_table"]
+    assert [r["frame_index"] for r in table] == [1, 0, 2], "行随帧位移重映射"
+    assert [r["shot_size"] for r in table] == ["s0", "s1", "s2"], "行内容不变（仍绑原帧）"
+    assert [r["camera_move"] for r in table] == ["m0", "m1", "m2"]
+    assert [r["note"] for r in table] == ["n0", "n1", "n2"]
+
+
+@pytest.mark.asyncio
+async def test_reorder_without_shot_table_changes_nothing(tmp_path):
+    """无 shot_table（缺失或空表）→ 零变化：不凭空造表、不报错。"""
+    sb = await _reorder_with_storyboard(tmp_path, "vg_ro4", {"title": "t", "config": {}, "frames": _three_frames()}, 0, 2)
+    assert "shot_table" not in sb
+    assert [f["narration"] for f in sb["frames"]] == ["b", "a", "c"]
+
+    sb_empty = await _reorder_with_storyboard(tmp_path, "vg_ro5", {"title": "t", "config": {}, "frames": _three_frames(), "shot_table": []}, 0, 2)
+    assert sb_empty["shot_table"] == []
+    assert [f["narration"] for f in sb_empty["frames"]] == ["b", "a", "c"]
