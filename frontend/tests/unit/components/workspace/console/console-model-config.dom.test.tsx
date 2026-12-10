@@ -94,6 +94,14 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/workspace/console",
 }));
 
+// 页签跳转只看页面把哪一节交给定价面板：真实面板要读 console api + models hooks，
+// 本文件只桩 model-config 的传输层，不桩那两处。
+vi.mock("@/components/workspace/console/console-pricing-panel", () => ({
+  ConsolePricingPanel: ({ section }: { section?: "model" | "media" }) => (
+    <div data-testid="pricing-panel" data-section={section ?? "model"} />
+  ),
+}));
+
 // ---------------------------------------------------------------------------
 // 夹具
 // ---------------------------------------------------------------------------
@@ -469,22 +477,56 @@ describe("model-config panels", () => {
 
   // ── 页签 ──────────────────────────────────────────────────────────────
 
-  it("管理员能看到两个模型配置页签，且紧邻「定价」", async () => {
+  it("管理员顶层是「模型 / 总览 / 运行 / 成本 / 高级配置」，默认落在「模型」", async () => {
     await render(<ConsolePage />);
     const tabs = [
       ...container.querySelectorAll(
         '[data-testid="console-top-tabs"] > button',
       ),
     ].map((button) => button.getAttribute("data-testid"));
-    expect(tabs.slice(-3)).toEqual([
-      "console-tab-pricing",
-      "console-tab-channels",
-      "console-tab-capabilities",
+    expect(tabs).toEqual([
+      "console-tab-models",
+      "console-tab-overview",
+      "console-tab-runs",
+      "console-tab-cost",
+      "console-tab-advanced",
     ]);
 
-    await click('[data-testid="console-tab-channels"]');
+    // 首帧就是「模型」页：没有总览内容，二级页签也还不存在
+    expect(
+      container.querySelector('[data-testid="models-panel"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="console-advanced-tabs"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="console-user-picker"]'),
+      "模型页不需要用户筛选",
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="console-window-picker"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="stat-card-cost-all"]'),
+    ).toBeNull();
+  });
+
+  it("「高级配置」里是模型渠道 / 能力配置 / 定价管理三个二级页签", async () => {
+    await render(<ConsolePage />);
+    await click('[data-testid="console-tab-advanced"]');
+    const subTabs = [
+      ...container.querySelectorAll(
+        '[data-testid="console-advanced-tabs"] > button',
+      ),
+    ].map((button) => button.getAttribute("data-testid"));
+    expect(subTabs).toEqual([
+      "console-tab-channels",
+      "console-tab-capabilities",
+      "console-tab-pricing",
+    ]);
     expect(
       container.querySelector('[data-testid="model-channels-panel"]'),
+      "默认停在模型渠道",
     ).not.toBeNull();
     expect(
       container.querySelector('[data-testid="console-user-picker"]'),
@@ -495,16 +537,82 @@ describe("model-config panels", () => {
     expect(
       container.querySelector('[data-testid="model-capabilities-panel"]'),
     ).not.toBeNull();
+
+    await click('[data-testid="console-tab-pricing"]');
+    expect(
+      container.querySelector('[data-testid="pricing-panel"]'),
+    ).not.toBeNull();
   });
 
-  it("非管理员看不到模型配置页签，也不会触发模型配置请求", async () => {
+  it("「模型」页的「去调整顺序 / 去定价」跳到高级配置里对应的二级页签", async () => {
+    mocks.api.fetchCapabilityBindings.mockResolvedValue({
+      bindings: [
+        makeBinding("s1", {
+          capability: "search",
+          name: "search-1",
+          priority: 1,
+          unpriced: false,
+        }),
+        makeBinding("s2", {
+          capability: "search",
+          name: "search-2",
+          priority: 2,
+          unpriced: false,
+        }),
+        makeBinding("s3", {
+          capability: "search",
+          name: "search-3",
+          priority: 3,
+        }),
+      ],
+      registry_version: 4,
+    });
+    await render(<ConsolePage />);
+
+    // 名次 3 超过运行时只尝试的前 2 条 → 行上给「去调整顺序」
+    await click('[data-testid="model-order-s3"]');
+    expect(
+      container.querySelector('[data-testid="console-advanced-tabs"]'),
+    ).not.toBeNull();
+    expect(
+      one<HTMLElement>(container, '[data-testid="console-tab-capabilities"]')
+        .className,
+    ).toContain("bg-primary");
+    expect(mocks.api.fetchCapabilityBindings).toHaveBeenLastCalledWith(
+      "search",
+    );
+
+    // 回到「模型」页点未定价徽标 → 定价管理 + 媒体价目（非对话能力）
+    await click('[data-testid="console-tab-models"]');
+    await click('[data-testid="model-unpriced-s3"]');
+    expect(
+      one<HTMLElement>(container, '[data-testid="console-tab-pricing"]')
+        .className,
+    ).toContain("bg-primary");
+    expect(
+      one<HTMLElement>(container, '[data-testid="pricing-panel"]').getAttribute(
+        "data-section",
+      ),
+    ).toBe("media");
+  });
+
+  it("非管理员没有「模型」与「高级配置」，定价仍在顶层，也不会触发模型配置请求", async () => {
     mocks.role = "user";
     await render(<ConsolePage />);
+    const tabs = [
+      ...container.querySelectorAll(
+        '[data-testid="console-top-tabs"] > button',
+      ),
+    ].map((button) => button.getAttribute("data-testid"));
+    expect(tabs).toEqual([
+      "console-tab-overview",
+      "console-tab-runs",
+      "console-tab-cost",
+      "console-tab-pricing",
+    ]);
+    expect(container.querySelector('[data-testid="models-panel"]')).toBeNull();
     expect(
-      container.querySelector('[data-testid="console-tab-channels"]'),
-    ).toBeNull();
-    expect(
-      container.querySelector('[data-testid="console-tab-capabilities"]'),
+      container.querySelector('[data-testid="console-advanced-tabs"]'),
     ).toBeNull();
     expect(mocks.api.fetchModelChannels).not.toHaveBeenCalled();
     expect(mocks.api.fetchCapabilityBindings).not.toHaveBeenCalled();
@@ -524,9 +632,24 @@ describe("model-config panels", () => {
     }
   });
 
-  it("管理员身份中途变化：停在模型配置页签的视图退回总览，不留一个没有对应页签的面板", async () => {
+  it("管理员身份中途变化：停在「模型」/「高级配置」的视图退回总览，不留一个没有对应页签的面板", async () => {
     await render(<ConsolePage />);
-    await click('[data-testid="console-tab-channels"]');
+    expect(
+      container.querySelector('[data-testid="models-panel"]'),
+    ).not.toBeNull();
+
+    mocks.role = "user";
+    await render(<ConsolePage />);
+    expect(container.querySelector('[data-testid="models-panel"]')).toBeNull();
+    expect(
+      one<HTMLElement>(container, '[data-testid="console-tab-overview"]')
+        .className,
+      "页签高亮回到总览",
+    ).toContain("bg-primary");
+
+    mocks.role = "admin";
+    await render(<ConsolePage />);
+    await click('[data-testid="console-tab-advanced"]');
     expect(
       container.querySelector('[data-testid="model-channels-panel"]'),
     ).not.toBeNull();
@@ -537,9 +660,13 @@ describe("model-config panels", () => {
       container.querySelector('[data-testid="model-channels-panel"]'),
     ).toBeNull();
     expect(
-      container.querySelector('[data-testid="console-tab-overview"]'),
+      container.querySelector('[data-testid="console-advanced-tabs"]'),
+    ).toBeNull();
+    expect(
+      one<HTMLElement>(container, '[data-testid="console-tab-overview"]')
+        .className,
       "页签高亮回到总览",
-    ).not.toBeNull();
+    ).toContain("bg-primary");
   });
 
   // ── 模型渠道 ──────────────────────────────────────────────────────────
@@ -2006,6 +2133,7 @@ describe("model-config panels", () => {
     });
 
     await render(<ConsolePage />);
+    await click('[data-testid="console-tab-advanced"]');
     await click('[data-testid="console-tab-capabilities"]');
     await click('[data-testid="mc-binding-new"]');
     await act(async () => {
@@ -2029,7 +2157,7 @@ describe("model-config panels", () => {
     expect(mocks.api.probeCapabilityBinding).toHaveBeenCalledTimes(1);
 
     // 切到别的页签：console-page 只在选中该页签时渲染能力面板 → 面板被卸载
-    await click('[data-testid="console-tab-channels"]');
+    await click('[data-testid="console-tab-models"]');
     expect(
       container.querySelector('[data-testid="model-capabilities-panel"]'),
       "前提：切页签确实把能力面板卸载了",

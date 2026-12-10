@@ -239,7 +239,8 @@ describe("C6/C6b console redesign", () => {
   };
 
   it("defaults to a 7-day window and windows the stats call (A17/A5)", async () => {
-    await renderPage();
+    const page = await renderPage();
+    await clickTab(page, "overview");
     expect(apiFns.fetchConsoleStats).toHaveBeenCalledWith(undefined, 7);
     expect(apiFns.fetchConsoleUsage).toHaveBeenCalledWith(
       expect.objectContaining({ days: 7 }),
@@ -248,6 +249,7 @@ describe("C6/C6b console redesign", () => {
 
   it("stat cards are the A7 four: full-chain cost / tokens / runs / unpriced", async () => {
     const page = await renderPage();
+    await clickTab(page, "overview");
     const cards = page.querySelectorAll('[data-testid^="stat-card-"]');
     expect(cards.length).toBe(4);
     expect(
@@ -268,6 +270,7 @@ describe("C6/C6b console redesign", () => {
 
   it("failed/threshold counts moved to the runs panel headline (C6b-2)", async () => {
     const page = await renderPage();
+    await clickTab(page, "overview");
     const headline = page.querySelector<HTMLElement>(
       '[data-testid="runs-panel-headline"]',
     );
@@ -278,6 +281,7 @@ describe("C6/C6b console redesign", () => {
 
   it("chart card switches between usage and cost with the boundary note (C6)", async () => {
     const page = await renderPage();
+    await clickTab(page, "overview");
     // Default tab = usage; cost chart absent, note absent
     expect(
       page.querySelector<HTMLElement>('[data-testid="chart-tab-usage"]'),
@@ -309,7 +313,7 @@ describe("C6/C6b console redesign", () => {
 
   const clickTab = async (
     page: HTMLElement,
-    tab: "overview" | "runs" | "cost" | "pricing",
+    tab: "models" | "overview" | "runs" | "cost" | "pricing" | "advanced",
   ) => {
     const btn = page.querySelector<HTMLElement>(
       `[data-testid="console-tab-${tab}"]`,
@@ -354,14 +358,36 @@ describe("C6/C6b console redesign", () => {
     expect(providerView!.textContent).toContain("5.90");
   });
 
-  it("exposes four top-level module tabs and mounts only the active module", async () => {
+  it("exposes five top-level tabs for admins (models first) with three advanced sub-tabs, and mounts only the active module", async () => {
     const page = await renderPage("admin");
-    for (const tab of ["overview", "runs", "cost", "pricing"] as const) {
-      expect(
-        page.querySelector<HTMLElement>(`[data-testid="console-tab-${tab}"]`),
-      ).not.toBeNull();
-    }
-    // Default = overview: stat cards + headline + user picker + window picker + refresh bar
+    expect(
+      [
+        ...page.querySelectorAll('[data-testid="console-top-tabs"] > button'),
+      ].map((button) => button.getAttribute("data-testid")),
+    ).toEqual([
+      "console-tab-models",
+      "console-tab-overview",
+      "console-tab-runs",
+      "console-tab-cost",
+      "console-tab-advanced",
+    ]);
+
+    // Default = models: no overview content, no pickers, no advanced sub-tabs yet
+    expect(
+      page.querySelector<HTMLElement>('[data-testid="models-panel"]'),
+    ).not.toBeNull();
+    expect(
+      page.querySelector<HTMLElement>('[data-testid="console-advanced-tabs"]'),
+    ).toBeNull();
+    expect(
+      page.querySelector<HTMLElement>('[data-testid="stat-card-cost-all"]'),
+    ).toBeNull();
+    expect(
+      page.querySelector<HTMLElement>('[data-testid="console-user-picker"]'),
+    ).toBeNull();
+
+    // Switch to overview: stat cards + headline + user picker + window picker + refresh bar
+    await clickTab(page, "overview");
     expect(
       page.querySelector<HTMLElement>('[data-testid="stat-card-cost-all"]'),
     ).not.toBeNull();
@@ -420,9 +446,24 @@ describe("C6/C6b console redesign", () => {
       page.querySelector<HTMLElement>('[data-testid="console-refresh"]'),
     ).not.toBeNull();
 
-    // Switch to pricing: no user picker, no window picker, no freshness/refresh, no new users fetch
+    // Switch to advanced -> pricing: no user picker, no window picker, no freshness/refresh, no new users fetch
     const usersCallsBeforePricing = apiFns.fetchConsoleUsers.mock.calls.length;
+    await clickTab(page, "advanced");
+    expect(
+      [
+        ...page.querySelectorAll(
+          '[data-testid="console-advanced-tabs"] > button',
+        ),
+      ].map((button) => button.getAttribute("data-testid")),
+    ).toEqual([
+      "console-tab-channels",
+      "console-tab-capabilities",
+      "console-tab-pricing",
+    ]);
     await clickTab(page, "pricing");
+    expect(
+      page.querySelector<HTMLElement>('[data-testid="pricing-panel"]'),
+    ).not.toBeNull();
     expect(
       page.querySelector<HTMLElement>('[data-testid="console-user-picker"]'),
     ).toBeNull();
@@ -442,6 +483,7 @@ describe("C6/C6b console redesign", () => {
 
   it("refreshes the active module queries when clicking console-refresh", async () => {
     const page = await renderPage("admin");
+    await clickTab(page, "overview");
     const statsBefore = apiFns.fetchConsoleStats.mock.calls.length;
     await act(async () => {
       page
@@ -484,6 +526,7 @@ describe("C6/C6b console redesign", () => {
 
     try {
       const page = await renderPage("admin");
+      await clickTab(page, "overview");
       expect(apiFns.fetchConsoleUsers).toHaveBeenCalledTimes(1);
 
       nowSpy.mockReturnValue(baseTime + 2 * 60_000);
@@ -886,6 +929,7 @@ describe("C6/C6b console redesign", () => {
     // F1（2026-08-27 评审修复）：花费 tab 的口径说明必须是媒体口径
     // （costPanelNote），修前固定显示 usagePanelNote（"不含媒体生成"）与图表相反。
     const page = await renderPage();
+    await clickTab(page, "overview");
     const note = page.querySelector<HTMLElement>(
       '[data-testid="chart-panel-note"]',
     )!;
@@ -912,6 +956,7 @@ describe("C6/C6b console redesign", () => {
     // F5（2026-08-27 评审修复）：拆分行与主数值同币种——修前传 null 币种，
     // 主值 "¥30.90" 对小字裸数字。
     const page = await renderPage();
+    await clickTab(page, "overview");
     const card = page.querySelector<HTMLElement>(
       '[data-testid="stat-card-cost-all"]',
     )!;
@@ -922,6 +967,7 @@ describe("C6/C6b console redesign", () => {
 
   it("overview anomaly actions navigate to all-time runs or pricing media", async () => {
     const page = await renderPage("admin");
+    await clickTab(page, "overview");
     const highTokenBtn = page.querySelector<HTMLElement>(
       '[data-testid="overview-action-high-token"]',
     );
@@ -964,7 +1010,7 @@ describe("C6/C6b console redesign", () => {
       }),
     );
 
-    // Go back to overview and click unpriced action -> pricing module
+    // Go back to overview and click unpriced action -> advanced config's pricing module
     await clickTab(page, "overview");
     const unpricedBtn = page.querySelector<HTMLElement>(
       '[data-testid="overview-action-unpriced"]',
@@ -978,6 +1024,17 @@ describe("C6/C6b console redesign", () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
     }
+    expect(
+      page.querySelector<HTMLElement>('[data-testid="console-advanced-tabs"]'),
+    ).not.toBeNull();
+    expect(
+      page.querySelector<HTMLElement>('[data-testid="console-tab-pricing"]')!
+        .className,
+    ).toContain("bg-primary");
+    expect(
+      page.querySelector<HTMLElement>('[data-testid="pricing-view-media"]')!
+        .className,
+    ).toContain("bg-primary");
     expect(
       page.querySelector<HTMLElement>('[data-testid="console-user-picker"]'),
     ).toBeNull();
@@ -1003,6 +1060,7 @@ describe("C6/C6b console redesign", () => {
       ],
     });
     const page = await renderPage("admin");
+    await clickTab(page, "overview");
     const usersTable = page.querySelector<HTMLElement>(
       '[data-testid="console-users-table"]',
     );
@@ -1100,6 +1158,7 @@ describe("C6/C6b console redesign", () => {
       scope,
     });
     const page = await renderPage("admin");
+    await clickTab(page, "overview");
     const statsCallsAfterOverview = apiFns.fetchConsoleStats.mock.calls.length;
     await clickTab(page, "runs");
 

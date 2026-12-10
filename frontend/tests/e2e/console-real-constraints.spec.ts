@@ -227,6 +227,8 @@ test.describe("Admin console real constraints", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/workspace/console");
 
+    // 管理员默认落在「模型」页：总览内容要点了才出来
+    await page.getByTestId("console-tab-overview").click();
     await expect(page.getByTestId("stat-card-cost-all")).toBeVisible({
       timeout: 15_000,
     });
@@ -260,10 +262,11 @@ test.describe("Admin console real constraints", () => {
       page.locator('[data-testid="external-calls-panel"] tbody tr'),
     ).toHaveCount(2);
 
-    // Switch to pricing: no user picker / refresh / freshness; zero users calls while in pricing
+    // Switch to pricing (收在「高级配置」下): no user picker / refresh / freshness; zero users calls while in pricing
     const usersCountBeforePricing = requests.filter((r) =>
       r.path.endsWith("/users"),
     ).length;
+    await page.getByTestId("console-tab-advanced").click();
     await page.getByTestId("console-tab-pricing").click();
     await expect(page.getByTestId("pricing-section-model")).toBeVisible();
     await expect(page.getByTestId("pricing-section-media")).not.toBeVisible();

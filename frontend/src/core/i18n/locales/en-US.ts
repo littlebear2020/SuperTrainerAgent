@@ -242,6 +242,9 @@ export const enUS: Translations = {
     // 模型渠道 / 能力配置（model-config 批次 1a）
     tabChannels: "Model channels",
     tabCapabilities: "Capabilities",
+    // 「模型」页与「高级配置」（easy-setup 批次）
+    tabModels: "Models",
+    tabAdvanced: "Advanced",
     mcActions: "Actions",
     mcAddCredential: "Credentials",
     mcAddCredentialFor: (channel: string) => `Add a credential to “${channel}”`,

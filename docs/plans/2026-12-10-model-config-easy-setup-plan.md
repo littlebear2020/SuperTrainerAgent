@@ -277,8 +277,8 @@
 
 ### 批次 3 —— 控制台页签（commit 3）
 
-- [ ] `console-page.tsx`：`ConsoleTab` 增加 `models` / `advanced`；默认落点按 §4.1 渲染期推导；`高级配置` 二级页签；`handleOpenPricing` / `onOpenCapabilities` 按身份映射到二级页签；模型配置类页签的「隐藏选择器 / 关订阅」判断覆盖新页签。
-- [ ] 更新受影响的既有测试——先 `grep -rl 'console-tab-\|console-top-tabs\|/workspace/console' frontend/tests` 清点（2026-12-10 清点：单测 `console-model-config` / `console-role-page` / `console-c6-redesign` / `console-error-states` / `console-honesty` / `console-page-scroll`；e2e `console-real-constraints` / `console-usage-chart`）：凡以管理员身份渲染 / 访问控制台并假设首屏是总览的断言，先点 `console-tab-overview`；点 `console-tab-pricing` / `-channels` / `-capabilities` 的先点 `console-tab-advanced`；页签清单断言改成「顶层五项 + 高级配置内三项」；身份中途变化用例改成停在「模型」/「高级配置」时退回总览。
+- [x] `console-page.tsx`：`ConsoleTab` 增加 `models` / `advanced`；默认落点按 §4.1 渲染期推导；`高级配置` 二级页签；`handleOpenPricing` / `onOpenCapabilities` 按身份映射到二级页签；模型配置类页签的「隐藏选择器 / 关订阅」判断覆盖新页签。
+- [x] 更新受影响的既有测试——先 `grep -rl 'console-tab-\|console-top-tabs\|/workspace/console' frontend/tests` 清点（2026-12-10 清点：单测 `console-model-config` / `console-role-page` / `console-c6-redesign` / `console-error-states` / `console-honesty` / `console-page-scroll`；e2e `console-real-constraints` / `console-usage-chart`）：凡以管理员身份渲染 / 访问控制台并假设首屏是总览的断言，先点 `console-tab-overview`；点 `console-tab-pricing` / `-channels` / `-capabilities` 的先点 `console-tab-advanced`；页签清单断言改成「顶层五项 + 高级配置内三项」；身份中途变化用例改成停在「模型」/「高级配置」时退回总览。
 
 ### 批次 4 —— 验收与收尾
 
