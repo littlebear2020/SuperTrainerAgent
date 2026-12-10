@@ -1,6 +1,6 @@
 # Video-gen 帧身份复核修复 PR2：写回与重排
 
-> **状态**：已执行（2026-12-10；执行计划 `docs/plans/2026-12-09-video-gen-frame-identity-review-fixes-plan.md` §4 Task 2.1–2.4；分支 `frame-review-fixes-pr2` → PR #待回填 → main（rebase 合入；合入 commit 在收尾 docs 批回填）；未部署、未调用付费 API、未跑 live）。
+> **状态**：已执行（2026-12-10；执行计划 `docs/plans/2026-12-09-video-gen-frame-identity-review-fixes-plan.md` §4 Task 2.1–2.4；分支 `frame-review-fixes-pr2` → PR #116 → main（rebase 合入；合入 commit 在收尾 docs 批回填）；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：重排的分组 / 调度表重映射改按**实际位移**算（修前按请求里的 from/to：过期页面带 `X-Frame-Id` 或 `from == to` 时写坏 `scene_groups`，且完全不碰 `shot_table`）；拆帧首段继承父帧 id 并按 id 承接盘上扩展键（修前在途预览 / 重生的按 id 写回全部落空、协议键被 `asdict` 抹掉）；批量配音途中旁白被改的帧不再被写成「旧旁白的音」，并保留 `pending_regen_frames` 让 recompose / re-render 继续 409 引导重配。另订正 VIDEO_GEN_NOTES 的保证边界句（A7）。
 > **关键决策**：M4 只比对旁白（盘上 `narration` ≠ 入口快照的 `narration` → 漂移），漂移帧保留旧音 / 旧元数据 + 保留 pending；失败 / 跳过帧的既有兜底一字未改。
 > **影响面**：`backend/app/gateway/video_gen/{frame_ops,service}.py`、`backend/app/gateway/routers/video_gen.py`、`backend/docs/VIDEO_GEN_NOTES.md`；新增 `test_frame_split_identity.py`，改 5 个既有测试文件；`config_version` 未碰；前端、worker、镜像一行未动。
