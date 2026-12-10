@@ -25,9 +25,9 @@ from app.gateway import deps
 from app.gateway._shared.redacted_validation import RedactedValidationRoute
 from app.gateway.admin_auth import require_admin
 from app.gateway.model_config import probe
-from app.gateway.model_config.errors import ModelConfigError
+from app.gateway.model_config.errors import InvalidInput, ModelConfigError
 from app.gateway.model_config.registry_clock import registry_status
-from app.gateway.model_config.schemas import PROBE_STATUS_FAIL, PROBE_STATUS_PASS, form_schemas
+from app.gateway.model_config.schemas import OPENAI_CHAT, PROBE_STATUS_FAIL, PROBE_STATUS_PASS, form_schemas
 from app.gateway.model_config.secrets import master_key_configured, redact_error
 from app.gateway.model_config.store import PROBE_COOLDOWN_SECONDS, PROBE_DAILY_LIMIT, ModelConfigStore
 from deerflow.config.app_config import AppConfig
@@ -54,6 +54,9 @@ class ModelConfigRoute(RedactedValidationRoute):
 router = APIRouter(prefix="/api/admin", tags=["admin-model-config"], dependencies=[Depends(require_admin)], route_class=ModelConfigRoute)
 
 _BOOKKEEPING = ("version", "confirm_fallback")
+
+#: provider 槽位的凭据字段 → 厂商（密钥来源）。向导按它分组、按渠道预设置灰不符的槽位
+_SLOT_VENDORS = {"ark_api_key": "ark", "qihu_api_key": "qihu", "dashscope_api_key": "dashscope"}
 
 
 # ── 请求体 ──────────────────────────────────────────────────────────────────
@@ -240,8 +243,50 @@ async def get_forms() -> dict[str, Any]:
     """能力 / 协议族 / 预设 / 可建组合及其参数 JSON Schema——前端据此渲染表单，不硬编码枚举。
 
     ``channel_probe_families`` 是渠道行「探活」按钮的渲染依据：不在里面的协议族渠道级探活必然 422。
+    ``probe_families`` 是绑定行「测试」按钮的渲染依据（登记了探针的全部协议族，含只有真实调用一档的）。
+    ``provider_slots`` 是生图 / 生视频槽位选择器的数据源：厂商分组、密钥写进哪个字段、模型能不能改。
     """
-    return {**form_schemas(), "channel_probe_families": probe.channel_probe_families(), "master_key_configured": master_key_configured()}
+    return {
+        **form_schemas(),
+        "channel_probe_families": probe.channel_probe_families(),
+        "probe_families": probe.probe_families(),
+        "provider_slots": _provider_slots(),
+        "master_key_configured": master_key_configured(),
+    }
+
+
+def _provider_slots() -> dict[str, list[dict[str, Any]]]:
+    """生图 / 生视频的 provider 槽位说明（只读静态表，不构造 provider）。
+
+    在这里组装而不是 ``schemas``：顶层 import ``materialize`` 会与它 import ``schemas`` 绕成环。
+    """
+    from app.gateway.model_config import materialize, schemas
+    from app.gateway.video_gen.config import VideoGenConfig
+    from app.gateway.video_gen.providers.registry import _IMAGE_PROVIDER_LABELS, _VIDEO_PROVIDER_LABELS
+
+    out: dict[str, list[dict[str, Any]]] = {}
+    for capability, ids, labels in (("image", schemas.IMAGE_PROVIDER_SLOTS, _IMAGE_PROVIDER_LABELS), ("video", schemas.VIDEO_PROVIDER_SLOTS, _VIDEO_PROVIDER_LABELS)):
+        items: list[dict[str, Any]] = []
+        for slot in ids:
+            credential, endpoint, model = materialize.SLOT_FIELDS[slot]
+            fixed = materialize._HARDCODED_MODELS.get(slot)
+            editable = model is not None and fixed is None
+            items.append(
+                {
+                    "id": slot,
+                    "label": labels[slot],
+                    "vendor": _SLOT_VENDORS[credential],
+                    "credential_field": credential,
+                    # 端点字段不存在 = 这个槽位不用渠道端点（通义万相走官方端点）
+                    "uses_endpoint": endpoint is not None,
+                    "model_editable": editable,
+                    "fixed_model": fixed,
+                    # 只读字段默认值、不实例化 VideoGenConfig
+                    "default_model": VideoGenConfig.model_fields[model].default if editable else None,
+                }
+            )
+        out[capability] = items
+    return out
 
 
 @router.get("/model-config/registry", summary="名册状态")
@@ -328,6 +373,23 @@ async def delete_credential(
 @router.post("/model-channels/{channel_id}/probe", summary="渠道探针（连通 / 鉴权）")
 async def probe_channel(request: Request, channel_id: str) -> dict[str, Any]:
     return await _run_probe(_store(request), channel_id=channel_id, binding_id=None, tier=probe.TIER_CONNECT)
+
+
+@router.get("/model-channels/{channel_id}/models", summary="渠道的上游模型列表（只读）")
+async def list_channel_models(request: Request, channel_id: str) -> dict[str, Any]:
+    """用渠道自己的凭据拉 ``GET {base}/models``，给「添加模型」向导勾选模型 id。
+
+    只对 ``openai_chat`` 开放；不占探活冷却 / 日额度、不写审计（见 ``probe.list_models``）。
+    """
+    store = _store(request)
+    channel = await store.get_channel(channel_id)
+    if channel.get("protocol_family") != OPENAI_CHAT:
+        raise InvalidInput("models_list_unsupported", "该接入方式没有模型列表接口，请手动填写模型 id。")
+    secret = await store.resolve_channel_secret(channel_id)
+    probe.validate(channel, None, secret, probe.TIER_CONNECT)
+    listed = await probe.list_models(channel, secret)
+    logger.info("model-config models list channel=%s count=%s truncated=%s", channel_id, len(listed.models), listed.truncated)
+    return {"models": list(listed.models), "endpoint": listed.endpoint, "duration_ms": listed.duration_ms, "truncated": listed.truncated}
 
 
 # ── 能力绑定 ────────────────────────────────────────────────────────────────

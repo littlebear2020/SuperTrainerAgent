@@ -778,6 +778,44 @@ async def test_forms_export_the_families_whose_channels_can_be_probed(db, master
     assert forms["channel_probe_families"] == ["openai_chat"]
 
 
+async def test_forms_export_probe_families_and_provider_slots(db, master_key: str) -> None:
+    """行级「测试」按钮按 ``probe_families`` 渲染；生图 / 生视频的槽位选择器按 ``provider_slots`` 渲染。"""
+    from app.gateway.model_config import materialize, schemas
+    from app.gateway.model_config.adapters import probing
+    from app.gateway.video_gen.config import VideoGenConfig
+    from app.gateway.video_gen.providers import registry
+
+    with _client() as client:
+        forms = client.get("/api/admin/model-config/forms").json()
+    assert forms["probe_families"] == sorted({*probing.PROBED_FAMILIES, "openai_chat"})
+    assert len(forms["probe_families"]) == 12, "对话 + 11 个工具类协议族"
+    assert forms["channel_probe_families"] == ["openai_chat"], "渠道级探活口径不变"
+
+    slots = forms["provider_slots"]
+    assert [item["id"] for item in slots["image"]] == list(schemas.IMAGE_PROVIDER_SLOTS)
+    assert [item["id"] for item in slots["video"]] == list(schemas.VIDEO_PROVIDER_SLOTS)
+    labels = {"image": registry._IMAGE_PROVIDER_LABELS, "video": registry._VIDEO_PROVIDER_LABELS}
+    vendors = {"ark_api_key": "ark", "qihu_api_key": "qihu", "dashscope_api_key": "dashscope"}
+    for capability, items in slots.items():
+        for item in items:
+            credential, endpoint, model = materialize.SLOT_FIELDS[item["id"]]
+            hardcoded = materialize._HARDCODED_MODELS.get(item["id"])
+            editable = model is not None and hardcoded is None
+            assert item["label"] == labels[capability][item["id"]]
+            assert item["credential_field"] == credential
+            assert item["vendor"] == vendors[credential]
+            assert item["uses_endpoint"] is (endpoint is not None)
+            assert item["model_editable"] is editable
+            assert item["fixed_model"] == hardcoded
+            assert item["default_model"] == (VideoGenConfig.model_fields[model].default if editable else None)
+    by_id = {item["id"]: item for item in slots["image"]}
+    assert by_id["dashscope"]["uses_endpoint"] is False and by_id["dashscope"]["model_editable"] is False
+    for slot in ("gpt-image-2", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst"):
+        assert by_id[slot]["model_editable"] is False and by_id[slot]["fixed_model"]
+    editable_items = [item for items in slots.values() for item in items if item["model_editable"]]
+    assert len(editable_items) == 6 and all(item["default_model"] for item in editable_items)
+
+
 async def test_registry_summary_reports_unpriced_and_source(db) -> None:
     with _client() as client:
         _binding(client, _channel(client)["id"], "m-a")
