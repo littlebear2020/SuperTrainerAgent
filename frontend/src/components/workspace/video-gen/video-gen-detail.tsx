@@ -322,10 +322,15 @@ export function VideoGenDetailPage() {
     audioGenerating || task?.status === "draft",
     task?.status === "failed",
     // 轮询条件：本地有 pending regen，或分镜里任一帧仍在 running（他标签页已 running / 运行中刷新页面——
-    // 也是 D11 可接回的帧）；缓存在 refetchInterval 回调里惰性读（不在 render 期快照）。
+    // 也是 D11 可接回的帧），或批量重生配音在途；缓存在 refetchInterval 回调里惰性读（不在 render 期快照）。
     // 本地 5 分钟超时只停转圈不停轮询——服务端 10min 折算保证它一定会离开 running，终态到达仍提示一次。
     // 超时后保留的跟踪项在批量配音进行中也继续轮询：那一帧多半还排在队列里、帧上没有 running，而逐帧
     // running 之间的空档会让 hasRunningRegen 短暂为 false，那时停了轮询就再也读不到它的终态
+    // N-1（2026-12-10 Trae 第 2 轮）：批量标志单独维持轮询，不再门在「本页有跟踪项」上——批量配音不是
+    // 本页的逐帧 op（刻意不跟踪），后端清标志又要等 concat + LLM 分段 + 写 SRT 跑完（帧的 done 早在
+    // 循环里就写了）；门在跟踪项上时最后一次回读必然是 true，此后没有任何东西再失效分镜（音频设置区
+    // 发起的 recompose 在 _regen_inflight 释放前必吃 409 → onError 不失效），标志就停在 true，
+    // 「上传替换」与 D11 接回腿锁死到切窗口 / 刷新。
     () => {
       const cached = qc.getQueryData<StoryboardData>([
         STORYBOARD_KEY,
@@ -333,8 +338,7 @@ export function VideoGenDetailPage() {
       ]);
       return (
         regenPending.size > 0 ||
-        (cached?.audio_regen_running === true &&
-          regenOpsRef.current.size > 0) ||
+        cached?.audio_regen_running === true ||
         hasRunningRegen(cached)
       );
     },

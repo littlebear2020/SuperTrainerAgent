@@ -884,7 +884,13 @@ export function RemotionCourseStoryboard({ taskId }: { taskId: string }) {
   // 轮询的实时字段（PR1 后端已在 GET storyboard 合并 audio_regen_running）。
   const batchAudioRunning = storyboard?.audio_regen_running === true;
   /**
-   * 轮询条件（thunk）：本页在等的重生、批量配音期间仍保留的跟踪项、或分镜里有帧 running 时为真。
+   * 轮询条件（thunk）：本页在等的重生、批量配音期间仍保留的跟踪项、分镜里有帧 running、
+   * 或批量重生配音在途时为真。
+   *
+   * N-1（2026-12-10 Trae 第 2 轮）：批量标志单独维持轮询，不再门在「本页有跟踪项」上——批量配音
+   * 不是本页的逐帧 op（刻意不跟踪），后端清标志又要等 concat + LLM 分段 + 写 SRT 跑完（帧的 done
+   * 早在循环里就写了）；门在跟踪项上时最后一次回读必然是 true，此后没有任何东西再失效分镜，
+   * 本页的 batchAudioRunning 就停在 true。
    *
    * 注：React Query 在 render 期同步求值 refetchInterval（见上方 usePreviewTracker 处的 TDZ 注），
    * 所以只能读声明在轮询之前的绑定——批量配音标志从查询缓存里读（与 hasRunningRegen 同一个缓存对象，
@@ -894,7 +900,7 @@ export function RemotionCourseStoryboard({ taskId }: { taskId: string }) {
     const cached = qc.getQueryData<StoryboardData>([STORYBOARD_KEY, taskId]);
     return (
       regenPending.size > 0 ||
-      (cached?.audio_regen_running === true && regenOpsRef.current.size > 0) ||
+      cached?.audio_regen_running === true ||
       hasRunningRegen(cached)
     );
   }

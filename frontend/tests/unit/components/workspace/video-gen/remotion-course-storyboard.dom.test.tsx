@@ -1139,7 +1139,34 @@ describe("RemotionCourseStoryboard", () => {
     await renderStoryboard();
     expect(toast.success).toHaveBeenCalledTimes(1);
     expect(toast.success).toHaveBeenCalledWith("帧 1 画面已更新");
-    // 结案后跟踪项已删：批量标志仍在，但本页没有要跟的了
+    // 结案后跟踪项已删：批量标志仍在（后端还在 concat / LLM 分段 / 写 SRT）→ 继续轮询到标志转 false（N-1）
+    expect(pollNow()()).toBe(true);
+    h.cache[JSON.stringify(["videoStoryboard", "t1"])] = {
+      ...h.storyboard.data!,
+      audio_regen_running: false,
+    };
+    expect(pollNow()()).toBe(false);
+  });
+
+  it("N-1 批量配音标志单独维持轮询：无跟踪项、无 running 帧时仍轮询到标志转 false（否则本页 batchAudioRunning 停在 true）", async () => {
+    setStatus("ready");
+    setFrames([idFrame(0, AI_IMG)], {
+      status: "ready",
+      audio_regen_running: true,
+    });
+    await renderStoryboard();
+    const pollNow = () => h.pollArgs[3] as () => boolean;
+    const key = JSON.stringify(["videoStoryboard", "t1"]);
+    // 全帧已结案、本页没有跟踪项：只剩标志在维持轮询（后端清标志前本页读不到 false）
+    h.cache[key] = {
+      frames: [{ index: 0, regen_state: "done" }],
+      audio_regen_running: true,
+    };
+    expect(pollNow()()).toBe(true);
+    h.cache[key] = {
+      frames: [{ index: 0, regen_state: "done" }],
+      audio_regen_running: false,
+    };
     expect(pollNow()()).toBe(false);
   });
 
