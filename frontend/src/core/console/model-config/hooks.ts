@@ -106,9 +106,11 @@ export function useCapabilityBindings(
  * 渠道的上游模型列表：向导里点了「获取模型列表」才发请求，按 `channelId` 缓存。
  *
  * 失败不重试——拉不到就退回手动填模型 id，连点重试只会把上游打成 429。
- * 缓存键刻意放在 `model-config` 命名空间**之外**：写库（建绑定、改渠道）不该让
- * 「上游声明了哪些模型」这份名单失效——向导保存后若还停在部分失败的结果页，
- * 列表被重拉会把上游再打一次，拉失败还会把已经选好的列表换成报错。
+ * 缓存键刻意放在 `model-config` 命名空间**之外**：绑定侧的写入不该让「上游声明了哪些
+ * 模型」这份名单失效——向导保存后若还停在部分失败的结果页，列表被重拉会把上游再打一次，
+ * 拉失败还会把已经选好的列表换成报错。
+ * 渠道侧的写入（改端点、增删换密钥）另走定向失效（见 `useWrite` 的 `staleChannelModels`）：
+ * 换了上游还拿旧名单给管理员选，等于让他配出一个上游根本没有的模型。
  */
 export function useChannelModels(channelId: string | null, enabled: boolean) {
   const scope = useModelConfigScope();
@@ -159,15 +161,30 @@ export function useModelConfigAudit(enabled: boolean, limit = 20) {
 /** 写入统一出口：成功后失效整个 model-config 命名空间。返回类型跟着 writer 走，调用点不用断言。 */
 function useWrite<TVariables, TResult>(
   writer: (variables: TVariables) => Promise<TResult>,
+  /**
+   * 这次写入让哪个渠道的「上游模型列表」过期（改端点、增删换密钥）——命中就定向失效那份
+   * 名单。绑定侧的写入不传：名单与绑定无关，重拉只会白打一次上游。
+   */
+  staleChannelModels?: (variables: TVariables) => string,
 ) {
   const scope = useModelConfigScope();
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: writer,
-    onSuccess: () => {
+    onSuccess: (_result, variables) => {
       void queryClient.invalidateQueries({
         queryKey: ["console", scope, ROOT],
       });
+      if (staleChannelModels) {
+        void queryClient.invalidateQueries({
+          queryKey: [
+            "console",
+            scope,
+            "channel-models",
+            staleChannelModels(variables),
+          ],
+        });
+      }
     },
   });
 }
@@ -177,8 +194,10 @@ function useWrite<TVariables, TResult>(
 export const useCreateModelChannel = () =>
   useWrite((body: ModelChannelCreateBody) => createModelChannel(body));
 export const usePatchModelChannel = () =>
-  useWrite((vars: { channelId: string; body: ModelChannelPatchBody }) =>
-    patchModelChannel(vars.channelId, vars.body),
+  useWrite(
+    (vars: { channelId: string; body: ModelChannelPatchBody }) =>
+      patchModelChannel(vars.channelId, vars.body),
+    (vars) => vars.channelId,
   );
 /** `confirmFallback` = 确认停用并清掉指向其下绑定的回退设置（首撞 409 `fallback_in_use` 后重发）。 */
 export const useDisableModelChannel = () =>
@@ -187,8 +206,10 @@ export const useDisableModelChannel = () =>
       disableModelChannel(vars.channelId, vars.version, vars.confirmFallback),
   );
 export const useAddModelChannelCredential = () =>
-  useWrite((vars: { channelId: string; body: ModelCredentialCreateBody }) =>
-    addModelChannelCredential(vars.channelId, vars.body),
+  useWrite(
+    (vars: { channelId: string; body: ModelCredentialCreateBody }) =>
+      addModelChannelCredential(vars.channelId, vars.body),
+    (vars) => vars.channelId,
   );
 export const usePatchModelChannelCredential = () =>
   useWrite(
@@ -198,6 +219,7 @@ export const usePatchModelChannelCredential = () =>
       body: ModelCredentialPatchBody;
     }) =>
       patchModelChannelCredential(vars.channelId, vars.credentialId, vars.body),
+    (vars) => vars.channelId,
   );
 export const useDeleteModelChannelCredential = () =>
   useWrite(
@@ -207,6 +229,7 @@ export const useDeleteModelChannelCredential = () =>
         vars.credentialId,
         vars.version,
       ),
+    (vars) => vars.channelId,
   );
 export const useProbeModelChannel = () =>
   useWrite((channelId: string) => probeModelChannel(channelId));
