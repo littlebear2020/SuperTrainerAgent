@@ -1357,7 +1357,40 @@ describe("详情页单帧重生：按帧 id + op 结案（帧身份计划 §3.5 
     expect(h.toastSuccess).toHaveBeenCalledTimes(1);
     expect(h.toastSuccess).toHaveBeenCalledWith(UPDATED_TEXT);
     expect(h.toastWarning).toHaveBeenCalledTimes(1);
-    // 结案后：批量标志仍在，但没有跟踪项、分镜里也没有 running 帧 → 停轮询
+    // 结案后：没有跟踪项、分镜里也没有 running 帧，但批量标志仍为 true（后端还在 concat / LLM 分段 / 写 SRT）
+    // → 继续轮询，直到标志转 false（N-1）
+    const settled = h.storyboardReads;
+    await advance(9000);
+    expect(h.storyboardReads).toBeGreaterThan(settled);
+    setServerBatchAudio(false);
+    await advance(3000);
+    const cleared = h.storyboardReads;
+    await advance(9000);
+    expect(h.storyboardReads).toBe(cleared);
+  });
+
+  it("N-1 批量配音在途、全帧已结案（无跟踪项、无 running 帧）：标志未清前继续轮询；标志转 false 后 batchAudioRunning 恢复并停轮询", async () => {
+    // 后端把帧的 done 写在循环里，audio_regen_running 要等 concat + LLM 分段 + 写 SRT 跑完才清。
+    // 轮询条件若把标志门在「本页有跟踪项」上，最后一次回读必然读到 true，此后没有任何东西再失效分镜
+    //（音频设置区发起的 recompose 在 _regen_inflight 释放前必吃 409 → onError 不失效）
+    // → 「上传替换」与 D11 接回腿锁死到切窗口 / 刷新。
+    h.taskQuery.data = {
+      ...readyTask,
+      payload: { audio_regen_running: true },
+    };
+    setServerBatchAudio(true);
+    await mount();
+    await selectFrame(0);
+
+    expect(h.panelProps?.batchAudioRunning).toBe(true);
+    const reads = h.storyboardReads;
+    await advance(9000);
+    expect(h.storyboardReads).toBeGreaterThan(reads);
+
+    // 后端清标志：下一次轮询读到 false → 恢复，且不再空转
+    setServerBatchAudio(false);
+    await advance(3000);
+    expect(h.panelProps?.batchAudioRunning).toBe(false);
     const settled = h.storyboardReads;
     await advance(9000);
     expect(h.storyboardReads).toBe(settled);

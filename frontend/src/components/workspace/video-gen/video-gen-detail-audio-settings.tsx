@@ -145,6 +145,7 @@ export function AudioSettingsSection({
 
   // F1：全部帧 regen_state 到达本次批量之后的终态（regen_state_at 时间戳判代，
   // 防复用上一次单帧重生的旧 done）→ 全成功自动 recompose；部分失败不自动（决策 2）。
+  // 全成功时还要等后端的 audio_regen_running 转 false 才发起（见下方 N-1 注）。
   useEffect(() => {
     if (!regenWatch) return;
     const frames = storyboard.frames ?? [];
@@ -162,7 +163,14 @@ export function AudioSettingsSection({
       if (state === "done") done += 1;
       else failed += 1;
     }
-    if (done + failed >= regenWatch.frames.length) {
+    // N-1（2026-12-10 Trae 第 2 轮）：全帧结案 ≠ 后台任务结束——后端还要 concat + LLM 分段 + 写 SRT，
+    // 期间 _regen_inflight 未释放，此刻发起 recompose 必吃 409（「有帧正在重新生成…」），onError 不失效
+    // 分镜，详情页的标志恢复也就没了着落。标志仍为 true 就继续等；部分失败的收尾不受影响（不发
+    // recompose），12 分钟看门狗照常兜底。
+    if (
+      done + failed >= regenWatch.frames.length &&
+      (failed > 0 || storyboard.audio_regen_running !== true)
+    ) {
       setRegenWatch(null);
       if (failed > 0) {
         toast.error(

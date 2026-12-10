@@ -77,17 +77,44 @@ function makeStoryboard(cfg: Record<string, unknown> = {}): StoryboardData {
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
+let qcRef: QueryClient | null = null;
 
 function render(el: ReactElement) {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
-  const qc = new QueryClient({
+  qcRef = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   act(() => {
-    root!.render(<QueryClientProvider client={qc}>{el}</QueryClientProvider>);
+    root!.render(
+      <QueryClientProvider client={qcRef!}>{el}</QueryClientProvider>,
+    );
   });
+}
+
+/** 同一棵树上换 props 再渲染（父组件轮询回读后的新分镜经 props 传进来）。 */
+function rerender(el: ReactElement) {
+  act(() => {
+    root!.render(
+      <QueryClientProvider client={qcRef!}>{el}</QueryClientProvider>,
+    );
+  });
+}
+
+/** 全帧已到本次批量的终态（regen_state_at 晚于判代基线），任务级标志由参数给。 */
+function settledStoryboard(audioRegenRunning: boolean): StoryboardData {
+  const frames = [0, 1].map((index) => ({
+    index,
+    narration: index === 0 ? "a" : "b",
+    regen_state: "done",
+    regen_state_at: "2026-12-10T00:00:00.000000+00:00",
+  }));
+  return {
+    ...makeStoryboard(),
+    audio_regen_running: audioRegenRunning,
+    frames,
+  } as unknown as StoryboardData;
 }
 
 function q(sel: string): HTMLElement {
@@ -320,6 +347,53 @@ describe("T9 保存后三选弹层（F1）", () => {
     expect(q('[data-testid="audio-regen-progress"]').textContent).toContain(
       "2 帧",
     );
+  });
+});
+
+describe("F1 watcher 收尾：等后端清 audio_regen_running 再自动 recompose（N-1）", () => {
+  it("全帧已结案但标志仍为 true：不发起 recompose（后端 _regen_inflight 未释放必 409）；标志转 false 后才发一次", async () => {
+    const section = (sb: StoryboardData) => (
+      <AudioSettingsSection taskId="vg_1" storyboard={sb} taskStatus="ready" />
+    );
+    render(section(makeStoryboard()));
+    await expand();
+    setSelect(
+      '[data-testid="voice-select"]',
+      "doubao:zh_male_m191_uranus_bigtts",
+    );
+    saveAndResolve();
+    const btn = document.body.querySelector(
+      '[data-testid="regen-all-audio-btn"]',
+    );
+    if (!btn) throw new Error("regen-all-audio-btn not in body portal");
+    act(() => {
+      (btn as HTMLElement).click();
+    });
+    act(() => {
+      h.regenAllMut.mutate.mock.calls.at(-1)![1]?.onSuccess?.({
+        status: "started",
+        frames: [0, 1],
+      });
+    });
+    expect(q('[data-testid="audio-regen-progress"]')).toBeTruthy();
+
+    // 全帧 done，但后端还在 concat / LLM 分段 / 写 SRT：标志仍为 true、_regen_inflight 未释放
+    rerender(section(settledStoryboard(true)));
+    expect(h.recomposeMut.mutate).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalledWith(
+      "全部配音已重生，正在自动重新合成…",
+    );
+    expect(q('[data-testid="audio-regen-progress"]')).toBeTruthy(); // 仍在监看
+
+    // 后端清标志：才发一次，进度行收掉
+    rerender(section(settledStoryboard(false)));
+    expect(h.recomposeMut.mutate).toHaveBeenCalledTimes(1);
+    expect(toast.success).toHaveBeenCalledWith(
+      "全部配音已重生，正在自动重新合成…",
+    );
+    expect(
+      container!.querySelector('[data-testid="audio-regen-progress"]'),
+    ).toBeNull();
   });
 });
 
