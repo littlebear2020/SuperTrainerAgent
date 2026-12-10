@@ -23,6 +23,7 @@ import {
   disableCapabilityBinding,
   disableModelChannel,
   fetchCapabilityBindings,
+  fetchChannelModels,
   fetchModelChannels,
   fetchModelConfigAudit,
   fetchModelConfigForms,
@@ -80,6 +81,52 @@ describe("读接口", () => {
     fetchMock.mockImplementation(async () => ok({}));
     await fetchModelConfigAudit();
     expect(lastCall().url).toBe("/api/admin/model-config/audit");
+  });
+
+  it("渠道模型列表：只读 GET，id 编码，原样带回上游声明的 id", async () => {
+    fetchMock.mockResolvedValueOnce(
+      ok({
+        models: ["a", "b"],
+        endpoint: "https://api.example/v1/models",
+        duration_ms: 12,
+        truncated: false,
+      }),
+    );
+    await expect(fetchChannelModels("c/1")).resolves.toEqual({
+      models: ["a", "b"],
+      endpoint: "https://api.example/v1/models",
+      duration_ms: 12,
+      truncated: false,
+    });
+    const call = lastCall();
+    expect(call.url).toBe("/api/admin/model-channels/c%2F1/models");
+    // 只读：没有方法就没有 CSRF 头，也不会带请求体
+    expect(call.init?.method).toBeUndefined();
+    expect(call.init?.body).toBeUndefined();
+  });
+
+  it("渠道模型列表失败走同一套错误契约（502 models_list_failed）", async () => {
+    fetchMock.mockResolvedValueOnce(
+      ok(
+        {
+          detail: {
+            code: "models_list_failed",
+            message: "鉴权失败（HTTP 401）",
+            details: null,
+          },
+        },
+        502,
+      ),
+    );
+    const error = (await fetchChannelModels("c1").catch(
+      (e: unknown) => e,
+    )) as ModelConfigApiError;
+    expect(error).toBeInstanceOf(ModelConfigApiError);
+    expect(error).toMatchObject({
+      status: 502,
+      code: "models_list_failed",
+      message: "鉴权失败（HTTP 401）",
+    });
   });
 });
 

@@ -267,13 +267,13 @@
 
 ### 批次 2 —— 「模型」页与向导（commit 2）
 
-- [ ] `frontend/tests/unit/core/console/model-config-api.test.ts` 补 `fetchChannelModels`（URL、方法、错误映射）；`fetchModelConfigAudit({channelId})` 的断言已有（`/model-config/audit?limit=20&channel_id=c1`），只确认不回归；`useChannelProbe` 的筛选（取最新一条 `action === "probe"`）在卡片用例里覆盖。
-- [ ] `frontend/src/core/console/model-config/{types,api,hooks}.ts`：`ModelConfigChannelModels` 类型（含 `truncated`）、`fetchChannelModels(channelId)`、`useChannelModels(channelId, enabled)`、`useChannelProbe(channelId)`（`limit: 50` + 客户端筛 `action === "probe"`）；`useCapabilityBindings` 的 `capability` 放宽为 `ModelConfigCapability | null | undefined`（`undefined` = 查全部，key 用 `capability ?? "all"`；`null` 维持「不查」，`enabled: enabled && capability !== null`），现有调用方行为不变。
-- [ ] `frontend/tests/unit/components/workspace/console/console-models-panel.dom.test.tsx`（新）：空态；卡片渲染（厂商 / 端点 / 密钥末四位 / 探活状态与延迟 / 失败原因；非对话协议族不显示账号级探活）；展开区按能力分组、行徽标（未验证 / 重启后生效 / 未定价 / 第 N 位 / 已上架）与行操作（测试按钮只在 `probe_families` 内显示；费用确认；设为默认确认；停用被拒显示后端原话）；账号停用时「添加模型」置灰。
-- [ ] `console-models-panel.tsx`（新）实现 §4.2。
-- [ ] `frontend/tests/unit/components/workspace/console/console-add-model-dialog.dom.test.tsx`（新）：步骤 ① 校验（端点必填、密钥必填、无主密钥时切到环境变量名、渠道名冲突自动加后缀、密钥保存失败后的「重试 / 停用这个账号」）；步骤 ②（拉列表成功 → 多选；已占用的 id 标「已添加」并禁选；手动 id 不在列表的黄字；`model_is_label` 不显示模型输入而 360 智搜 / 360 网页分析显示；生图 / 生视频必填 `provider`、已占用槽位置灰、槽位按厂商分组且与账号预设不符的置灰、写死模型的槽位输入框只读、可编辑槽位预填 `default_model`、通义万相槽位提示端点不生效；语音合成上架开关默认关；对话默认三档全勾）；保存序列（对话：停用建出 → 渠道探活 → 通过才启用；`model_taken` 标失败不重试；探活失败保持停用并给重试；冷却自动重试一次；非对话：直接启用 + 「未验证」+「重启后生效」/「第 N 位」提示）；在途置灰防重复；部分失败汇总与「重试失败项」去重。
-- [ ] `console-add-model-dialog.tsx`（新）实现 §4.3。
-- [ ] 两份 locale 补 `console` 新键；`pnpm check` + `pnpm test` 绿。
+- [x] `frontend/tests/unit/core/console/model-config-api.test.ts` 补 `fetchChannelModels`（URL、方法、错误映射）；`fetchModelConfigAudit({channelId})` 的断言已有（`/model-config/audit?limit=20&channel_id=c1`），只确认不回归；`useChannelProbe` 的筛选（取最新一条 `action === "probe"`）在卡片用例里覆盖。
+- [x] `frontend/src/core/console/model-config/{types,api,hooks}.ts`：`ModelConfigChannelModels` 类型（含 `truncated`）、`fetchChannelModels(channelId)`、`useChannelModels(channelId, enabled)`、`useChannelProbe(channelId)`（`limit: 50` + 客户端筛 `action === "probe"`）；`useCapabilityBindings` 的 `capability` 放宽为 `ModelConfigCapability | null | undefined`（`undefined` = 查全部，key 用 `capability ?? "all"`；`null` 维持「不查」，`enabled: enabled && capability !== null`），现有调用方行为不变。
+- [x] `frontend/tests/unit/components/workspace/console/console-models-panel.dom.test.tsx`（新）：空态；卡片渲染（厂商 / 端点 / 密钥末四位 / 探活状态与延迟 / 失败原因；非对话协议族不显示账号级探活）；展开区按能力分组、行徽标（未验证 / 重启后生效 / 未定价 / 第 N 位 / 已上架）与行操作（测试按钮只在 `probe_families` 内显示；费用确认；设为默认确认；停用被拒显示后端原话）；账号停用时「添加模型」置灰。
+- [x] `console-models-panel.tsx`（新）实现 §4.2。
+- [x] `frontend/tests/unit/components/workspace/console/console-add-model-dialog.dom.test.tsx`（新）：步骤 ① 校验（端点必填、密钥必填、无主密钥时切到环境变量名、渠道名冲突自动加后缀、密钥保存失败后的「重试 / 停用这个账号」）；步骤 ②（拉列表成功 → 多选；已占用的 id 标「已添加」并禁选；手动 id 不在列表的黄字；`model_is_label` 不显示模型输入而 360 智搜 / 360 网页分析显示；生图 / 生视频必填 `provider`、已占用槽位置灰、槽位按厂商分组且与账号预设不符的置灰、写死模型的槽位输入框只读、可编辑槽位预填 `default_model`、通义万相槽位提示端点不生效；语音合成上架开关默认关；对话默认三档全勾）；保存序列（对话：停用建出 → 渠道探活 → 通过才启用；`model_taken` 标失败不重试；探活失败保持停用并给重试；冷却自动重试一次；非对话：直接启用 + 「未验证」+「重启后生效」/「第 N 位」提示）；在途置灰防重复；部分失败汇总与「重试失败项」去重。
+- [x] `console-add-model-dialog.tsx`（新）实现 §4.3。
+- [x] 两份 locale 补 `console` 新键；`pnpm check` + `pnpm test` 绿。
 
 ### 批次 3 —— 控制台页签（commit 3）
 

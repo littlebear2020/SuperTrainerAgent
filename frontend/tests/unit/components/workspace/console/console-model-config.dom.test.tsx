@@ -209,6 +209,8 @@ const FORMS: ModelConfigForms = {
       restart_required: false,
       params_schema: LLM_SCHEMA,
       declared_fields: ["use", "modes"],
+      model_is_label: false,
+      unmetered: false,
     },
     {
       capability: "image",
@@ -219,6 +221,8 @@ const FORMS: ModelConfigForms = {
       restart_required: true,
       params_schema: IMAGE_SCHEMA,
       declared_fields: ["provider"],
+      model_is_label: false,
+      unmetered: false,
     },
   ],
   auth_styles: ["bearer", "raw", "header", "none"],
@@ -226,6 +230,8 @@ const FORMS: ModelConfigForms = {
   credential_sources: ["env", "encrypted"],
   skill_export_env_names: ["QIHU_API_KEY"],
   channel_probe_families: ["openai_chat"],
+  probe_families: ["openai_chat"],
+  provider_slots: { image: [], video: [] },
   master_key_configured: true,
 };
 
@@ -2738,6 +2744,8 @@ describe("model-config panels", () => {
           properties: {},
         },
         declared_fields: [],
+        model_is_label: false,
+        unmetered: false,
       },
     ],
   };
@@ -2977,6 +2985,8 @@ describe("model-config panels", () => {
           properties: {},
         },
         declared_fields: [],
+        model_is_label: false,
+        unmetered: false,
       },
     ],
   };

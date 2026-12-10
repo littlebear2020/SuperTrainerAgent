@@ -405,6 +405,8 @@ const FORMS: ModelConfigForms = {
   credential_sources: ["env", "encrypted"],
   skill_export_env_names: ["QIHU_API_KEY"],
   channel_probe_families: ["openai_chat"],
+  probe_families: ["openai_chat"],
+  provider_slots: { image: [], video: [] },
   master_key_configured: true,
   combos: [
     {
@@ -416,6 +418,8 @@ const FORMS: ModelConfigForms = {
       restart_required: false,
       params_schema: LLM_SCHEMA,
       declared_fields: [],
+      model_is_label: false,
+      unmetered: false,
     },
     {
       capability: "tts",
@@ -426,6 +430,8 @@ const FORMS: ModelConfigForms = {
       restart_required: false,
       params_schema: TTS_SCHEMA,
       declared_fields: [],
+      model_is_label: false,
+      unmetered: false,
     },
   ],
 };
