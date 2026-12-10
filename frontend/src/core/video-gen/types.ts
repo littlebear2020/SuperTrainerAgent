@@ -231,6 +231,9 @@ export interface StoryboardData {
   total_duration: number;
   audio_ready?: boolean;
   audio_error?: string;
+  /** M9（2026-12-09 复核批）：批量重生配音在途——GET storyboard 由后端从 task payload 合并（恒为 bool）。
+   * 课程分镜页读这个实时字段（task 查询拿到一次即 enabled:false，payload 里的标志被冻结）。 */
+  audio_regen_running?: boolean;
   /** Plan A（2026-10-18）：同轮次失败阶段（tts|concat|subtitle|merge） */
   audio_error_stage?: string;
   /** Plan B（2026-10-19）：成功降级提示——只由「实际音色已归位」sidecar 记录生成；

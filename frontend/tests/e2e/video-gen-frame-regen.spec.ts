@@ -728,7 +728,7 @@ test("服务端已受理但响应丢失：自动重试用同一个 key 重发，
 /** 从页面上下文直接调 mock 接口（不经过 UI）：与 otherTabRegen 走同一条 page.route。 */
 async function callApi(
   page: Page,
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "PUT",
   path: string,
   init: { headers?: Record<string, string>; body?: unknown } = {},
 ) {
@@ -1100,6 +1100,357 @@ test("批量重生配音进行中（他处发起、audio_regen_running）：逐�
   await expect(page.getByText("画面已更新")).toHaveCount(0);
   await expect(page.getByText("配音已更新")).toHaveCount(0);
   await expect(page.getByText("重新生成完成")).toHaveCount(0);
+});
+
+// ── 2026-12-09 帧身份复核批 Task 3.4：mock 与后端同口径（模式不同不得「加入」/ running 也算未解决 / 批量 D8 登记）──
+
+test("批量重生配音在途（/regenerate-audio 登记的 D8 轮次：round 为 null、mode 为 audio_only）：同模式请求 already_running；点「重生画面」→ 409 提示，不出现「配音已更新」", async ({
+  page,
+}) => {
+  const mock = mockVideoAPI(page);
+  seedReadyTask(mock);
+  const targetId = seedStoryboard(mock, "ai_image", [frame(0), frame(1)]);
+  await openDetail(page);
+  await clickFrame(page);
+
+  // 他处发起批量重生配音：mock 与后端同口径——全部帧一次性登记，登记时还没开轮
+  expect(
+    await callApi(page, "POST", `/api/video/tasks/${TASK_ID}/regenerate-audio`),
+  ).toEqual({ status: 200, json: { status: "started", frames: [0, 1] } });
+  // D8 形状：批量在途时同模式（audio_only）请求 → already_running，带该帧的批量 op_id、round 为 null
+  const joined = await callApi(
+    page,
+    "POST",
+    `/api/video/tasks/${TASK_ID}/frames/${FRAME}/regenerate`,
+    {
+      headers: {
+        "Content-Type": "application/json",
+        "Idempotency-Key": "join-batch-op",
+      },
+      body: { mode: "audio_only" },
+    },
+  );
+  expect(joined.status).toBe(202);
+  expect(joined.json).toMatchObject({
+    status: "already_running",
+    round: null,
+    started_at: null,
+    mode: "audio_only",
+  });
+  expect(joined.json).not.toMatchObject({ op_id: "join-batch-op" });
+
+  // M2：批量在途时点「重生画面」（visual_only）→ 409，不得「加入」在途那一轮（修前 mock 回 202 already_running）
+  await page.getByTestId("frame-regen-visual").click();
+  await expect(
+    page.getByText(
+      "重新生成失败：该镜正在以另一种模式重新生成，请等待完成后再操作",
+    ),
+  ).toBeVisible({ timeout: 5_000 });
+  await expect(
+    page.getByText(`第 ${FRAME_LABEL} 帧正在重新生成，等待完成`),
+  ).toHaveCount(0);
+  await expect(page.getByText("配音已更新")).toHaveCount(0);
+  await expect(page.getByText(ACCEPTED)).toHaveCount(0);
+  // 同步 409：点击当场释放（不进在途转圈）；服务端没有为这次点击开轮（最后一条 202 仍是上面那次「加入」）
+  await expect(page.getByTestId("frame-regen-visual")).toBeEnabled();
+  expect(mock.frameRegenRequests.at(-1)).toMatchObject({
+    frameId: targetId,
+    mode: "visual_only",
+  });
+  expect(mock.frameRegenResponses.at(-1)).toMatchObject({
+    status: "already_running",
+    round: null,
+  });
+});
+
+test("在途帧保留着未覆盖的失败阶段（regen_state 为 running + regen_failed_stage）：不覆盖该阶段的请求 409、不开新轮；覆盖的模式照常开轮", async ({
+  page,
+}) => {
+  const mock = mockVideoAPI(page);
+  seedReadyTask(mock);
+  // 覆盖操作运行中旧错误原样保留：上一轮画面失败（stage = visual），本轮 visual_only 在途（夹具播种、没有在途登记）
+  mock.upsertStoryboard(
+    TASK_ID,
+    storyboardFor("ai_image", [
+      frame(0),
+      frame(1, {
+        regen_state: "running",
+        regen_state_at: new Date().toISOString(),
+        regen_op_id: "elsewhere-visual",
+        regen_round: 2,
+        regen_mode: "visual_only",
+        regen_error: `第 ${FRAME_LABEL} 镜画面重生失败：provider down`,
+        regen_failed_stage: "visual",
+        visual_committed: false,
+      }),
+    ]),
+  );
+  await page.route("**/mock-self-check", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: "<!doctype html><title>mock</title>",
+    }),
+  );
+  await page.goto("/mock-self-check");
+  const regenPath = `/api/video/tasks/${TASK_ID}/frames/${FRAME}/regenerate`;
+  // audio_only 不覆盖 visual → 409（与后端 frame_unresolved_regen_stage 同口径：running 也算未解决；修前 mock 回 202）
+  expect(
+    await callApi(page, "POST", regenPath, {
+      headers: {
+        "Content-Type": "application/json",
+        "Idempotency-Key": "audio-only-op",
+      },
+      body: { mode: "audio_only" },
+    }),
+  ).toEqual({
+    status: 409,
+    json: {
+      detail: `第 ${FRAME_LABEL} 镜画面重生失败未解决，请先重试画面或放弃重生、沿用旧画面`,
+    },
+  });
+  // 被拒的请求不改服务端状态：帧上仍是那一轮（op / round / mode 原样）
+  const afterReject = await callApi(
+    page,
+    "GET",
+    `/api/video/tasks/${TASK_ID}/storyboard`,
+  );
+  expect(
+    (afterReject.json as { frames: Array<Record<string, unknown>> }).frames[
+      FRAME
+    ],
+  ).toMatchObject({
+    regen_state: "running",
+    regen_op_id: "elsewhere-visual",
+    regen_round: 2,
+    regen_mode: "visual_only",
+  });
+  // 覆盖该阶段的模式照常开轮（第 3 轮）
+  const covering = await callApi(page, "POST", regenPath, {
+    headers: {
+      "Content-Type": "application/json",
+      "Idempotency-Key": "cover-visual-op",
+    },
+    body: { mode: "visual_only" },
+  });
+  expect(covering.status).toBe(202);
+  expect(covering.json).toMatchObject({
+    status: "started",
+    op_id: "cover-visual-op",
+    round: 3,
+    mode: "visual_only",
+  });
+});
+
+test("mock 自证：/preview-all 与 /regenerate-audio 的批量登记（D8）、守卫与 audio_regen_running 合并与后端同口径", async ({
+  page,
+}) => {
+  const mock = mockVideoAPI(page);
+  test.setTimeout(90_000);
+  seedReadyTask(mock);
+  // 目标任务的帧都没有画面（待生成预览）
+  mock.upsertStoryboard(
+    TASK_ID,
+    storyboardFor("ai_image", [
+      frame(0, { visual_url: null, local_visual_path: null }),
+      frame(1, { visual_url: null, local_visual_path: null }),
+    ]),
+  );
+  // 草稿任务（已有画面）与空分镜任务：只用来钉入口守卫
+  const DRAFT_ID = "vg_regen_e2e_draft";
+  const EMPTY_ID = "vg_regen_e2e_empty";
+  mock.seedTask({ id: DRAFT_ID, status: "draft", task_type: "ai_image" });
+  mock.upsertStoryboard(DRAFT_ID, storyboardFor("ai_image", [frame(0)]));
+  mock.seedTask({ id: EMPTY_ID, status: "ready", task_type: "ai_image" });
+  mock.upsertStoryboard(EMPTY_ID, {
+    ...storyboardFor("ai_image", []),
+    frames: [],
+  });
+  await page.route("**/mock-self-check", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: "<!doctype html><title>mock</title>",
+    }),
+  );
+  await page.goto("/mock-self-check");
+  const taskPath = `/api/video/tasks/${TASK_ID}`;
+
+  // 入口守卫：草稿任务不得批量重生配音；没有待生成帧 → already_done；空分镜 → 400
+  expect(
+    await callApi(
+      page,
+      "POST",
+      `/api/video/tasks/${DRAFT_ID}/regenerate-audio`,
+    ),
+  ).toEqual({
+    status: 409,
+    json: { detail: "仅已完成或失败的任务可批量重生配音（当前状态：draft）" },
+  });
+  expect(
+    await callApi(page, "POST", `/api/video/tasks/${DRAFT_ID}/preview-all`),
+  ).toEqual({ status: 200, json: { status: "already_done", count: 0 } });
+  expect(
+    await callApi(
+      page,
+      "POST",
+      `/api/video/tasks/${EMPTY_ID}/regenerate-audio`,
+    ),
+  ).toEqual({ status: 400, json: { detail: "无帧可重生配音" } });
+
+  // 单帧画面重生在途 → 批量配音 409；批量预览把该帧列为阻塞镜号（1 基、升序）→ 409
+  const started = await callApi(
+    page,
+    "POST",
+    `${taskPath}/frames/0/regenerate`,
+    {
+      headers: {
+        "Content-Type": "application/json",
+        "Idempotency-Key": "visual-op-0",
+      },
+      body: { mode: "visual_only" },
+    },
+  );
+  expect(started.json).toMatchObject({ status: "started", round: 1 });
+  expect(await callApi(page, "POST", `${taskPath}/regenerate-audio`)).toEqual({
+    status: 409,
+    json: { detail: "有帧正在重新生成，请等待完成后再重生配音" },
+  });
+  expect(await callApi(page, "POST", `${taskPath}/preview-all`)).toEqual({
+    status: 409,
+    json: {
+      detail: "第 1 镜正在重新生成画面，请等待完成后再批量生成预览",
+    },
+  });
+
+  // 第 1 镜那一轮结案（轮询一次落终态）→ 批量配音放行：全部帧一次性登记，payload 标记置位
+  mock.queueRegenOutcome(TASK_ID, 0, { state: "done", afterPolls: 1 });
+  await callApi(page, "GET", `${taskPath}/storyboard`);
+  expect(await callApi(page, "POST", `${taskPath}/regenerate-audio`)).toEqual({
+    status: 200,
+    json: { status: "started", frames: [0, 1] },
+  });
+  // 防重入：批量进行中再发起 → 409。后端同序：先查在途登记（批量已把全部帧登记进在途表），再查
+  // payload 标记；GET storyboard 合并 audio_regen_running（M9 后端半）
+  expect(await callApi(page, "POST", `${taskPath}/regenerate-audio`)).toEqual({
+    status: 409,
+    json: { detail: "有帧正在重新生成，请等待完成后再重生配音" },
+  });
+  const storyboard = await callApi(page, "GET", `${taskPath}/storyboard`);
+  expect(storyboard.json).toMatchObject({ audio_regen_running: true });
+  // payload 标记单独兜底「上次崩溃残留」：在途表为空、只有标记时 → 409
+  const CRASHED_ID = "vg_regen_e2e_crashed";
+  mock.seedTask({
+    id: CRASHED_ID,
+    status: "ready",
+    task_type: "ai_image",
+    payload: { audio_regen_running: true },
+  });
+  mock.upsertStoryboard(CRASHED_ID, storyboardFor("ai_image", [frame(0)]));
+  expect(
+    await callApi(
+      page,
+      "POST",
+      `/api/video/tasks/${CRASHED_ID}/regenerate-audio`,
+    ),
+  ).toEqual({
+    status: 409,
+    json: { detail: "配音批量重生进行中，请勿重复发起" },
+  });
+
+  // 批量配音在途不阻塞批量预览（只认画面在途集合）：started + count；重复发起 → already_running
+  expect(await callApi(page, "POST", `${taskPath}/preview-all`)).toEqual({
+    status: 200,
+    json: { status: "started", count: 2 },
+  });
+  expect(await callApi(page, "POST", `${taskPath}/preview-all`)).toEqual({
+    status: 200,
+    json: { status: "already_running", count: 0 },
+  });
+  // 逐帧预览撞上批量登记 → already_running、round 为 null（D8）；批量不写 running，帧上仍无预览状态
+  const preview = await callApi(
+    page,
+    "POST",
+    `${taskPath}/frames/${FRAME}/preview`,
+    { headers: { "Idempotency-Key": "single-preview-op" } },
+  );
+  expect(preview.status).toBe(202);
+  expect(preview.json).toMatchObject({
+    status: "already_running",
+    round: null,
+    started_at: null,
+  });
+  expect(preview.json).not.toMatchObject({ op_id: "single-preview-op" });
+  const afterPreview = await callApi(page, "GET", `${taskPath}/storyboard`);
+  expect(
+    (afterPreview.json as { frames: Array<Record<string, unknown>> }).frames[
+      FRAME
+    ],
+  ).not.toMatchObject({ preview_state: "running" });
+});
+
+test("mock 自证：重排负例与后端同口径（to/from 越界 400；过期 X-Frame-Id 409；带 id 时不查 from_index，按 id 落位）", async ({
+  page,
+}) => {
+  const mock = mockVideoAPI(page);
+  test.setTimeout(90_000);
+  seedReadyTask(mock);
+  const frames = [frame(0), frame(1), frame(2)];
+  seedStoryboard(mock, "ai_image", frames);
+  const idOf = (i: number) => frames[i]?.id ?? "";
+  await page.route("**/mock-self-check", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: "<!doctype html><title>mock</title>",
+    }),
+  );
+  await page.goto("/mock-self-check");
+  const reorder = (
+    body: { from_index: number; to_index: number },
+    frameId?: string,
+  ) =>
+    callApi(page, "PUT", `/api/video/tasks/${TASK_ID}/storyboard/reorder`, {
+      headers: {
+        "Content-Type": "application/json",
+        ...(frameId ? { "X-Frame-Id": frameId } : {}),
+      },
+      body,
+    });
+  const idsOf = (list: Array<{ id: string }>) => list.map((f) => f.id);
+  // 重排响应是 `{ storyboard }`；GET storyboard 直接是分镜本体
+  const orderOf = (json: unknown) =>
+    idsOf(
+      (json as { storyboard: { frames: Array<{ id: string }> } }).storyboard
+        .frames,
+    );
+  const boardOf = (json: unknown) =>
+    idsOf((json as { frames: Array<{ id: string }> }).frames);
+
+  // 越界：to > n，或不带头时 from >= n → 400（后端口径 `Index out of range (0-{n})`；to == n 是「移到末尾」，合法）
+  expect(await reorder({ from_index: 0, to_index: 4 })).toEqual({
+    status: 400,
+    json: { detail: "Index out of range (0-3)" },
+  });
+  expect(await reorder({ from_index: 3, to_index: 0 })).toEqual({
+    status: 400,
+    json: { detail: "Index out of range (0-3)" },
+  });
+  // 过期页面：X-Frame-Id 指向已被他处删掉的帧 → 409 固定文案，盘面不动
+  expect(
+    await reorder({ from_index: 0, to_index: 2 }, "frame-gone-in-other-tab"),
+  ).toEqual({
+    status: 409,
+    json: { detail: "该镜已被删除或位置已变化，请刷新后重试" },
+  });
+  const before = await callApi(
+    page,
+    "GET",
+    `/api/video/tasks/${TASK_ID}/storyboard`,
+  );
+  expect(boardOf(before.json)).toEqual([idOf(0), idOf(1), idOf(2)]);
+  // 带 id 时不查 from_index：from_index 已过期（他处删过帧）也不 400；移动的是 id 那一帧，
+  // 不是 from_index 指着的那一帧
+  const moved = await reorder({ from_index: 0, to_index: 1 }, idOf(2));
+  expect(moved.status).toBe(200);
+  expect(orderOf(moved.json)).toEqual([idOf(0), idOf(2), idOf(1)]);
 });
 
 test("对画面阶段失败帧点「重生配音」→ 服务端 409：展示服务端文案，错误块与放弃按钮不丢", async ({

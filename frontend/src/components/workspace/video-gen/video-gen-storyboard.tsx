@@ -1590,7 +1590,7 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
               }
               renderFrameCard={(frame) => (
                 <FrameCard
-                  key={frame.index}
+                  key={frame.id ?? frame.index}
                   frame={frame}
                   videoType={frame.visual_source ?? videoType}
                   taskVideoType={videoType}
@@ -1615,7 +1615,7 @@ export function VideoGenStoryboard({ taskId }: { taskId: string }) {
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {sb.frames.map((frame) => (
             <FrameCard
-              key={frame.index}
+              key={frame.id ?? frame.index}
               frame={frame}
               videoType={videoType}
               taskVideoType={videoType}
