@@ -36,17 +36,33 @@ class RoundStart(NamedTuple):
     round: int
 
 
-def _frame_state_is_stale(frame: dict, state_key: str, at_key: str) -> bool:
-    """帧的 running 态是否超过失效阈值（非 running / 缺时间戳 → False）。"""
+def _running_since(frame: dict, state_key: str, at_key: str) -> datetime | None:
+    """帧上 running 态的起始时间；非 running / 缺或不可解析时间戳 → ``None``。"""
     if not isinstance(frame, dict) or frame.get(state_key) != "running":
-        return False
+        return None
     try:
         ts = datetime.fromisoformat(str(frame.get(at_key)))
     except (TypeError, ValueError):
-        return False
-    if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=UTC)
-    return (datetime.now(UTC) - ts).total_seconds() > RUNNING_STATE_STALE_SECONDS
+        return None
+    return ts.replace(tzinfo=UTC) if ts.tzinfo is None else ts
+
+
+def _frame_state_is_stale(frame: dict, state_key: str, at_key: str) -> bool:
+    """帧的 running 态是否超过失效阈值（非 running / 缺时间戳 → False）。"""
+    ts = _running_since(frame, state_key, at_key)
+    return ts is not None and (datetime.now(UTC) - ts).total_seconds() > RUNNING_STATE_STALE_SECONDS
+
+
+def frame_state_blocks_edit(frame: dict, state_key: str, at_key: str) -> bool:
+    """编辑守卫用：帧上的 running 是否**可证在途**到要挡住输入编辑 / 上传替换。
+
+    只有 running **且**时间戳可解析**且**未过折算线才算在途。缺 / 不可解析时间戳的 running
+    （2026-09-12 之前的旧数据、脏数据）不算：真实在途的一轮由 service._set_regen_state 同时写
+    state 与 state_at，不会缺时间戳；而 GET 侧折算按向后兼容不动这类帧，守卫若也挡住，这一帧的
+    每次 PUT / 上传都 409、永久锁死（2026-12-10 评审复核 M-3）。
+    """
+    ts = _running_since(frame, state_key, at_key)
+    return ts is not None and (datetime.now(UTC) - ts).total_seconds() <= RUNNING_STATE_STALE_SECONDS
 
 
 def parse_idempotency_key(raw: str | None) -> str | None:

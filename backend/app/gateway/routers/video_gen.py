@@ -26,7 +26,7 @@ from app.gateway._shared.task_framework.error_messages import to_user_message
 from app.gateway._shared.task_framework.schemas import DRAFT, TERMINAL_STATUSES, TaskBrief, TaskDeliveryMetadata, TaskDetail
 from app.gateway.video_gen.degradations import KIND_MODEL_ROSTER_MISS, record_degradation
 from app.gateway.video_gen.frame_ops import remap_frame_indices_after_reorder, remap_shot_table_after_reorder
-from app.gateway.video_gen.frame_rounds import RoundStart, parse_idempotency_key
+from app.gateway.video_gen.frame_rounds import RoundStart, frame_state_blocks_edit, parse_idempotency_key
 from app.gateway.video_gen.schemas import (
     CreateVideoRequest,
     ReorderRequest,
@@ -38,7 +38,6 @@ from app.gateway.video_gen.service import (
     STALE_REGEN_RESET_MESSAGE,
     FrameGoneError,
     _disk_index,
-    _frame_state_is_stale,
     _locate_frame,
     assert_frame_previewable_not_upload,
     fold_stale_running_states,
@@ -2197,8 +2196,13 @@ async def update_storyboard_frame(
         target = _target_in(data, _frame_id, frame_index)
         # M3 锁内复核（D2：只挡在途**重生**；在途预览由 D16 提交点指纹复核收口，语义是「用户更新的输入优先」）：
         # 入口快照与写盘之间有窗口，而重生 bg 按受理时的输入出图 / 配音——期间改输入会让终态与盘面输入对不上。
-        # 失效的 running（进程重启后 bg 丢失、>10min，GET 侧已折算 error）视同非在途，与上传端点同口径。
-        if target is not None and edits and target.get("regen_state") == "running" and not _frame_state_is_stale(target, "regen_state", "regen_state_at"):
+        # 失效的 running（进程重启后 bg 丢失、>10min，GET 侧已折算 error）视同非在途，与上传端点同口径；
+        # 缺 / 不可解析时间戳的 running 同样视同非在途（M-3）：真实在途的一轮不会缺时间戳，而 GET 侧折算
+        # 按向后兼容不动这类帧，守卫再挡住就等于永久锁死。
+        # M-2（2026-12-10 评审复核）：这里读**盘面** regen_state 而非进程内 _regen_inflight 注册表，是有意的——
+        # 锁内复核要的是「写盘这一刻盘上那一轮是否在途」，盘面同时覆盖多进程 / 他标签页发起的重生；
+        # 注册表只覆盖本进程，且在 updater 里读它与写盘之间仍有窗口。
+        if target is not None and edits and frame_state_blocks_edit(target, "regen_state", "regen_state_at"):
             edit_blocked[0] = True
             return
         if target is not None:
@@ -2428,6 +2432,11 @@ async def regenerate_frame_prompt(
     frame_index = _disk_index(_raw_frame, frame_index) if x_frame_id else frame_index
     # M3（2026-12-09 复核批，D2：只挡在途重生）：在途重生的帧不得改画面描述——在任何 LLM 调用之前就拒，
     # 不让付费调用白跑。
+    # M-2（2026-12-10 评审复核）：这里读**进程内注册表**、PUT 帧读**盘面**，口径不同是有意的：
+    # 注册表 = 「本进程确有 bg 在跑」，入口要在付费 LLM 之前就拒；盘面 = 「写盘这一刻盘上那一轮是否在途」，
+    # 覆盖多进程 / 他标签页发起的重生，须在锁内复核。两者都只挡在途重生（D2）。
+    # 已知缺口：LLM 调用之后没有锁内复核（PUT 帧有 edit_blocked），窗口内被别的请求发起重生时写回会落在
+    # 在途帧上——已登记 docs/findings-backlog.md。
     if (task_id, _frame_id) in _regen_inflight:
         raise HTTPException(status_code=409, detail=_regen_inflight_detail(task, task_id, frame_index))
     frame = next((f for f in storyboard.frames if f.id == _frame_id), None) if x_frame_id else storyboard.frames[frame_index]
@@ -3834,8 +3843,9 @@ async def upload_frame_visual(
         # （否则覆盖其路径、pop 掉刚写入的 running，重生跟踪失真且 bg 回滚会覆盖上传引用），
         # 调用方据此 409 并删掉刚落盘的上传文件。盘上状态也覆盖多进程部署下他进程发起的重生。
         # 失效的 running（进程重启后 bg 丢失、>10min，GET 侧已折算 error 展示）视同非在途：
-        # 上传替换是这类帧的免费出口，不能把它也堵成「请等待完成」
-        if _f.get("regen_state") == "running" and not _frame_state_is_stale(_f, "regen_state", "regen_state_at"):
+        # 上传替换是这类帧的免费出口，不能把它也堵成「请等待完成」。缺 / 不可解析时间戳的 running
+        # 同样视同非在途（M-3，2026-12-10 评审复核）。
+        if frame_state_blocks_edit(_f, "regen_state", "regen_state_at"):
             applied[0] = "running"
             return
         applied_index[0] = _disk_index(_f, frame_index)

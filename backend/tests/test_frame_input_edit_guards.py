@@ -136,3 +136,59 @@ def test_regenerate_prompt_rejected_while_frame_regen_running(tmp_path):
     assert resp.json()["detail"] == REGEN_IN_FLIGHT
     assert calls == [], "被拒的请求不得调用付费 LLM"
     assert _disk(task_dir) == before
+
+
+# ── M-3（2026-12-10 评审复核）：缺 / 不可解析时间戳的 running 不算「可证在途」 ──────────
+# 修前守卫是 `not _frame_state_is_stale(...)`，缺时间戳时它返回 False → 每次 PUT / 上传都 409；
+# GET 侧折算按向后兼容也不动它 → 这一帧永久锁死，只能点「重新生成」才解。
+# 真实在途的一轮由 service._set_regen_state 同时写 state 与 state_at，不会缺时间戳。
+
+
+def test_put_frame_allowed_when_regen_running_has_no_timestamp(tmp_path):
+    """running 但 regen_state_at 缺失（2026-09-12 之前的旧数据 / 脏数据）→ 豁免：PUT 200 且写入生效。"""
+    client, task_dir, _ = _app(tmp_path, status="ready", n=3)
+    ids = _ids(task_dir)
+    _set_frame(task_dir, 1, regen_state="running", regen_state_at=None)
+
+    resp = client.put(f"{BASE}/storyboard/frames/1", json={"image_prompt": "新提示词"}, headers=_hdr(ids[1]))
+
+    assert resp.status_code == 200, resp.text
+    assert _disk(task_dir)["frames"][1]["image_prompt"] == "新提示词"
+
+
+def test_put_frame_allowed_when_regen_running_timestamp_unparseable(tmp_path):
+    """running 但 regen_state_at 不是 ISO 时间（脏数据）→ 同样豁免。"""
+    client, task_dir, _ = _app(tmp_path, status="ready", n=3)
+    ids = _ids(task_dir)
+    _set_frame(task_dir, 1, regen_state="running", regen_state_at="昨天")
+
+    resp = client.put(f"{BASE}/storyboard/frames/1", json={"image_prompt": "新提示词"}, headers=_hdr(ids[1]))
+
+    assert resp.status_code == 200, resp.text
+    assert _disk(task_dir)["frames"][1]["image_prompt"] == "新提示词"
+
+
+def test_upload_rejected_while_frame_regen_running(tmp_path):
+    """目标帧在途（时间戳新鲜）→ 上传替换 409、不写盘（既有守卫，钉住不被 M-3 豁免误伤）。"""
+    client, task_dir, _ = _app(tmp_path, status="ready", n=3)
+    ids = _ids(task_dir)
+    _set_frame(task_dir, 1, regen_state="running", regen_state_at=_running_at(1))
+
+    resp = client.post(f"{BASE}/frames/1/upload-visual", files={"file": ("f.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 32, "image/png")}, headers=_hdr(ids[1]))
+
+    assert resp.status_code == 409, resp.text
+    assert _disk(task_dir)["frames"][1].get("local_visual_path") is None, "被拒的上传不得写盘"
+
+
+def test_upload_allowed_when_regen_running_has_no_timestamp(tmp_path):
+    """running 但缺时间戳 → 上传替换照常 200：它是这类帧的免费出口，不能堵成「请等待完成」。"""
+    client, task_dir, _ = _app(tmp_path, status="ready", n=3)
+    ids = _ids(task_dir)
+    _set_frame(task_dir, 1, regen_state="running", regen_state_at=None)
+
+    resp = client.post(f"{BASE}/frames/1/upload-visual", files={"file": ("f.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 32, "image/png")}, headers=_hdr(ids[1]))
+
+    assert resp.status_code == 200, resp.text
+    frame = _disk(task_dir)["frames"][1]
+    assert frame["local_visual_path"] == resp.json()["path"]
+    assert "regen_state" not in frame, "上传是有效修复，清掉滞留的 running"
