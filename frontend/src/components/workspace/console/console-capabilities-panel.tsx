@@ -12,6 +12,7 @@ import {
 import { consoleErrorMessage } from "@/core/console/errors";
 import { formatCost } from "@/core/console/format";
 import { ModelConfigApiError } from "@/core/console/model-config/api";
+import { EMPTY_FORMS } from "@/core/console/model-config/constants";
 import {
   useCapabilityBindings,
   useCreateCapabilityBinding,
@@ -89,21 +90,6 @@ interface BindingDraft {
   fallbackBindingId: string;
   probeFirst: boolean;
 }
-
-const EMPTY_FORMS: ModelConfigForms = {
-  capabilities: [],
-  protocol_families: [],
-  presets: [],
-  combos: [],
-  auth_styles: [],
-  probe_statuses: [],
-  credential_sources: [],
-  skill_export_env_names: [],
-  channel_probe_families: [],
-  probe_families: [],
-  provider_slots: { image: [], video: [] },
-  master_key_configured: false,
-};
 
 /** 审计行的可读摘要：字段级变更优先，其次网关写的说明，再次对象类型。 */
 function auditSummary(row: ModelConfigAuditRow): string {

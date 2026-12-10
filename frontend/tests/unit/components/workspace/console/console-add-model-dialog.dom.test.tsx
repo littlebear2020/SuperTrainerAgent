@@ -2248,6 +2248,8 @@ describe("add model wizard", () => {
     expect(mocks.api.createCapabilityBinding).toHaveBeenCalledTimes(1);
     expect(mocks.api.probeModelChannel).not.toHaveBeenCalled();
     expect(onOpenChange).not.toHaveBeenCalled();
+    // 建出来的那条对话绑定保持停用留在库里：得让管理员知道有东西没启用。
+    expect(mocks.toast.warning).toHaveBeenCalledWith(C.mwCreatedButDisabled(1));
   });
 
   // ── 部分失败 ────────────────────────────────────────────────────────────

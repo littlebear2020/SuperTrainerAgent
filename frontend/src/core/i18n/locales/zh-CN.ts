@@ -435,6 +435,8 @@ export const zhCN: Translations = {
       "选了多个模型时，注册名与显示名按模型 id 自动生成；只要一个时才能单独改。",
     mwChatName: "注册名",
     mwCreated: "已建成",
+    mwCreatedButDisabled: (count: number) =>
+      `向导被关闭时保存没走完：已创建 ${count} 个对话模型但还没启用，请回到「模型」页确认后再启用。`,
     mwDisableAccount: "停用这个账号",
     mwEndpoint: "端点 URL",
     mwEndpointOptional:

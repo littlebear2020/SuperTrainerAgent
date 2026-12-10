@@ -24,10 +24,12 @@ import {
   fetchModelConfigForms,
   fetchModelConfigRegistry,
 } from "./api";
+import { EMPTY_FORMS } from "./constants";
 import type {
   CapabilityBindingCreateBody,
   CapabilityBindingPatchBody,
   ModelConfigCapability,
+  ModelConfigForms,
   ModelConfigProbeTier,
   ModelChannelCreateBody,
   ModelChannelPatchBody,
@@ -56,6 +58,8 @@ export function useModelConfigForms(enabled: boolean) {
   return useQuery({
     queryKey: ["console", scope, ROOT, "forms"],
     queryFn: fetchModelConfigForms,
+    // 防御合并下沉到这一层：网关回残缺形状时，面板与向导拿到的都是完整 forms。
+    select: (data: ModelConfigForms) => ({ ...EMPTY_FORMS, ...data }),
     staleTime: 5 * 60_000,
     enabled,
   });
@@ -120,6 +124,10 @@ export function useChannelModels(channelId: string | null, enabled: boolean) {
     staleTime: STALE_TIME_MS,
     enabled: enabled && channelId !== null,
     retry: false,
+    // 焦点 / 重连重拉会在管理员无感知时打上游，拉失败还会把已经选好的列表换成报错态；
+    // 这份名单只由渠道侧写入的定向失效驱动（见 `useWrite` 的 `staleChannelModels`）。
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
 }
 

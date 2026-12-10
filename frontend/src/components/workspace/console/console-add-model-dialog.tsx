@@ -1534,14 +1534,24 @@ function ModelsStep({
    *
    * 每个 await 之后都看一眼向导是否已被关掉：关掉就只失效缓存，不再往下写。
    */
+  /** 向导已被父级关掉：建出来却没启用的对话绑定留在库里，得让管理员知道。 */
+  const warnLeftDisabled = (outcomes: Outcome[]) => {
+    const pending = outcomes.filter(
+      (outcome) => outcome.status === "disabled",
+    ).length;
+    if (pending > 0) toast.warning(c.mwCreatedButDisabled(pending));
+  };
+
   const runSave = async (items: Item[], carry: Outcome[] = []) => {
     const outcomes = [...carry, ...(await createAll(items))];
     if (unmountedRef.current) {
+      warnLeftDisabled(outcomes);
       invalidate();
       return;
     }
     const enabled = await enableCreated(outcomes);
     if (unmountedRef.current) {
+      warnLeftDisabled(enabled);
       invalidate();
       return;
     }
