@@ -1465,6 +1465,8 @@ function ModelsStep({
   const createAll = async (items: Item[]): Promise<Outcome[]> => {
     const outcomes: Outcome[] = [];
     for (const item of items) {
+      // 向导被父级关掉后不再往下建：剩下的条目没建就是没建，别在管理员看不见时继续写库。
+      if (unmountedRef.current) break;
       try {
         const binding = await createCapabilityBinding(item.body);
         outcomes.push({
@@ -1484,7 +1486,9 @@ function ModelsStep({
           upstream: item.body.upstream_model,
           status: "failed",
           reason: modelConfigErrorDetail(error, c),
-          retryable: !isCode(error, "model_taken"),
+          // 撞名（同一个 model、注册名已被占）重发同一个请求体还是撞：标成不可重试，等管理员换 id。
+          retryable:
+            !isCode(error, "model_taken") && !isCode(error, "name_taken"),
           binding: null,
           body: item.body,
         });

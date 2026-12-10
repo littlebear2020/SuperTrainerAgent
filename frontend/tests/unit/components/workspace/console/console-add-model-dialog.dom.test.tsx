@@ -1900,6 +1900,30 @@ describe("add model wizard", () => {
     expect(onOpenChange).not.toHaveBeenCalled();
   });
 
+  it("保存（对话）：注册名撞名（`name_taken`）标成失败且不重试——重试只会用同一个名字再撞一次", async () => {
+    mocks.api.createCapabilityBinding.mockRejectedValue(
+      new ModelConfigApiError(
+        409,
+        "注册名 'qwen-max' 已被另一条对话模型绑定占用。",
+        "name_taken",
+      ),
+    );
+    await renderWizard("c1");
+    await click('[data-testid="wizard-fetch-models"]');
+    await click('[data-testid="wizard-model-qwen-max"] input');
+    await click('[data-testid="wizard-save"]');
+
+    expect(text('[data-testid="wizard-failed-qwen-max"]')).toContain(
+      "已被另一条对话模型绑定占用",
+    );
+    expect(text('[data-testid="wizard-failed-qwen-max"]')).toContain(
+      C.mwNotRetryable,
+    );
+    expect(has('[data-testid="wizard-retry-failed"]')).toBe(false);
+    expect(mocks.api.probeModelChannel).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
   it("保存（对话）：探活未通过时保持停用并给重试；重试时再探活，通过才启用", async () => {
     mocks.api.probeModelChannel.mockResolvedValueOnce({
       ok: false,
@@ -2187,6 +2211,42 @@ describe("add model wizard", () => {
     expect(mocks.api.probeModelChannel).not.toHaveBeenCalled();
     expect(mocks.api.patchCapabilityBinding).not.toHaveBeenCalled();
     expect(mocks.toast.success).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
+  it("保存在途时向导被父级关掉：剩下的条目不再创建", async () => {
+    let release: ((value: unknown) => void) | undefined;
+    mocks.api.createCapabilityBinding.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    await renderWizard("c1");
+    await click('[data-testid="wizard-fetch-models"]');
+    await click('[data-testid="wizard-model-qwen-max"] input');
+    await click('[data-testid="wizard-model-gpt-4o-mini"] input');
+    await click('[data-testid="wizard-save"]');
+    await flush();
+    expect(mocks.api.createCapabilityBinding).toHaveBeenCalledTimes(1);
+
+    await renderWizard("c1", false);
+
+    await act(async () => {
+      release?.(
+        makeBinding({
+          id: "b-new-1",
+          name: "qwen-max",
+          upstream_model: "qwen-max",
+          enabled: false,
+          priority: 11,
+        }),
+      );
+    });
+    await tick();
+
+    expect(mocks.api.createCapabilityBinding).toHaveBeenCalledTimes(1);
+    expect(mocks.api.probeModelChannel).not.toHaveBeenCalled();
     expect(onOpenChange).not.toHaveBeenCalled();
   });
 
