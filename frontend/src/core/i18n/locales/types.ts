@@ -363,6 +363,7 @@ export interface Translations {
     mmUnlist: string;
     // 添加模型向导（① 账号 → ② 模型）
     mwAccountCreatedKeyFailed: (reason: string) => string;
+    mwAccountMissing: string;
     mwAccountName: string;
     mwAccountNameHint: (auto: string) => string;
     mwAdded: (count: number) => string;
@@ -377,6 +378,7 @@ export interface Translations {
     mwAuthHeaderName: string;
     mwAuthHeaderRequired: string;
     mwAuthStyle: string;
+    mwBackToAccount: string;
     mwBindingName: string;
     mwCapability: string;
     mwChatDisplayName: string;

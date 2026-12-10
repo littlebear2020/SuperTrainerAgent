@@ -87,8 +87,15 @@ export function useCapabilityBindings(
 ) {
   const scope = useModelConfigScope();
   return useQuery({
-    // undefined = 全部能力（「模型」页按账号分组用）；null 维持「不查」
-    queryKey: ["console", scope, ROOT, "bindings", capability ?? "all"],
+    // undefined = 全部能力（「模型」页按账号分组用）；null 维持「不查」。
+    // 两者必须落在不同的键上：不查的那一侧一旦与「全部能力」共用缓存，就会把别的能力的绑定读成自己的。
+    queryKey: [
+      "console",
+      scope,
+      ROOT,
+      "bindings",
+      capability === null ? null : (capability ?? "all"),
+    ],
     queryFn: () => fetchCapabilityBindings(capability ?? undefined),
     staleTime: STALE_TIME_MS,
     enabled: enabled && capability !== null,
