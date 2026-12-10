@@ -839,6 +839,51 @@ async def test_t6d_endpoint_mutual_exclusion_and_registration(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
+async def test_t6d_batch_flag_true_keeps_recompose_409_until_bg_finishes(tmp_path):
+    """特征化（2026-12-10 N-1）：批量配音后台在途期间 audio_regen_running 为 true 且 recompose 吃 409；
+    后台结束才清标志、摘登记。前端「等标志转 false 再自动 recompose」的充分性靠这条顺序——
+    若哪天把清标志提前到 concat / LLM 分段之前而不先摘登记，前端会重新吃到 409。"""
+    from app.gateway.routers import video_gen as vg
+
+    task_dir, _sb = _seed_regen_task(tmp_path)
+
+    svc = _regen_service(tmp_path)
+    svc.get_task = AsyncMock(return_value=SimpleNamespace(status="ready", task_type="ai_image", payload="{}"))
+    release = asyncio.Event()
+
+    async def _hold(*_a, **_k):
+        await release.wait()
+
+    svc.regenerate_all_audio = AsyncMock(side_effect=_hold)
+
+    resp = await vg.regenerate_all_audio(_fake_request(svc), "vg_edit")
+    assert resp["status"] == "started"
+    bg = vg._regen_inflight[("vg_edit", frame_id(task_dir, 0))].task
+
+    # 让后台走到「已置标志、正在 service 里」（真实实现里这一段 = concat + LLM 分段 + 写 SRT）
+    for _ in range(20):
+        if svc.regenerate_all_audio.await_count:
+            break
+        await asyncio.sleep(0)
+    assert svc.regenerate_all_audio.await_count == 1
+    payload_calls = [c for c in svc.repo.update.await_args_list if "payload" in c.kwargs]
+    assert json.loads(payload_calls[-1].kwargs["payload"]).get("audio_regen_running") is True
+
+    svc2 = _regen_service(tmp_path)
+    svc2.get_task = AsyncMock(return_value=SimpleNamespace(status="ready", task_type="ai_image", payload="{}"))
+    with pytest.raises(HTTPException) as ei:
+        await vg.recompose_task(_fake_request(svc2), "vg_edit")
+    assert ei.value.status_code == 409
+    assert "有帧正在重新生成" in ei.value.detail
+
+    release.set()
+    await bg
+    assert not [k for k in vg._regen_inflight if k[0] == "vg_edit"], "结束后登记全摘"
+    payload_calls = [c for c in svc.repo.update.await_args_list if "payload" in c.kwargs]
+    assert "audio_regen_running" not in json.loads(payload_calls[-1].kwargs["payload"]), "结束后清标志"
+
+
+@pytest.mark.asyncio
 async def test_t6e_full_recompose_teardown_and_ttl_safety(tmp_path, monkeypatch):
     """完成后 recompose 走全量：segments 缓存删 + dirty 清空 + regen_state 无长 running。"""
     monkeypatch.setattr("app.gateway.video_gen.orchestration.tts.synthesize", _tts_fake())
