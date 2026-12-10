@@ -20,6 +20,7 @@ import type {
   ModelConfigBinding,
   ModelConfigCapability,
   ModelConfigChannel,
+  ModelConfigChannelModels,
   ModelConfigCredential,
   ModelConfigForms,
   ModelConfigProbeResult,
@@ -229,6 +230,20 @@ export function probeModelChannel(
   channelId: string,
 ): Promise<ModelConfigProbeResult> {
   return send("POST", `${BASE}/model-channels/${enc(channelId)}/probe`);
+}
+
+/**
+ * 渠道的上游模型列表（只读）：用渠道自己的凭据拉 `GET {base}/models`。
+ *
+ * 不占探活冷却 / 日额度、不写审计；只对 `openai_chat` 开放，其余协议族回 422
+ * `models_list_unsupported`，上游失败回 502 `models_list_failed`。
+ */
+export function fetchChannelModels(
+  channelId: string,
+): Promise<ModelConfigChannelModels> {
+  return getJson<ModelConfigChannelModels>(
+    `${BASE}/model-channels/${enc(channelId)}/models`,
+  );
 }
 
 // ── 能力绑定 ────────────────────────────────────────────────────────────────

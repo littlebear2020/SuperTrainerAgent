@@ -18,6 +18,7 @@ import {
   probeModelChannel,
   reorderCapabilityBindings,
   fetchCapabilityBindings,
+  fetchChannelModels,
   fetchModelChannels,
   fetchModelConfigAudit,
   fetchModelConfigForms,
@@ -81,15 +82,60 @@ export function useModelChannels(enabled: boolean) {
 }
 
 export function useCapabilityBindings(
-  capability: ModelConfigCapability | null,
+  capability: ModelConfigCapability | null | undefined,
   enabled: boolean,
 ) {
   const scope = useModelConfigScope();
   return useQuery({
-    queryKey: ["console", scope, ROOT, "bindings", capability],
+    // undefined = 全部能力（「模型」页按账号分组用）；null 维持「不查」
+    queryKey: ["console", scope, ROOT, "bindings", capability ?? "all"],
     queryFn: () => fetchCapabilityBindings(capability ?? undefined),
     staleTime: STALE_TIME_MS,
     enabled: enabled && capability !== null,
+  });
+}
+
+/**
+ * 渠道的上游模型列表：向导里点了「获取模型列表」才发请求，按 `channelId` 缓存。
+ *
+ * 失败不重试——拉不到就退回手动填模型 id，连点重试只会把上游打成 429。
+ * 缓存键刻意放在 `model-config` 命名空间**之外**：写库（建绑定、改渠道）不该让
+ * 「上游声明了哪些模型」这份名单失效——向导保存后若还停在部分失败的结果页，
+ * 列表被重拉会把上游再打一次，拉失败还会把已经选好的列表换成报错。
+ */
+export function useChannelModels(channelId: string | null, enabled: boolean) {
+  const scope = useModelConfigScope();
+  return useQuery({
+    queryKey: ["console", scope, "channel-models", channelId],
+    queryFn: () => fetchChannelModels(channelId ?? ""),
+    staleTime: STALE_TIME_MS,
+    enabled: enabled && channelId !== null,
+    retry: false,
+  });
+}
+
+/**
+ * 账号卡片的探活状态：该渠道审计流水里最新的一条**账号级** `action === "probe"`。
+ *
+ * 后端审计没有 action 过滤（按时间倒序），所以留一个 50 条的窗口在客户端筛。
+ * 行级「测试」同样写 `action === "probe"`（`object_type = "binding"`，也带 `channel_id`），
+ * 只认账号级那条，否则一次行级测试失败会把整个账号标成连不上。
+ * 读不到只当「未验证」，不拦卡片渲染。
+ */
+export function useChannelProbe(channelId: string, enabled = true) {
+  const scope = useModelConfigScope();
+  return useQuery({
+    queryKey: ["console", scope, ROOT, "channel-probe", channelId],
+    queryFn: async () => {
+      const audit = await fetchModelConfigAudit({ channelId, limit: 50 });
+      return (
+        audit.items.find(
+          (row) => row.action === "probe" && row.object_type === "channel",
+        ) ?? null
+      );
+    },
+    staleTime: 0,
+    enabled,
   });
 }
 

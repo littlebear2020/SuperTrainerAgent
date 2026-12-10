@@ -105,6 +105,34 @@ export interface ModelConfigCombo {
   restart_required: boolean;
   params_schema: ModelConfigJsonSchema;
   declared_fields: string[];
+  /** 上游模型一栏只是显示名（不发给上游）：向导据此不渲染「上游模型 id」输入。 */
+  model_is_label: boolean;
+  /** 没有计费：行级「测试」不弹费用确认。 */
+  unmetered: boolean;
+}
+
+/** 生图 / 生视频的 provider 槽位说明（后端只读静态表）。 */
+export interface ModelConfigProviderSlot {
+  id: string;
+  label: string;
+  /** 密钥来源厂商：向导按它分组，并按渠道预设置灰不符的槽位。 */
+  vendor: string;
+  /** 这把密钥在启动快照里写进哪个字段。 */
+  credential_field: string;
+  /** false = 槽位不用渠道端点（走官方端点）。 */
+  uses_endpoint: boolean;
+  /** 模型 id 能不能改：false 且 fixed_model 为空 = 槽位不使用模型 id。 */
+  model_editable: boolean;
+  fixed_model: string | null;
+  default_model: string | null;
+}
+
+/** `GET /model-channels/{id}/models` 的响应：上游声明的模型 id（去重、排序、截断到 500）。 */
+export interface ModelConfigChannelModels {
+  models: string[];
+  endpoint: string;
+  duration_ms: number;
+  truncated: boolean;
 }
 
 export interface ModelConfigForms {
@@ -145,6 +173,13 @@ export interface ModelConfigForms {
   skill_export_env_names: string[];
   /** 能在渠道行上直接「探活」的协议族（渠道级只有连通档）；不在列表里的渠道不渲染按钮。 */
   channel_probe_families: string[];
+  /** 登记了探针的全部协议族（含只有「真实调用」一档的）：绑定行「测试」按钮的渲染依据。 */
+  probe_families: string[];
+  /** 生图 / 生视频的 provider 槽位。 */
+  provider_slots: {
+    image: ModelConfigProviderSlot[];
+    video: ModelConfigProviderSlot[];
+  };
   master_key_configured: boolean;
 }
 

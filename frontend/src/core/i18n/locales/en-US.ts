@@ -376,6 +376,150 @@ export const enUS: Translations = {
     mcVersionConflict:
       "Someone else modified this data. It has been refreshed — please try again.",
     mcVisibleToUsers: "Visible to users",
+    // Models page (account cards + model rows)
+    mmAccountActive: "Active",
+    mmAccountDisabled: "Disabled",
+    mmAddDisabledHint: "This account is disabled — enable it first",
+    mmAddModel: "Add model",
+    mmBadgeDisabled: "Disabled",
+    mmChangeEndpoint: "Edit endpoint",
+    mmCollapse: "Collapse",
+    mmDisable: "Disable",
+    mmDisableAccount: "Disable account",
+    mmEmptyHint:
+      "Click 'Add model' and enter the key once to set it up for the whole team.",
+    mmEmptyTitle: "No model accounts yet",
+    mmEnable: "Enable",
+    mmEnableAccount: "Enable account",
+    mmExpand: "Expand",
+    mmGoOrder: "Adjust order",
+    mmGoPricing: "Set price",
+    mmKeyEnv: (name: string) => `Env var ${name}`,
+    mmKeyMasked: (last4: string) => `Key ••••${last4}`,
+    mmKeyMissing: "No key configured",
+    mmList: "List",
+    mmNoEndpoint: "No endpoint",
+    mmNoKeyNeeded: "No key needed",
+    mmNoModels: "No models under this account yet",
+    mmProbeByModel: "Tested per model",
+    mmProbeOk: (durationMs: number, time: string) =>
+      `Connected · ${durationMs} ms · ${time}`,
+    mmProbeSummary: (passed: number, failed: number) =>
+      `${passed} passed · ${failed} failed`,
+    mmProbeUnverified: "Unverified",
+    mmRank: (rank: number) => `Rank ${rank}`,
+    mmRankNotCalled: "not called right now",
+    mmReplaceKey: "Replace key",
+    mmReprobe: "Re-probe",
+    mmRestartRequired: "Takes effect after restart",
+    mmSetDefault: "Set as default",
+    mmSetDefaultConfirm: (current: string, next: string) =>
+      `This switches the system default from ${current} to ${next}.`,
+    mmSubtitle:
+      "Set up models for the team: enter the key once and every member can pick them in the chat box.",
+    mmTest: "Test",
+    mmTestCostConfirm: (notes: string) =>
+      notes === ""
+        ? "This makes one real call and may cost money. Continue?"
+        : `This makes one real call and may cost money (${notes}). Continue?`,
+    mmTestUnsupported: "Testing is not supported for this access method",
+    mmTitle: "Models",
+    mmTtsListed: "Listed",
+    mmTtsUnlisted: "Not listed",
+    mmUnlist: "Unlist",
+    // Add-model wizard (step 1 account → step 2 models)
+    mwAccountCreatedKeyFailed: (reason: string) =>
+      `The account was created, but the key was not saved: ${reason}`,
+    mwAccountName: "Account name",
+    mwAccountNameHint: (auto: string) => `Leave blank to name it ${auto}`,
+    mwAdded: (count: number) => `Added ${count} model(s)`,
+    mwAdvanced: "Advanced options",
+    mwAlreadyAdded: (binding: string, account: string, disabled: boolean) =>
+      `Already added · ${binding} (${account}${disabled ? ", disabled" : ""})`,
+    mwApiKey: "API key",
+    mwApiKeyRequired: "Please enter the API key.",
+    mwAuthHeaderName: "Auth header name",
+    mwAuthHeaderRequired:
+      "An auth header name is required when the auth style is header.",
+    mwAuthStyle: "Auth style",
+    mwBindingName: "Binding name",
+    mwCapability: "Capability",
+    mwChatDisplayName: "Display name",
+    mwChatModes: "Visible tiers",
+    mwChatMultiHint:
+      "With several models selected, the registered and display names are derived from the model id; pick just one to edit them.",
+    mwChatName: "Registered name",
+    mwCreated: "Created",
+    mwDisableAccount: "Disable this account",
+    mwEndpoint: "Endpoint URL",
+    mwEndpointOptional:
+      "This access method has no preset endpoint; leave it blank if unsure and verify with 'Test' on the row after saving.",
+    mwEndpointRequired: "Please enter the endpoint URL.",
+    mwEnvVar: "Env var name",
+    mwEnvVarRequired: "Please enter the env var name.",
+    mwFetchFailed: (reason: string) =>
+      `Could not fetch the model list (${reason}); enter the model id manually.`,
+    mwFetchedModels: (count: number) => `Upstream returned ${count} model(s)`,
+    mwFetchingModels: "Fetching the model list…",
+    mwFetchModels: "Fetch model list",
+    mwFailed: "Failed",
+    mwKeptDisabled: "Created but kept disabled",
+    mwKeyMode: "Key mode",
+    mwKeyModeEnv: "Env var name",
+    mwKeyModeSecret: "Enter directly",
+    mwLeave: "Leave it",
+    mwManualAdd: "Add",
+    mwManualId: "Add a model id manually",
+    mwManualTaken: (binding: string, account: string) =>
+      `This id is already used by ${binding} (${account}) and cannot be added twice.`,
+    mwModelRequired: "Please enter the upstream model id.",
+    mwNewAccount: "Create a new account",
+    mwNext: "Next",
+    mwNoKeyNeeded: "This access method needs no key.",
+    mwNoMasterKey:
+      "The server has no encryption master key (CREDENTIAL_ENCRYPTION_KEY), so keys cannot be saved directly. Enter an env var name instead, or ask ops to configure the master key.",
+    mwNoMatch: "No matching models",
+    mwNotInList:
+      "This id is not in the list the account returned and may not work; you can still save it and verify with 'Test'.",
+    mwNotRetryable: "Cannot be fixed — pick another id",
+    mwNoVendor: "No access method is available for this capability yet.",
+    mwNoteRank: (rank: number) =>
+      `Ranked ${rank}; only the first 2 are tried each time.`,
+    mwNoteRestart: "Takes effect after the gateway restarts.",
+    mwNoteTts:
+      "The voice is not listed for members; turn on 'List' on the row when needed.",
+    mwParamRequired: (name: string) =>
+      `Please fill in the required parameter ${name}.`,
+    mwPartialTitle: "Some models were not added",
+    mwRequiredParams: "Required parameters",
+    mwRetryFailed: "Retry failed items",
+    mwRetryKey: "Retry saving the key",
+    mwReuseOption: (name: string, key: string) =>
+      `Use the existing account ${name} (${key})`,
+    mwSaving: "Saving…",
+    mwSearchModels: "Search models",
+    mwSelectAtLeastOne: "Please select at least one model.",
+    mwSlot: "Provider slot",
+    mwSlotCredential: (field: string) => `The key is written to ${field}`,
+    mwSlotDefaultModelHint: "Built-in default; config.yaml can override it",
+    mwSlotFixedModel: "Model is fixed",
+    mwSlotIdHint:
+      "This slot uses neither a model id nor the channel endpoint; the backend still requires a non-empty model id",
+    mwSlotNoEndpoint: "Does not use the channel endpoint",
+    mwSlotOccupied: (name: string) => `Already used by '${name}'`,
+    mwSlotRequired: "Please choose a provider slot.",
+    mwSlotVendorMismatch: (preset: string) =>
+      `This key comes from ${preset} and cannot be used for this slot`,
+    mwStepAccount: "Account",
+    mwStepModels: "Models",
+    mwSubtitle:
+      "Two steps: fill in the account (endpoint + key), then pick the models.",
+    mwTitle: "Add model",
+    mwTruncated:
+      "Upstream returned too many models; only the first 500 are shown — enter any missing one manually.",
+    mwTtsVisible:
+      "List for members (the voice shows up in the video dubbing voice list)",
+    mwVendor: "Vendor / access method",
     dataFreshness: "Updated {n} ago",
     refreshNow: "Refresh",
     justNow: "just now",

@@ -102,6 +102,8 @@ const EMPTY_FORMS: ModelConfigForms = {
   credential_sources: [],
   skill_export_env_names: [],
   channel_probe_families: [],
+  probe_families: [],
+  provider_slots: { image: [], video: [] },
   master_key_configured: false,
 };
 

@@ -15,7 +15,10 @@ import {
   type ExtraJsonResult,
   type SchemaField,
 } from "@/core/console/model-config/schema-form";
-import type { ModelConfigJsonSchema } from "@/core/console/model-config/types";
+import type {
+  ModelConfigChannel,
+  ModelConfigJsonSchema,
+} from "@/core/console/model-config/types";
 import { useI18n } from "@/core/i18n/hooks";
 
 /** 本文件用到的 console 文案键（与 locales/types.ts 的 `console` 段对齐）。 */
@@ -79,17 +82,20 @@ export function McSelect({
   onChange,
   options,
   disabled,
+  testId,
   "aria-label": ariaLabel,
 }: {
   value: string;
   onChange: (value: string) => void;
   options: Array<{ value: string; label: string; disabled?: boolean }>;
   disabled?: boolean;
+  testId?: string;
   "aria-label"?: string;
 }) {
   return (
     <select
       aria-label={ariaLabel}
+      data-testid={testId}
       className={`${CONTROL} w-full`}
       value={value}
       disabled={disabled}
@@ -134,6 +140,24 @@ export function McToggle({
       {label}
     </label>
   );
+}
+
+/**
+ * 账号的密钥摘要：环境变量名 / 末四位 / 无需密钥 / 未配置。
+ *
+ * 账号卡片与添加向导的「用已有账号」单选共用，口径只有一处。
+ */
+export function channelKeyText(
+  channel: Pick<ModelConfigChannel, "auth_style" | "credentials">,
+  c: ModelConfigCopy,
+): string {
+  const credential = channel.credentials.find((item) => item.active) ?? null;
+  if (credential) {
+    return credential.source === "env"
+      ? c.mmKeyEnv(credential.env_var ?? "—")
+      : c.mmKeyMasked(credential.secret_last4 ?? "");
+  }
+  return channel.auth_style === "none" ? c.mmNoKeyNeeded : c.mmKeyMissing;
 }
 
 /**
