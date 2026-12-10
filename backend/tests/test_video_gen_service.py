@@ -958,3 +958,21 @@ def test_moved_index_uses_actual_move_not_request_from_to():
     # from == to：cur=1、insert_pos=to-1=0，帧 1 仍会落到 0
     assert moved_index(1, 1, 0) == 0
     assert moved_index(0, 1, 0) == 1
+
+
+def test_remap_frame_indices_after_reorder_keeps_non_int_entries():
+    """分组帧下标重映射：非整数项（脏数据）原样保留，不参与比较与排序（2026-12-10 评审复核 M-4）。
+
+    修前 router 对每一项都调 moved_index：str / None 与 int 比较 → TypeError → 重排 500。
+    """
+    from app.gateway.video_gen.frame_ops import remap_frame_indices_after_reorder
+
+    # 帧 2 移到开头（cur=2、insert_pos=0）：整数项照常按实际位移映射
+    assert remap_frame_indices_after_reorder([1, 2], 2, 0) == [0, 2]
+    assert remap_frame_indices_after_reorder([0, 1], 2, 0) == [1, 2]
+    # 脏数据不抛：整数项映射后排序，非整数项原样保留（相对顺序不变）
+    assert remap_frame_indices_after_reorder([1, "脏", 2], 2, 0) == [0, 2, "脏"]
+    assert remap_frame_indices_after_reorder([None, 1], 2, 0) == [2, None]
+    # bool 不是帧下标（isinstance(True, int) 为真），按脏数据保留
+    assert remap_frame_indices_after_reorder([True, 2], 2, 0) == [0, True]
+    assert remap_frame_indices_after_reorder([], 2, 0) == []

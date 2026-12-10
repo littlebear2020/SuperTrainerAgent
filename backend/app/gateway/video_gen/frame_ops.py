@@ -100,3 +100,20 @@ def remap_shot_table_after_reorder(rows: list[dict] | None, cur: int, insert_pos
         if isinstance(fi, int) and not isinstance(fi, bool):
             r["frame_index"] = moved_index(fi, cur, insert_pos)
     return rows
+
+
+def remap_frame_indices_after_reorder(indices: list, cur: int, insert_pos: int) -> list:
+    """帧重排后的分组帧下标：整数项按实际位移重映射后排序，非整数项（脏数据）原样保留。
+
+    2026-12-10 评审复核 M-4：修前 router 对每一项都调 moved_index，str / None 与 int 比较
+    → TypeError → 重排 500。scene_groups[].frame_indices 的契约是 list[int]；脏数据不该让
+    重排整体失败，也不该被悄悄改写或参与排序（混合类型 sorted 同样抛 TypeError）。
+    """
+    remapped: list[int] = []
+    kept: list = []
+    for fi in indices:
+        if isinstance(fi, int) and not isinstance(fi, bool):
+            remapped.append(moved_index(fi, cur, insert_pos))
+        else:
+            kept.append(fi)
+    return sorted(remapped) + kept

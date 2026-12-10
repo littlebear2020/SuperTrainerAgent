@@ -25,7 +25,7 @@ from app.gateway._shared.safe_download import safe_download
 from app.gateway._shared.task_framework.error_messages import to_user_message
 from app.gateway._shared.task_framework.schemas import DRAFT, TERMINAL_STATUSES, TaskBrief, TaskDeliveryMetadata, TaskDetail
 from app.gateway.video_gen.degradations import KIND_MODEL_ROSTER_MISS, record_degradation
-from app.gateway.video_gen.frame_ops import moved_index, remap_shot_table_after_reorder
+from app.gateway.video_gen.frame_ops import remap_frame_indices_after_reorder, remap_shot_table_after_reorder
 from app.gateway.video_gen.frame_rounds import RoundStart, parse_idempotency_key
 from app.gateway.video_gen.schemas import (
     CreateVideoRequest,
@@ -4036,7 +4036,9 @@ async def reorder_frames(
         # 旧映射漏掉两种场景：① cur != frm（过期页面带 X-Frame-Id，被移动的是另一帧）；
         # ② from == to（帧仍会移到 to - 1，旧映射返回恒等）。
         for group in data.get("scene_groups", []):
-            group["frame_indices"] = sorted(moved_index(fi, cur, insert_pos) for fi in group.get("frame_indices", []))
+            # M-4（2026-12-10 评审复核）：非整数项（脏数据）原样保留、不参与映射与排序——
+            # 修前对每一项都调 moved_index，str / None 与 int 比较 → TypeError → 重排 500。
+            group["frame_indices"] = remap_frame_indices_after_reorder(group.get("frame_indices", []), cur, insert_pos)
         # M10：shot_table 的行仍绑原帧，frame_index 跟着实际位移走（修前重排完全不碰调度表）。
         if data.get("shot_table"):
             data["shot_table"] = remap_shot_table_after_reorder(data["shot_table"], cur, insert_pos)
