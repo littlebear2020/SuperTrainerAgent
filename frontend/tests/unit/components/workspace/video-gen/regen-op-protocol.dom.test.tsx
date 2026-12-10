@@ -38,6 +38,8 @@ type Board = {
   status?: string;
   config?: unknown;
   audio_ready?: boolean;
+  /** 批量重生配音在途（后端 M9 半：GET storyboard 合并的任务级实时字段）。 */
+  audio_regen_running?: boolean;
   frames?: Frame[];
 };
 
@@ -262,6 +264,11 @@ function setServerFrame(
     ...b,
     frames: (b.frames ?? []).map((f) => (f.id === id ? { ...f, ...patch } : f)),
   };
+}
+
+/** 服务端任务级标志：批量重生配音在途（与帧同源，下一次轮询可见）。 */
+function setServerBatchAudio(running: boolean): void {
+  (h.board as Board).audio_regen_running = running;
 }
 
 const keyOf = (init: RequestInit | undefined): string =>
@@ -1140,10 +1147,14 @@ describe("详情页单帧重生：按帧 id + op 结案（帧身份计划 §3.5 
     });
 
     it("批量配音进行中（音频设置区发起）：逐帧 running 不在详情页逐帧接回", async () => {
+      // task payload 是批量发起前的冻结快照（ready 任务不轮询 task 查询，批量结束后也没有任何东西
+      // 再失效它）；实时标志在 storyboard 上（后端 M9 半合并）。修前读冻结 payload：冻结为 false 时
+      // 批量在途的逐帧 running 被逐帧接回、每帧弹一次「配音已更新」。
       h.taskQuery.data = {
         ...readyTask,
-        payload: { audio_regen_running: true },
+        payload: { audio_regen_running: false },
       };
+      setServerBatchAudio(true);
       openRound(fid(0), "batch-op", "audio_only");
       await mount();
       await selectFrame(0);
@@ -1154,6 +1165,27 @@ describe("详情页单帧重生：按帧 id + op 结案（帧身份计划 §3.5 
       await refocus();
       expect(isTracked()).toBe(false);
       expectNoToast();
+    });
+
+    it("批量配音已结束（task payload 冻结 true、storyboard 实时 false）：逐帧 running 照常接回并提示", async () => {
+      // 冻结为 true 的另一面：接回腿整页失效，直到切窗口触发 focus refetch 或刷新页面。
+      h.taskQuery.data = {
+        ...readyTask,
+        payload: { audio_regen_running: true },
+      };
+      setServerBatchAudio(false);
+      openRound(fid(0), "op-elsewhere", "visual_only", 4);
+      await mount();
+      await selectFrame(0);
+
+      expect(isTracked()).toBe(true);
+      expect(h.regenRequests).toHaveLength(0);
+
+      finishRegen();
+      await advance(3000);
+      expect(isTracked()).toBe(false);
+      expect(h.toastSuccess).toHaveBeenCalledTimes(1);
+      expect(h.toastSuccess).toHaveBeenCalledWith(UPDATED_TEXT);
     });
   });
 
@@ -1256,6 +1288,7 @@ describe("详情页单帧重生：按帧 id + op 结案（帧身份计划 §3.5 
       ...readyTask,
       payload: { audio_regen_running: true },
     };
+    setServerBatchAudio(true);
     // 该帧已在批量配音的在途表里，但还没轮到：帧上仍是上一轮终态
     h.onRegen = () =>
       Promise.resolve(
@@ -1293,6 +1326,7 @@ describe("详情页单帧重生：按帧 id + op 结案（帧身份计划 §3.5 
       ...readyTask,
       payload: { audio_regen_running: true },
     };
+    setServerBatchAudio(true);
     h.onRegen = () =>
       Promise.resolve(
         reply(202, {

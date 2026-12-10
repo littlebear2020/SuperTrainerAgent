@@ -238,4 +238,34 @@ describe("详情页 FrameOpsPanel 按帧 id 挂载（PR3 Task 3.1）", () => {
 
     expect(panelTextareas()[0]!.value).toBe(DRAFT);
   });
+
+  /** 面板里的「上传替换」按钮。 */
+  function uploadButton(): HTMLButtonElement {
+    const btn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("上传替换"),
+    );
+    expect(btn, "面板里找不到「上传替换」").toBeTruthy();
+    return btn!;
+  }
+
+  it("批量配音标志读 storyboard 实时字段（M9 详情页半）：task payload 冻结 true、storyboard false → 上传替换可点", async () => {
+    // ready 任务不轮询 task 查询，批量结束后也没有任何东西再失效它 → payload 冻结在发起那一刻的值。
+    h.task = { ...h.task, payload: { audio_regen_running: true } };
+    h.storyboard = { ...board([FRAME_A, FRAME_B]), audio_regen_running: false };
+
+    await renderDetail();
+    await selectFrame(0);
+
+    expect(uploadButton().disabled).toBe(false);
+  });
+
+  it("批量配音在途（storyboard true）→ 上传替换禁用，哪怕 task payload 冻结 false", async () => {
+    h.task = { ...h.task, payload: { audio_regen_running: false } };
+    h.storyboard = { ...board([FRAME_A, FRAME_B]), audio_regen_running: true };
+
+    await renderDetail();
+    await selectFrame(0);
+
+    expect(uploadButton().disabled).toBe(true);
+  });
 });
