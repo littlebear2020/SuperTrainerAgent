@@ -1,6 +1,6 @@
 # Video-gen 帧身份复核跟进批：Trae 评估逐条核实与修复
 
-> **状态**：已执行（2026-12-10；来源：Trae 对 2026-12-09 帧身份复核批 PR #115–#117 + 收尾 `66d324d9` 的代码评估；分支 `frame-review-followup` → PR → main（rebase 合入；PR 号与合入 commit 在收尾 docs 批回填）；未部署、未调用付费 API、未跑 live）。
+> **状态**：已执行（2026-12-10；来源：Trae 对 2026-12-09 帧身份复核批 PR #115–#117 + 收尾 `66d324d9` 的代码评估；分支 `frame-review-followup` → PR #118 → main（rebase 合入 `ed5b8872`）；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：详情页的批量配音在途标志改读随分镜轮询的实时字段（M9 遗漏的详情页半）；重排遇到分组帧下标里的非整数脏数据不再 500；缺 / 不可解析时间戳的滞留 running 不再永久锁死 PUT 与上传替换；其余 25 个非付费写操作 mutation 统一 `networkMode: "always"`（离线当场发、失败可见、恢复联网不补发）。M-2 补注释说明两处守卫口径；L-1 / L-2 / L-4 与核实中发现的两个同类缺口登记 backlog。
 > **关键决策**：守卫侧新增「可证在途」判定（running 且时间戳可解析且未过 10 分钟折算线），GET 折算与 `owns_round` 的口径不动（向后兼容旧数据）；重生画面描述端点缺锁内复核（TOCTOU）不在本批改、登记 backlog；L-3 按用户选择扩到 video-gen 全部写操作，实际 25 个（评估清单的 24 个之外还有 `useUpdateStory`）。
 > **影响面**：frontend `video-gen-detail.tsx`、`hooks.ts` + 4 个测试文件；backend `routers/video_gen.py`、`video_gen/frame_ops.py`、`video_gen/frame_rounds.py` + 3 个测试文件；`docs/findings-backlog.md`（追加 6 行）、`docs/plans/2026-12-08-video-gen-frame-op-identity-plan.md`（追加 1 行）；`config_version` 未碰；worker、镜像、skills 一行未动。
@@ -75,6 +75,11 @@
 | `pnpm exec playwright test video-gen-frame-visual-isolation --reporter=line`（同一份代码单跑） | `2 passed (10.7s)`；`playwright exit=0` |
 | `pnpm exec playwright test video --reporter=line`（第 2 轮全量） | `73 passed (51.7s)`；`playwright exit=0` |
 | pre-commit（每笔 commit 自动） | 4 笔均 Passed；L-3 那笔首次被 `eslint (frontend)` 自动改写测试文件（`Failed - files were modified by this hook`），重新暂存后再提交 Passed |
+
+## AI 评审处置
+
+- PR #118 第 1 轮：`Review complete: 0 finding(s) across 5 selected item(s)`（无 high / medium / low，无内联评论、无 review 提交）→ 无需修复轮。
+- PR 侧 CI 7 项全绿（backend-unit-tests / e2e-tests / frontend-unit-tests / lint-frontend / perf-budgets / quick-checks / review）→ 按约定 `gh pr merge --rebase` 合入，合入 commit `ed5b8872`（2026-12-10 07:02 UTC）。
 
 ## 未验证边界
 
