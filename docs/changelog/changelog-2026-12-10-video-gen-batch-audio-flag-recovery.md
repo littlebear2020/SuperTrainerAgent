@@ -1,6 +1,6 @@
 # Video-gen 批量配音在途标志的恢复（N-1）：轮询不再门在跟踪项上 + 自动 recompose 等标志转 false
 
-> **状态**：已执行（2026-12-10；来源：Trae 对跟进批 PR #118 的第 2 轮评估——5 项修复全部确认无回归，剩 1 项残留 N-1 与 1 项上轮漏掉的真实缺口；分支 `batch-audio-flag-recovery` → PR #\_\_ → main（rebase 合入 `________`）；未部署、未调用付费 API、未跑 live）。
+> **状态**：已执行（2026-12-10；来源：Trae 对跟进批 PR #118 的第 2 轮评估——5 项修复全部确认无回归，剩 1 项残留 N-1 与 1 项上轮漏掉的真实缺口；分支 `batch-audio-flag-recovery` → PR #119 → main（rebase 合入；合入 commit 与 AI 评审处置在收尾 docs 批回填）；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：详情页与课程分镜页的轮询条件去掉 `&& regenOpsRef.current.size > 0`——批量配音不是这两页的逐帧 op，标志单独维持轮询直到后端清掉它；音频设置区 watcher 在全帧结案后等 `audio_regen_running` 转 false 才发起自动 recompose（原先在后端 concat / LLM 分段 / 写 SRT 期间就发，必吃 409）。后端补一条特征化测试钉住「标志 true ⇒ recompose 409、后台结束才清标志摘登记」。
 > **关键决策**：watcher 只在全成功路径上等标志（部分失败照旧立即收尾，它不发 recompose），12 分钟看门狗在等标志期间仍可达；不为此加客户端时间上限（残留标志会让两页持续 3s 轮询，登记 backlog）；后端顺序用特征化测试钉住，而不是只写进 changelog。
 > **影响面**：frontend `video-gen-detail.tsx`、`remotion-course-storyboard.tsx`、`video-gen-detail-audio-settings.tsx` + 3 个测试文件；backend 1 个测试文件（无生产代码改动）；`docs/findings-backlog.md`（追加 1 行）、`docs/plans/2026-12-08-video-gen-frame-op-identity-plan.md`（追加 1 行）；`config_version` 未碰；worker、镜像、skills 一行未动。
@@ -77,10 +77,6 @@
 | `pnpm exec playwright test video --reporter=line` | `73 passed (54.9s)`；exit=0 |
 | `make check`（根：ruff + eslint/tsc/prettier/knip/i18n + docs convention） | `✖ 119 problems (0 errors, 119 warnings)`；`All matched files use Prettier code style!`；`i18n key 存活检测通过：950 个叶子全活`；`OK 仓库治理约定全过`；`make check exit=0` |
 | `python3 scripts/check_docs_convention.py` | `OK 仓库治理约定全过（docs 命名/位置/月度归档/根目录白名单/CLAUDE 指针/测试落位/plan 状态头/backend/docs 形态/二进制禁区门禁/禁区规则镜像一致性）`；exit=0 |
-
-## AI 评审处置
-
-__OCR__
 
 ## 未验证边界
 
