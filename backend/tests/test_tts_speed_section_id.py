@@ -196,9 +196,12 @@ def test_all_tts_call_sites_wire_section_id():
     for fn in _payload_wired:
         src = inspect.getsource(fn)
         assert '"section_id": payload.get("course_project_id")' in src, f"{fn.__name__} 须透传 section_id"
-    # _generate_draft_audio 的 payload 局部变量名是 pl
-    src = inspect.getsource(service_mod.VideoGenService._generate_draft_audio)
-    assert '"section_id": pl.get("course_project_id")' in src, "_generate_draft_audio 须透传 section_id"
+    # _generate_draft_audio 的 payload 局部变量名是 pl。2026-12-09 复核批 N3 把
+    # _generate_draft_audio 拆成「去重薄壳 + _generate_draft_audio_impl」，真正的
+    # TTS 调用点在 impl 里，静态守护跟着看 impl。
+    src = inspect.getsource(service_mod.VideoGenService._generate_draft_audio_impl)
+    assert '"section_id": pl.get("course_project_id")' in src, "_generate_draft_audio_impl 须透传 section_id"
+    assert "_generate_draft_audio_impl" in inspect.getsource(service_mod.VideoGenService._generate_draft_audio), "_generate_draft_audio 薄壳须仍然委托给 _generate_draft_audio_impl（否则本守护会脱靶）"
     # _regenerate_frame（单帧重生）：直接 tts_mod.synthesize，局部变量 + 条件 kwargs
     src = inspect.getsource(service_mod.VideoGenService._regenerate_frame)
     assert '_tts_section_id = payload.get("course_project_id")' in src, "_regenerate_frame 须透传 section_id"

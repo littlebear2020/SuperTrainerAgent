@@ -295,8 +295,14 @@ async def test_preview_all_bg_failure_writes_preview_error(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_preview_all_bg_reads_storyboard_once(tmp_path, monkeypatch):
-    """帧级检查基于派发前一次快照：storyboard.json 读取次数 = 1（多帧批量下不随帧数放大）。"""
+@pytest.mark.parametrize("n_frames", [4, 16])
+async def test_preview_all_bg_storyboard_reads_do_not_scale_with_frame_count(tmp_path, monkeypatch, n_frames):
+    """帧级检查基于派发前一次快照：storyboard.json 的读取次数不随帧数放大（修前每帧全量重读 + parse）。
+
+    2026-12-09 复核批 Task 1.8：修前本用例的 ``_Svc`` stub 没有 ``_update_storyboard``，路由里
+    「清旧错」那次写盘抛的 ``AttributeError`` 被 ``except Exception`` 吞掉，于是「只读 1 次」量的其实是
+    「写盘没发生」。补上真实的读改写 stub 后，读盘次数 = 快照 1 次 + 清旧错的写锁内读 1 次 = 2，
+    与帧数无关。"""
     import pathlib
 
     from app.gateway.routers import video_gen as vg
@@ -306,7 +312,7 @@ async def test_preview_all_bg_reads_storyboard_once(tmp_path, monkeypatch):
     sb = {
         "title": "t",
         "config": {"video_type": "ai_image", "width": 1080, "height": 1920},
-        "frames": [{"index": i, "narration": f"n{i}", "image_prompt": f"p{i}"} for i in range(4)],
+        "frames": [{"index": i, "narration": f"n{i}", "image_prompt": f"p{i}"} for i in range(n_frames)],
     }
     (task_dir / "storyboard.json").write_text(json.dumps(sb), encoding="utf-8")
     ids = _frame_ids(task_dir)  # 帧 id 快照在计数之前取（下面的读盘计数只量 _preview_all_bg）
@@ -326,6 +332,7 @@ async def test_preview_all_bg_reads_storyboard_once(tmp_path, monkeypatch):
 
         def __init__(self):
             self.generated = []
+            self.updaters = 0
 
         async def _generate_frame_preview(self, task_id, fid, user_id, *, op_id, open_round_on_terminal=False):  # 按帧 id + 本轮 op_id；批量在终态开轮（轮次协议 PR2）
             self.generated.append(fid)
@@ -334,10 +341,19 @@ async def test_preview_all_bg_reads_storyboard_once(tmp_path, monkeypatch):
         async def _write_preview_error(self, *a, **kw):
             return None
 
+        async def _update_storyboard(self, task_dir_, updater):
+            # 真 service 的读改写（不加锁）：读盘 → 应用 updater → 写回
+            self.updaters += 1
+            path = pathlib.Path(task_dir_) / "storyboard.json"
+            data = json.loads(path.read_text(encoding="utf-8"))
+            updater(data)
+            path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
     svc = _Svc()
     await vg._preview_all_bg(svc, "vg_snap", ids, "test-user-autouse")
     assert svc.generated == ids, "快照不改变生成语义"
-    assert reads["n"] == 1, f"storyboard.json 须只读 1 次（快照派发），实际 {reads['n']} 次"
+    assert svc.updaters == 1, "清旧错的那次写盘必须真的发生（修前被 AttributeError 吞掉）"
+    assert reads["n"] == 2, f"storyboard.json 须读 2 次（派发快照 1 + 清旧错写锁内 1），实际 {reads['n']} 次"
 
 
 @pytest.mark.asyncio

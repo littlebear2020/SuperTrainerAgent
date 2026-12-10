@@ -954,3 +954,55 @@ async def test_retired_voice_batch_regen_rejected_before_cas_or_background(tmp_p
     finally:
         vg._regen_inflight.pop(("vg_edit", 0), None)
         vg._regen_inflight.pop(("vg_edit", 1), None)
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-09 复核批 N2：批量配音 / 帧重生在途时不得改配音设置
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body_kwargs", [{"voice_id": "doubao:zh_male_liufei_uranus_bigtts"}, {"tts_speed": 1.5}, {"subtitle_style": "outline"}, {"voice_id": None}])
+async def test_config_voice_change_rejected_while_regen_in_flight(tmp_path, body_kwargs):
+    """N2：有帧重生在途（含批量配音）时改音色 / 语速 / 字幕样式 / 显式 null 清空 → 409，config 一个字节都不变。
+    批量配音入口快照的旧 voice/speed 合成的音会被写回、pending 不标、config 已是新值 → 静默旧音；
+    草稿配音有 verify_drift 兜住，批量配音没有，所以只能在写入口挡。"""
+    from app.gateway.routers import video_gen as vg
+
+    svc = _make_service(tmp_path)
+    svc.get_task = AsyncMock(return_value=SimpleNamespace(status="ready", task_type="ai_image", payload="{}"))
+    svc.repo.update = AsyncMock()
+    task_dir = _task_dir(tmp_path)
+    _write_storyboard(task_dir)
+    before = (task_dir / "storyboard.json").read_bytes()
+    vg._regen_inflight[("vg_edit", "f" * 32)] = InflightOp(frame_id="f" * 32, frame_index=0, op_id="op-inflight", task=None)
+    try:
+        with pytest.raises(HTTPException) as ei:
+            await vg.update_storyboard_config(_fake_request(svc), "vg_edit", vg.UpdateStoryboardConfigRequest.model_validate(body_kwargs))
+
+        assert ei.value.status_code == 409
+        assert "有帧正在重新生成，请等待完成后再修改配音设置" in ei.value.detail
+        assert (task_dir / "storyboard.json").read_bytes() == before, "被拒的 config 改动不得落盘"
+        assert svc.repo.update.await_count == 0, "被拒的 config 改动不得双写 payload"
+    finally:
+        vg._regen_inflight.pop(("vg_edit", "f" * 32), None)
+
+
+@pytest.mark.asyncio
+async def test_config_bgm_only_allowed_while_regen_in_flight(tmp_path):
+    """N2 的边界：只改 bgm_volume 不参与配音合成，在途时照常 200（不误伤）。"""
+    from app.gateway.routers import video_gen as vg
+
+    svc = _make_service(tmp_path)
+    svc.get_task = AsyncMock(return_value=SimpleNamespace(status="ready", task_type="ai_image", payload="{}"))
+    svc.repo.update = AsyncMock()
+    task_dir = _task_dir(tmp_path)
+    _write_storyboard(task_dir)
+    vg._regen_inflight[("vg_edit", "f" * 32)] = InflightOp(frame_id="f" * 32, frame_index=0, op_id="op-inflight", task=None)
+    try:
+        await vg.update_storyboard_config(_fake_request(svc), "vg_edit", vg.UpdateStoryboardConfigRequest(bgm_volume=0.9))
+
+        cfg = json.loads((task_dir / "storyboard.json").read_text(encoding="utf-8"))["config"]
+        assert cfg["bgm_volume"] == 0.9
+    finally:
+        vg._regen_inflight.pop(("vg_edit", "f" * 32), None)

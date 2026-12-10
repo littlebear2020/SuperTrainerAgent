@@ -200,7 +200,7 @@ PR1b 不改前端，CI 不触发前端任务（同 PR1a 的口径）；前端目
 - **未部署、未调用付费 API、未跑 live**。Provider 一律是桩并断言 `generate_image` 调用次数。
 - **重生后台的内部逻辑仍按 index**（D4）：「帧表在重生期间不变」靠两道状态门（增删 / 重排只在 draft、重生只在 ready / failed）与本批新增的结构编辑 409 保证，没有在重生内部换 id。
 - **单 Gateway 进程前提**不变：在途登记仍在进程内。
-- **regenerate 入口的窄窗口行为变化**：任务级管线「启动中」时由放行变 409（偏差 ④）。
+- **regenerate 入口的窄窗口行为变化**：任务级管线「启动中」时由放行变 409（偏差 ④）。**2026-12-09 复核订正**：这条只对**盘面帧 id 缺失**的旧分镜成立（`_frame_ids_ready` 的 guard 只在 `frame_ids_missing` 时才被咨询）；带 id 的分镜上，帧级三入口（regenerate / dismiss / regenerate-audio）原先只看 `_active_tasks`，任务级管线「启动中」的那段窗口里仍会放行——2026-12-09 复核批已把这三处改成认 `_task_level_pipeline_active`。
 - **旧前端兼容的证据形态同 PR1a**：CI 对不改前端的 PR 不触发前端任务；前端目录与基准逐哈希相同（`git rev-parse HEAD:frontend 5522128e:frontend` → 都是 `b06784d21de462c3fcb688249d20f0a1810a247f`），本地套件结果见下方「旧前端套件」。
 - **「仍在途」的判据用了既有的 10 分钟折算线**：守卫②区分「被更新的一轮取代」与「帧上残留的旧 op_id」靠的是帧状态 running 且未过折算线（`_frame_state_is_stale`），没有新增时间戳比较。一轮合法地跑超过 10 分钟时，并发的批量结果可以先提交、随后被这一轮覆盖——两份都是同一帧的图，不产生跨帧写入。
 - **PR1a 遗留**：PR #99 评审 low 发现 1（`write_storyboard_file` 未做 tmp+rename、不持写锁）仍待 Task 6 登记 backlog。
