@@ -349,6 +349,10 @@ function AddModelWizard({
   const [accountId, setAccountId] = useState<string | null>(channelId);
   const [snapshot, setSnapshot] = useState<ModelConfigChannel | null>(null);
   const [createdByWizard, setCreatedByWizard] = useState(false);
+  // 步骤 ① 选的能力：步骤 ② 默认停在它上面。账号的协议族支持多能力时尤其要紧——
+  // 选「生视频」进来，步骤 ② 不该落回账号的第一个能力「生图」。
+  const [step1Capability, setStep1Capability] =
+    useState<ModelConfigCapability | null>(null);
 
   // 写入直接打 api（保存序列要按顺序做「建 → 探活 → 启用」，mutation 的 onSuccess 时机不够用），
   // 成功后统一失效 model-config 命名空间，与 hooks 里的写入出口同一口径。
@@ -423,9 +427,10 @@ function AddModelWizard({
           channels={channels}
           invalidate={invalidate}
           onClose={onClose}
-          onReady={(channel, created) => {
+          onReady={(channel, created, capability) => {
             setSnapshot(channel);
             setCreatedByWizard(created);
+            setStep1Capability(capability);
             setAccountId(channel.id);
           }}
         />
@@ -438,6 +443,7 @@ function AddModelWizard({
           forms={forms}
           bindings={bindings}
           createdByWizard={createdByWizard}
+          initialCapability={step1Capability}
           refetchBindings={refetchBindings}
           invalidate={invalidate}
           onClose={onClose}
@@ -498,7 +504,11 @@ function AccountStep({
   channels: ModelConfigChannel[];
   invalidate: () => void;
   onClose: () => void;
-  onReady: (channel: ModelConfigChannel, created: boolean) => void;
+  onReady: (
+    channel: ModelConfigChannel,
+    created: boolean,
+    capability: ModelConfigCapability,
+  ) => void;
 }) {
   const { t } = useI18n();
   const c = t.console;
@@ -563,7 +573,7 @@ function AccountStep({
     if (busyRef.current || option === null) return;
     if (reuse !== NEW_ACCOUNT) {
       const channel = reusable.find((item) => item.id === reuse);
-      if (channel) onReady(channel, false);
+      if (channel) onReady(channel, false, draft.capability);
       return;
     }
     const endpoint = draft.endpoint.trim();
@@ -645,13 +655,13 @@ function AccountStep({
       }
       invalidate();
       if (keyBody === null) {
-        onReady(created, true);
+        onReady(created, true, draft.capability);
         return;
       }
       try {
         await addModelChannelCredential(created.id, keyBody);
         invalidate();
-        onReady(created, true);
+        onReady(created, true, draft.capability);
       } catch (keyError) {
         // 账号建好了、密钥没存上：留在 ① 给「重试保存密钥 / 停用这个账号」
         setPending({
@@ -673,7 +683,7 @@ function AccountStep({
     try {
       await addModelChannelCredential(pending.channel.id, pending.body);
       invalidate();
-      onReady(pending.channel, true);
+      onReady(pending.channel, true, draft.capability);
     } catch (keyError) {
       setPending({
         ...pending,
@@ -1069,6 +1079,7 @@ function ModelsStep({
   forms,
   bindings,
   createdByWizard,
+  initialCapability,
   refetchBindings,
   invalidate,
   onClose,
@@ -1077,6 +1088,8 @@ function ModelsStep({
   forms: ModelConfigForms;
   bindings: ModelConfigBinding[];
   createdByWizard: boolean;
+  /** 步骤 ① 选的能力；从账号卡片直接进来时为 null（落到账号的第一个能力）。 */
+  initialCapability: ModelConfigCapability | null;
   refetchBindings: () => Promise<ModelConfigBinding[]>;
   invalidate: () => void;
   onClose: () => void;
@@ -1088,7 +1101,14 @@ function ModelsStep({
     combos.some((combo) => combo.capability === item.name),
   );
   const [capState, setCapState] = useState<CapState>(() =>
-    initialCapState(forms, combos, capabilities[0]?.name ?? "llm"),
+    initialCapState(
+      forms,
+      combos,
+      initialCapability !== null &&
+        capabilities.some((item) => item.name === initialCapability)
+        ? initialCapability
+        : (capabilities[0]?.name ?? "llm"),
+    ),
   );
   const capability = capState.capability;
   const combo = combos.find((item) => item.capability === capability) ?? null;
