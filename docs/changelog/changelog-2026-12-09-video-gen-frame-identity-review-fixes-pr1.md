@@ -1,6 +1,6 @@
 # Video-gen 帧身份复核修复 PR1：受理与读出守卫
 
-> **状态**：已执行（2026-12-10；执行计划 `docs/plans/2026-12-09-video-gen-frame-identity-review-fixes-plan.md` §3 Task 1.1–1.10；分支 `frame-review-fixes-pr1` → PR #__PR__ → main，rebase 合入 `__SHA__`；未部署、未调用付费 API、未跑 live）。
+> **状态**：已执行（2026-12-10；执行计划 `docs/plans/2026-12-09-video-gen-frame-identity-review-fixes-plan.md` §3 Task 1.1–1.10；分支 `frame-review-fixes-pr1` → PR #115 → main（rebase 合入；合入 commit 在收尾 docs 批回填）；未部署、未调用付费 API、未跑 live）。
 > **TL;DR**：补齐 2026-12-08 帧身份批留下的受理守卫缺口——`/render` 补上在途重生预检；帧级三入口认任务级「启动中」窗口；模式不同不再「加入」在途那一轮；在途重生时改帧输入 / 字幕 / 配音设置一律 409；GET 折算跳过本进程在途帧；草稿配音按 task 去重；GET storyboard 带上实时 `audio_regen_running`。另补 5 处测试缺口与 4 处文档订正（A1/A2/A5/A6）。
 > **关键决策**：D1–D4 按计划推荐执行——只挡在途**重生**、不挡在途预览（预览由 D16 提交点指纹复核收口）；配音设置只拦 `voice_id` / `tts_speed` / `subtitle_style`（含显式清空音色），BGM 音量照常可改。
 > **影响面**：`backend/app/gateway/routers/video_gen.py`、`backend/app/gateway/video_gen/service.py`；新增 `test_draft_audio_inflight.py`、`test_frame_input_edit_guards.py`、`test_frame_rounds_unit.py`，改 10 个既有测试文件；`config_version` 未碰；前端、worker、镜像一行未动。
