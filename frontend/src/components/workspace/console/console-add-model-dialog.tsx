@@ -1917,6 +1917,8 @@ function ModelsStep({
                   value={manualId}
                   onChange={(event) => {
                     setManualId(event.target.value);
+                    // 两条红字说的都是上一个 id：输入框一改就失效
+                    setManualTaken(null);
                     setManualInvalid(false);
                   }}
                   onKeyDown={(event) => {
