@@ -31,6 +31,7 @@ import {
   describeParams,
 } from "@/core/console/model-config/schema-form";
 import type {
+  ModelConfigAuditRow,
   ModelConfigBinding,
   ModelConfigCapability,
   ModelConfigChannel,
@@ -72,6 +73,38 @@ function isCode(error: unknown, code: string): error is ModelConfigApiError {
 
 function truncate(text: string, max = DETAIL_MAX): string {
   return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
+/**
+ * ISO 时间串 → 毫秒；缺失或解析不了返回 null。
+ *
+ * 不带时区后缀的串按 UTC 解析：后端 `_now()` 写的就是 UTC，SQLite 读回来会丢掉时区后缀。
+ */
+function epoch(iso: string | null | undefined): number | null {
+  if (!iso) return null;
+  const ms = Date.parse(/[zZ]|[+-]\d{2}:?\d{2}$/.test(iso) ? iso : `${iso}Z`);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+/**
+ * 账号级探活结论是否已过期：探活记录早于渠道或生效凭据的最后变更时间。
+ *
+ * 换了密钥、改了端点之后，旧的「连接正常 / 失败」都不再算数，按「未验证」渲染，等管理员重新探活。
+ * 已知偏宽：改渠道名、调整排序、编辑凭据标签这类无关编辑也会抬高变更时间。
+ */
+function probeIsStale(
+  record: ModelConfigAuditRow,
+  channel: ModelConfigChannel,
+): boolean {
+  const probedAt = epoch(record.created_at);
+  if (probedAt === null) return false;
+  const changedAt = [
+    epoch(channel.updated_at),
+    ...channel.credentials
+      .filter((item) => item.active)
+      .map((item) => epoch(item.updated_at)),
+  ].reduce<number>((latest, value) => Math.max(latest, value ?? 0), 0);
+  return changedAt > probedAt;
 }
 
 /** 某渠道（协议族 × 预设）在某能力下的组合；组合已随后端登记变化消失时为 null。 */
@@ -592,6 +625,9 @@ function AccountCard({
     channel.protocol_family,
   );
   const record = probeQuery.data ?? null;
+  // 换密钥 / 改端点之后旧的探活结论不再算数（见 probeIsStale）
+  const stale = record !== null && probeIsStale(record, channel);
+  const detail = record?.detail ?? "";
   const passed = rows.filter((row) => row.probe_status === "pass").length;
   const failed = rows.filter((row) => row.probe_status === "fail").length;
   const summaryText =
@@ -600,19 +636,18 @@ function AccountCard({
       : c.mmProbeByModel;
   const probeText = !channelProbeSupported
     ? summaryText
-    : record === null
+    : record === null || stale
       ? c.mmProbeUnverified
-      : record.detail === null || record.detail === ""
+      : detail === ""
         ? c.mmProbeOk(
             record.duration_ms ?? 0,
             formatDateTime(record.created_at),
           )
-        : truncate(record.detail);
-  const probeTone = !channelProbeSupported
-    ? "text-muted-foreground"
-    : record === null
+        : `${truncate(detail)} · ${formatDateTime(record.created_at)}`;
+  const probeTone =
+    !channelProbeSupported || record === null || stale
       ? "text-muted-foreground"
-      : record.detail === null || record.detail === ""
+      : detail === ""
         ? "text-emerald-600 dark:text-emerald-400"
         : "text-red-600 dark:text-red-400";
 
@@ -713,7 +748,7 @@ function AccountCard({
             className={`text-xs ${probeTone}`}
             data-testid={`account-probe-${channel.id}`}
             title={
-              channelProbeSupported && record?.detail
+              channelProbeSupported && !stale && record?.detail
                 ? record.detail
                 : undefined
             }
