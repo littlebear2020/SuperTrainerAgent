@@ -166,7 +166,11 @@ async def test_with_liveness_ticks_and_stops(repo, tmp_path):
     repo.touch = _counting_touch
 
     async with svc.with_liveness("t2"):
-        await asyncio.sleep(0.18)
+        # 等条件而不是等固定时长：机器负载高时 0.18s 内可能只滴答一次（上限 2s）
+        for _ in range(200):
+            if touch_count >= 2:
+                break
+            await asyncio.sleep(0.01)
         assert touch_count >= 2, f"上下文内 updated_at 须前进 ≥2 次，实际 {touch_count}"
         assert svc._liveness_covered("t2"), "活跃 with_liveness 期间任务须登记为已覆盖"
         task = await repo.get("t2")
