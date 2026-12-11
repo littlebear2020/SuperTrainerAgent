@@ -732,6 +732,30 @@ async def test_legacy_names_sharing_one_model_stay_editable(store: ModelConfigSt
 
 
 @pytest.mark.asyncio
+async def test_a_legacy_whitespace_upstream_model_stays_editable(store: ModelConfigStore) -> None:
+    """360 智搜 / 360 网页分析曾把上游模型当显示标签（允许带空白）。订正成「必须是真实 id」之后，
+    库里已有的带空白旧行不能被无关的 PATCH（停用 / 改参数）锁死；改成新的带空白值仍然要拒。"""
+    channel = await _channel(store, "360 搜索", protocol_family="json_search", preset="qihu", base_url="https://api.360.cn/v1")
+    async with get_session_factory()() as session:  # 写入口已不收带空白的值：直接改库造出存量行
+        session.add(CapabilityBindingRow(id="legacy-1", channel_id=channel["id"], capability="search", name="360 智搜", upstream_model="360 智搜", priority=1, created_by=ADMIN, updated_by=ADMIN))
+        await session.commit()
+    legacy = await store.get_binding("legacy-1")
+
+    disabled = await store.update_binding(legacy["id"], version=legacy["version"], patch={"enabled": False})
+    assert disabled["enabled"] is False and disabled["upstream_model"] == "360 智搜"
+    edited = await store.update_binding(legacy["id"], version=disabled["version"], patch={"params": {"count": 8}})
+    assert edited["params"] == {"count": 8}
+    with pytest.raises(InvalidInput) as blank:
+        await store.update_binding(legacy["id"], version=edited["version"], patch={"upstream_model": "aiso pro"})
+    assert blank.value.code == "invalid_upstream_model"
+    fixed = await store.update_binding(legacy["id"], version=edited["version"], patch={"upstream_model": "aiso-pro"})
+    assert fixed["upstream_model"] == "aiso-pro"
+    with pytest.raises(InvalidInput) as fresh:
+        await store.create_binding(channel_id=channel["id"], capability="search", name="新行", upstream_model="aiso max")
+    assert fresh.value.code == "invalid_upstream_model"
+
+
+@pytest.mark.asyncio
 async def test_first_enabled_llm_binding_becomes_system_default(store: ModelConfigStore) -> None:
     """只要还有启用的对话模型，就恰好有一条系统默认：没有默认时第一条启用的绑定自动顶上。"""
     channel = await _channel(store)
