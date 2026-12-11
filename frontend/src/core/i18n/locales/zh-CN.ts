@@ -434,6 +434,7 @@ export const zhCN: Translations = {
     mwChatMultiHint:
       "选了多个模型时，注册名与显示名按模型 id 自动生成；只要一个时才能单独改。",
     mwChatName: "注册名",
+    mwChatNameTaken: (name: string) => `注册名 ${name} 已被占用，请换一个。`,
     mwCreated: "已建成",
     mwCreatedButDisabled: (count: number) =>
       `向导被关闭时保存没走完：已创建 ${count} 个对话模型但还没启用，请回到「模型」页确认后再启用。`,
@@ -460,6 +461,7 @@ export const zhCN: Translations = {
     mwManualTaken: (binding: string, account: string) =>
       `这个 id 已被 ${binding}（${account}）占用，不能重复添加。`,
     mwModelRequired: "请填写上游模型 id。",
+    mwNameNotRetryable: "改不了，请换一个注册名",
     mwNewAccount: "新建一个账号",
     mwNext: "下一步",
     mwNoKeyNeeded: "这个接入方式不需要密钥。",
