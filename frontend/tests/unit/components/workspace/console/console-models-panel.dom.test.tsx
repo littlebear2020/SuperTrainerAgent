@@ -871,6 +871,8 @@ describe("models panel", () => {
     expect(status.textContent).toContain("鉴权失败（HTTP 401）");
     expect(status.textContent).not.toContain("x".repeat(200));
     expect(status.getAttribute("title")).toBe(detail);
+    // 失败结论也带上探活时间：光看「失败」不知道是什么时候失败的
+    expect(status.textContent).toMatch(/ · 2026/);
   });
 
   it("审计窗口里没有账号级探活记录时显示「未验证」（别的动作与行级测试都不算）", async () => {
@@ -889,6 +891,59 @@ describe("models panel", () => {
     await renderPanel();
     expect(textOf('[data-testid="account-probe-c1"]')).toBe(
       zh("mmProbeUnverified"),
+    );
+  });
+
+  it("探活记录早于渠道的变更时间时按「未验证」渲染（改端点后旧结论不算数）", async () => {
+    channels = channels.map((channel) =>
+      channel.id === "c1"
+        ? { ...channel, updated_at: "2026-12-10T09:00:00Z" }
+        : channel,
+    );
+    await renderPanel();
+    const status = one<HTMLElement>(
+      container,
+      '[data-testid="account-probe-c1"]',
+    );
+    expect(status.textContent).toBe(zh("mmProbeUnverified"));
+    expect(status.className).toContain("text-muted-foreground");
+    expect(status.getAttribute("title")).toBeNull();
+  });
+
+  it("探活记录早于生效凭据的变更时间时按「未验证」渲染（换密钥后旧结论不算数）", async () => {
+    channels = channels.map((channel) =>
+      channel.id === "c1"
+        ? {
+            ...channel,
+            credentials: channel.credentials.map((item) => ({
+              ...item,
+              updated_at: "2026-12-10T09:00:00Z",
+            })),
+          }
+        : channel,
+    );
+    await renderPanel();
+    expect(textOf('[data-testid="account-probe-c1"]')).toBe(
+      zh("mmProbeUnverified"),
+    );
+  });
+
+  it("渠道与生效凭据的变更都早于探活时仍显示「连接正常」", async () => {
+    channels = channels.map((channel) =>
+      channel.id === "c1"
+        ? {
+            ...channel,
+            updated_at: "2026-12-10T07:00:00Z",
+            credentials: channel.credentials.map((item) => ({
+              ...item,
+              updated_at: "2026-12-10T07:30:00Z",
+            })),
+          }
+        : channel,
+    );
+    await renderPanel();
+    expect(textOf('[data-testid="account-probe-c1"]')).toMatch(
+      /连接正常 · 120 ms · 2026/,
     );
   });
 
