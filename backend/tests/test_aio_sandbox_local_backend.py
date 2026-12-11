@@ -502,15 +502,16 @@ def test_nonempty_environment_warns_without_leaking_values(caplog):
 def test_empty_environment_does_not_warn(caplog):
     import logging as _logging
 
-    backend = LocalContainerBackend(
-        image="sandbox:latest",
-        base_port=8080,
-        container_prefix="sandbox",
-        config_mounts=[],
-        environment={},
-    )
-
+    # 构造也要放进 at_level 里：__init__ 会打一条 INFO（Apple Container 不可用、回退 Docker），
+    # 同一 worker 里先跑过 apply_logging_level 的用例会把 deerflow logger 抬到 INFO，这条就漏进来了。
     with caplog.at_level(_logging.WARNING, logger="deerflow.community.aio_sandbox.local_backend"):
+        backend = LocalContainerBackend(
+            image="sandbox:latest",
+            base_port=8080,
+            container_prefix="sandbox",
+            config_mounts=[],
+            environment={},
+        )
         backend._warn_if_environment_nonempty()
 
     assert not caplog.records
