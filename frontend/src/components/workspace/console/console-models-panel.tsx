@@ -625,8 +625,10 @@ function AccountCard({
     channel.protocol_family,
   );
   const record = probeQuery.data ?? null;
-  // 换密钥 / 改端点之后旧的探活结论不再算数（见 probeIsStale）
-  const stale = record !== null && probeIsStale(record, channel);
+  // 换密钥 / 改端点之后旧的探活结论不再算数（见 probeIsStale）；没有生效凭据时同样不算数——
+  // 停用 / 删除唯一密钥后 `changedAt` 落回渠道自己的变更时间，旧的「连接正常」会留在卡片上
+  const stale =
+    record !== null && (keyMissing || probeIsStale(record, channel));
   const detail = record?.detail ?? "";
   const passed = rows.filter((row) => row.probe_status === "pass").length;
   const failed = rows.filter((row) => row.probe_status === "fail").length;

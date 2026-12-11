@@ -460,6 +460,7 @@ export const zhCN: Translations = {
     mwManualId: "手动添加模型 id",
     mwManualTaken: (binding: string, account: string) =>
       `这个 id 已被 ${binding}（${account}）占用，不能重复添加。`,
+    mwModelIdSpace: "上游模型 / 音色 id 不能含空白，请去掉空格后再保存。",
     mwModelRequired: "请填写上游模型 id。",
     mwNameNotRetryable: "改不了，请换一个注册名",
     mwNewAccount: "新建一个账号",
@@ -478,6 +479,7 @@ export const zhCN: Translations = {
     mwParamRequired: (name: string) => `请填写必填参数 ${name}。`,
     mwPartialTitle: "部分模型没有添加成功",
     mwRequiredParams: "必填参数",
+    mwRequestRejected: "改不了，请按上面的原因修正后重开向导",
     mwRetryFailed: "重试失败项",
     mwRetryKey: "重试保存密钥",
     mwReuseOption: (name: string, key: string) =>
