@@ -1,6 +1,6 @@
 # 后端两条偶发用例修稳；向导「已被占用」红字改输入框即清
 
-> **状态**：已执行（2026-12-11；分支 `fix/test-flake-and-taken-hint`；未部署、未调用付费 API、未跑 live）
+> **状态**：已执行并合入 main（2026-12-11；PR #123，rebase 合入 `c39c2ad3`；未部署、未调用付费 API、未跑 live）
 > **TL;DR**：PR #122 收尾时登记的三条遗留清掉两条：① 沙箱空环境用例把构造也放进 `caplog.at_level`，不再受同一 worker 里 `deerflow` logger 档位影响；② liveness 滴答用例改成等条件（上限 2s），不再吃机器负载；③ 向导命中「已被占用」后改输入框，红字当场消失。
 > **关键决策**：两条后端用例只动测试、不碰产品代码——沙箱那条的根因在测试自身的断言范围（`__init__` 在 `at_level` 之外打 INFO），liveness 那条是固定 0.18s 的时长假设；③ 只在 onChange 里补 `setManualTaken(null)`，`addManual` 的早退顺序不动（`manualInvalid` 那条经核实不可达）。
 > **影响面**：backend 2 个测试文件；frontend 1 个组件 + 1 个测试文件；后端无产品逻辑变更、无 i18n 改动；`config_version` 未碰；禁区一行未动。
@@ -28,6 +28,8 @@ PR #122 的全量后端测试两次红在两条与代码无关的用例上（`te
 - 根 `make check` → `All checks passed!`（ruff）；`1457 files already formatted`；eslint `✖ 119 problems (0 errors, 119 warnings)`（存量 warning）；`All matched files use Prettier code style!`；`i18n key 存活检测通过：1075 个叶子全活。`；`OK 仓库治理约定全过`
 - `cd backend && make test` → `12347 passed, 109 skipped, 639 warnings in 114.54s (0:01:54)`
 - `cd frontend && pnpm check && pnpm test` → eslint `✖ 119 problems (0 errors, 119 warnings)`；`All matched files use Prettier code style!`；`Test Files 344 passed (344)`；`Tests 2979 passed (2979)`（stderr 里的 `ECONNREFUSED 127.0.0.1:3000` 与 `blob:mock` 是别处用例的存量噪声，非本批文件，退出码 0）
+- PR #123 CI `GH_REPO=littlebear2020/SuperTrainerAgent gh pr checks 123 --watch` → `backend-unit-tests` / `frontend-unit-tests` / `lint-frontend` / `e2e-tests` / `perf-budgets` / `quick-checks` / `review` 全部 `pass`（e2e 10m58s）
+- AI 评审（OpenCodeReview 第 1 轮）→ `Review complete: 0 finding(s) across 1 selected item(s).`；无内联评论，无第 2 轮
 
 ## 未验证
 
