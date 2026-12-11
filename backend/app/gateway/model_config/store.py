@@ -666,7 +666,10 @@ class ModelConfigStore:
         clean_model = (upstream_model or "").strip()
         # 这类工具没有「模型」要发给上游，upstream_model 只是显示标签（seed 写的就是渠道名），可以带空白
         is_label = combo.model_is_label
-        if not clean_model or len(clean_model) > 128 or (not is_label and any(ch.isspace() for ch in clean_model)):
+        # 存量例外：360 智搜 / 360 网页分析曾把上游模型当显示标签，库里可能已有带空白的旧行；订正成「必须是真实 id」之后，
+        # 这些行不能被无关编辑（停用 / 改参数）锁死——只拦「改成」新的带空白值（``previous_model`` 是这条绑定原来的 model）
+        model_unchanged = previous_model is not None and clean_model == previous_model.strip()
+        if not clean_model or len(clean_model) > 128 or (not is_label and not model_unchanged and any(ch.isspace() for ch in clean_model)):
             raise InvalidInput("invalid_upstream_model", "上游模型 / 音色 id 不能为空、最长 128 个字符；模型与音色 id 不能含空白。")
         siblings = (await session.execute(sa.select(CapabilityBindingRow))).scalars().all()
         if capability == CAPABILITY_LLM:
