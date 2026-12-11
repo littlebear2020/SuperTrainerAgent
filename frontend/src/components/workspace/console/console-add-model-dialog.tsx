@@ -72,6 +72,9 @@ export const PROBE_COOLDOWN_RETRY_MS = 10_500;
 /** 后端对绑定名的长度上限（对话绑定另有「不含空白与斜杠」）。 */
 const NAME_MAX = 64;
 
+/** 后端对绑定参数 `display_name` 的长度上限。 */
+const DISPLAY_NAME_MAX = 64;
+
 /** 「新建一个账号」在复用单选里的取值（其余取值是渠道 id）。 */
 const NEW_ACCOUNT = "new";
 
@@ -98,17 +101,27 @@ function withSuffix(base: string, suffix: string): string {
 }
 
 /**
- * 对话绑定的注册名：模型 id 把空白与 `/` `\` 换成 `-`、截到 64。
+ * 对话注册名的清洗：空白与 `/` `\` 换成 `-`、截到 64。
  *
- * 与已有对话绑定或本次其他选中项重名 → 追加 `-{预设}`；仍重名 → `-2`、`-3`…
- * （后端 `_LLM_NAME_RE` 不接受空白与斜杠，长度上限 64。）
+ * 自动名（模型 id）与手填名走同一个口径——后端 `_LLM_NAME_RE` 不接受空白与斜杠、长度上限 64。
+ */
+function sanitizeChatName(raw: string): string {
+  return raw
+    .trim()
+    .replace(/[\s/\\]+/g, "-")
+    .slice(0, NAME_MAX);
+}
+
+/**
+ * 对话绑定的注册名：模型 id 清洗后与已有对话绑定或本次其他选中项重名 → 追加 `-{预设}`；
+ * 仍重名 → `-2`、`-3`…
  */
 function chatNameFor(
   id: string,
   reserved: Set<string>,
   preset: string | null,
 ): string {
-  const base = id.replace(/[\s/\\]+/g, "-").slice(0, NAME_MAX);
+  const base = sanitizeChatName(id);
   if (!reserved.has(base)) return base;
   const stem = preset ? withSuffix(base, `-${preset}`) : base;
   if (!reserved.has(stem)) return stem;
@@ -1103,6 +1116,8 @@ interface Outcome {
   reason: string | null;
   /** false = 重试也没用（如 `model_taken`），结果页上标出来。 */
   retryable: boolean;
+  /** 不可重试时该换什么：撞注册名与撞 id 的提示不一样。 */
+  hint: string | null;
   binding: ModelConfigBinding | null;
   body: CapabilityBindingCreateBody;
 }
@@ -1316,9 +1331,15 @@ function ModelsStep({
           .map((binding) => binding.name),
       );
       const single = selected.length === 1;
-      const custom = single ? chatName.trim() : "";
+      const custom = single ? sanitizeChatName(chatName) : "";
       const display = single ? chatDisplayName.trim() : "";
       const modes = modeOptions.filter((mode) => capState.modes.includes(mode));
+      // 手填名撞上已有注册名：当场拦下。发出去只会吃一个不可重试的 name_taken，
+      // 结果页又没有改注册名的入口，管理员只能从头再来。
+      if (custom !== "" && reserved.has(custom)) {
+        setFormError(c.mwChatNameTaken(custom));
+        return null;
+      }
       const items: Item[] = [];
       for (const id of selected) {
         const name =
@@ -1326,7 +1347,11 @@ function ModelsStep({
         reserved.add(name);
         const params: Record<string, unknown> = {
           ...buildParams(advSchema, capState.advanced),
-          display_name: display !== "" ? display : id,
+          // 显示名默认取模型 id；后端上限 64，超长的 id 截断后再发
+          display_name: (display !== "" ? display : id).slice(
+            0,
+            DISPLAY_NAME_MAX,
+          ),
         };
         if (modes.length > 0) params.modes = modes;
         items.push({
@@ -1476,6 +1501,7 @@ function ModelsStep({
           status: isChat ? "disabled" : "created",
           reason: null,
           retryable: true,
+          hint: null,
           binding,
           body: item.body,
         });
@@ -1489,6 +1515,11 @@ function ModelsStep({
           // 撞名（同一个 model、注册名已被占）重发同一个请求体还是撞：标成不可重试，等管理员换 id。
           retryable:
             !isCode(error, "model_taken") && !isCode(error, "name_taken"),
+          hint: isCode(error, "name_taken")
+            ? c.mwNameNotRetryable
+            : isCode(error, "model_taken")
+              ? c.mwNotRetryable
+              : null,
           binding: null,
           body: item.body,
         });
@@ -1682,7 +1713,7 @@ function ModelsStep({
               <span>
                 {outcome.label} · {statusText(outcome.status)}
                 {outcome.status === "failed" && !outcome.retryable
-                  ? ` · ${c.mwNotRetryable}`
+                  ? ` · ${outcome.hint ?? c.mwNotRetryable}`
                   : ""}
               </span>
               {outcome.reason !== null ? (
@@ -2038,6 +2069,7 @@ function ModelsStep({
                       <Input
                         data-testid="wizard-chat-name"
                         className="h-8 text-xs"
+                        maxLength={NAME_MAX}
                         value={chatName}
                         onChange={(event) => setChatName(event.target.value)}
                       />
@@ -2049,9 +2081,12 @@ function ModelsStep({
                       <Input
                         data-testid="wizard-chat-display-name"
                         className="h-8 text-xs"
+                        maxLength={DISPLAY_NAME_MAX}
                         value={chatDisplayName}
                         onChange={(event) =>
-                          setChatDisplayName(event.target.value)
+                          setChatDisplayName(
+                            event.target.value.slice(0, DISPLAY_NAME_MAX),
+                          )
                         }
                       />
                     </McField>

@@ -385,6 +385,7 @@ export interface Translations {
     mwChatModes: string;
     mwChatMultiHint: string;
     mwChatName: string;
+    mwChatNameTaken: (name: string) => string;
     mwCreated: string;
     mwCreatedButDisabled: (count: number) => string;
     mwDisableAccount: string;
@@ -407,6 +408,7 @@ export interface Translations {
     mwManualId: string;
     mwManualTaken: (binding: string, account: string) => string;
     mwModelRequired: string;
+    mwNameNotRetryable: string;
     mwNewAccount: string;
     mwNext: string;
     mwNoKeyNeeded: string;

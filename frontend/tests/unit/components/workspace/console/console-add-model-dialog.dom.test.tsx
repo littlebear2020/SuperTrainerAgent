@@ -1916,12 +1916,97 @@ describe("add model wizard", () => {
     expect(text('[data-testid="wizard-failed-qwen-max"]')).toContain(
       "已被另一条对话模型绑定占用",
     );
+    // 撞的是注册名：提示换注册名，而不是换 id
     expect(text('[data-testid="wizard-failed-qwen-max"]')).toContain(
+      C.mwNameNotRetryable,
+    );
+    expect(text('[data-testid="wizard-failed-qwen-max"]')).not.toContain(
       C.mwNotRetryable,
     );
     expect(has('[data-testid="wizard-retry-failed"]')).toBe(false);
     expect(mocks.api.probeModelChannel).not.toHaveBeenCalled();
     expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
+  it("保存（对话）：手填注册名撞上已有绑定时当场拦下，不发建绑定请求", async () => {
+    await renderWizard("c1");
+    await click('[data-testid="wizard-fetch-models"]');
+    await click('[data-testid="wizard-model-qwen-max"] input');
+    await click('[data-testid="wizard-advanced"]');
+    // 清洗后（空白 → -）与已有绑定的注册名「gpt-4o」相同
+    await type('[data-testid="wizard-chat-name"]', "gpt 4o");
+    await click('[data-testid="wizard-save"]');
+
+    expect(text('[data-testid="wizard-form-error"]')).toBe(
+      C.mwChatNameTaken("gpt-4o"),
+    );
+    expect(mocks.api.createCapabilityBinding).not.toHaveBeenCalled();
+    expect(has('[data-testid="wizard-result"]')).toBe(false);
+
+    // 换一个没被占用的名字就能存
+    await type('[data-testid="wizard-chat-name"]', "qwen-max-team");
+    await click('[data-testid="wizard-save"]');
+    expect(createdBodies().map((body) => body.name)).toEqual(["qwen-max-team"]);
+  });
+
+  it("保存（对话）：手填注册名按自动名口径清洗——空白与斜杠换成 -", async () => {
+    await renderWizard("c1");
+    await click('[data-testid="wizard-fetch-models"]');
+    await click('[data-testid="wizard-model-qwen-max"] input');
+    await click('[data-testid="wizard-advanced"]');
+    await type('[data-testid="wizard-chat-name"]', "team a/b");
+    await click('[data-testid="wizard-save"]');
+
+    expect(createdBodies().map((body) => body.name)).toEqual(["team-a-b"]);
+  });
+
+  it("保存（对话）：手填注册名超长截到 64（后端绑定名上限）", async () => {
+    const long = `t${"x".repeat(80)}`;
+    await renderWizard("c1");
+    await click('[data-testid="wizard-fetch-models"]');
+    await click('[data-testid="wizard-model-qwen-max"] input');
+    await click('[data-testid="wizard-advanced"]');
+    await type('[data-testid="wizard-chat-name"]', long);
+    await click('[data-testid="wizard-save"]');
+
+    expect(createdBodies().map((body) => body.name)).toEqual([
+      long.slice(0, 64),
+    ]);
+  });
+
+  it("保存（对话）：模型 id 超过 64 字符时默认显示名截到 64（后端 display_name 上限）", async () => {
+    const long = `m${"x".repeat(80)}`;
+    mocks.api.fetchChannelModels.mockResolvedValue({
+      models: [long],
+      endpoint: "https://api.360.cn/v1/models",
+      duration_ms: 5,
+      truncated: false,
+    });
+    await renderWizard("c1");
+    await click('[data-testid="wizard-fetch-models"]');
+    await click(`[data-testid="wizard-model-${long}"] input`);
+    await click('[data-testid="wizard-save"]');
+
+    const body = createdBodies()[0];
+    expect(body?.upstream_model).toBe(long);
+    expect(body?.params?.display_name).toBe(long.slice(0, 64));
+  });
+
+  it("保存（对话）：显示名输入框限 64 字符，超长输入按 64 截断", async () => {
+    await renderWizard("c1");
+    await click('[data-testid="wizard-fetch-models"]');
+    await click('[data-testid="wizard-model-qwen-max"] input');
+    await click('[data-testid="wizard-advanced"]');
+    expect(
+      one<HTMLInputElement>(
+        dialog(),
+        '[data-testid="wizard-chat-display-name"]',
+      ).maxLength,
+    ).toBe(64);
+
+    await type('[data-testid="wizard-chat-display-name"]', "显".repeat(70));
+    await click('[data-testid="wizard-save"]');
+    expect(createdBodies()[0]?.params?.display_name).toBe("显".repeat(64));
   });
 
   it("保存（对话）：探活未通过时保持停用并给重试；重试时再探活，通过才启用", async () => {

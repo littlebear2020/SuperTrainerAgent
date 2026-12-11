@@ -455,6 +455,8 @@ export const enUS: Translations = {
     mwChatMultiHint:
       "With several models selected, the registered and display names are derived from the model id; pick just one to edit them.",
     mwChatName: "Registered name",
+    mwChatNameTaken: (name: string) =>
+      `The registered name ${name} is already taken — pick another one.`,
     mwCreated: "Created",
     mwCreatedButDisabled: (count: number) =>
       `Saving was interrupted when the wizard closed: ${count} chat model(s) were created but not enabled. Check them on the Models page, then enable.`,
@@ -481,6 +483,7 @@ export const enUS: Translations = {
     mwManualTaken: (binding: string, account: string) =>
       `This id is already used by ${binding} (${account}) and cannot be added twice.`,
     mwModelRequired: "Please enter the upstream model id.",
+    mwNameNotRetryable: "Cannot be fixed — pick another registered name",
     mwNewAccount: "Create a new account",
     mwNext: "Next",
     mwNoKeyNeeded: "This access method needs no key.",
