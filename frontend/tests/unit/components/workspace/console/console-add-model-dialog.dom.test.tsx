@@ -1526,6 +1526,20 @@ describe("add model wizard", () => {
     );
   });
 
+  it("步骤 ②（对话）：命中「已被占用」后改输入框，红字当场消失", async () => {
+    await renderWizard("c1");
+    await type('[data-testid="wizard-manual-id"]', "gpt-4o");
+    await click('[data-testid="wizard-manual-add"]');
+    expect(has('[data-testid="wizard-manual-taken"]')).toBe(true);
+
+    // 红字说的是上一个 id：输入框一改就该失效，不该留到下一次提交
+    await type('[data-testid="wizard-manual-id"]', "my-model");
+    expect(has('[data-testid="wizard-manual-taken"]')).toBe(false);
+
+    await click('[data-testid="wizard-manual-add"]');
+    expect(has('[data-testid="wizard-manual-my-model"]')).toBe(true);
+  });
+
   it("步骤 ②（对话）：手动填的 id 含空白 → 红字，不加入选中；改成不带空白的 id 才加入", async () => {
     await renderWizard("c1");
     await type('[data-testid="wizard-manual-id"]', "gpt 4o");
