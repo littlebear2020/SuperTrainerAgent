@@ -2028,6 +2028,34 @@ describe("add model wizard", () => {
     }
   });
 
+  it("保存（对话）：401 / 403 属会话与授权态，仍可重试——不是请求体的问题", async () => {
+    mocks.api.createCapabilityBinding.mockImplementation(
+      async (body: CapabilityBindingCreateBody) => {
+        if (body.upstream_model === "qwen-max")
+          throw new ModelConfigApiError(403, "没有权限执行该操作。");
+        throw new ModelConfigApiError(401, "登录已过期，请重新登录。");
+      },
+    );
+    await renderWizard("c1");
+    await click('[data-testid="wizard-fetch-models"]');
+    await click('[data-testid="wizard-model-qwen-max"] input');
+    await click('[data-testid="wizard-model-gpt-4o-mini"] input');
+    await click('[data-testid="wizard-save"]');
+
+    expect(text('[data-testid="wizard-failed-qwen-max"]')).toContain(
+      "没有权限",
+    );
+    expect(text('[data-testid="wizard-failed-gpt-4o-mini"]')).toContain(
+      "登录已过期",
+    );
+    expect(has('[data-testid="wizard-retry-failed"]')).toBe(true);
+    for (const key of ["qwen-max", "gpt-4o-mini"]) {
+      expect(text(`[data-testid="wizard-failed-${key}"]`)).not.toContain(
+        C.mwRequestRejected,
+      );
+    }
+  });
+
   it("保存（对话）：手填注册名撞上已有绑定时当场拦下，不发建绑定请求", async () => {
     await renderWizard("c1");
     await click('[data-testid="wizard-fetch-models"]');

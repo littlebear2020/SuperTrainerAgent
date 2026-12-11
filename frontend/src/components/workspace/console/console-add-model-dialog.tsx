@@ -96,14 +96,18 @@ function hasInnerSpace(value: string): boolean {
 }
 
 /**
- * 重发同一个请求体还会被拒：4xx 里除了 408 超时与 429 限流，其余（422 校验、409 冲突、
- * 404 不存在……）都是确定性拒绝，结果页不该给一个注定失败的「重试失败项」。
+ * 重发同一个请求体还会被拒：4xx 里除了会话 / 授权态（401 登录过期、403 权限或 CSRF 态）与
+ * 暂时性拒绝（408 超时、429 限流），其余（422 校验、409 冲突、404 不存在……）都是确定性拒绝，
+ * 结果页不该给一个注定失败的「重试失败项」。401 实际会被共享 fetch 包装重定向到登录页、
+ * 到不了这里；仍一并排除，让判定不依赖调用方。
  */
 function isFinalRejection(error: unknown): boolean {
   return (
     error instanceof ModelConfigApiError &&
     error.status >= 400 &&
     error.status < 500 &&
+    error.status !== 401 &&
+    error.status !== 403 &&
     error.status !== 408 &&
     error.status !== 429
   );
