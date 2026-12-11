@@ -407,6 +407,7 @@ export interface Translations {
     mwManualAdd: string;
     mwManualId: string;
     mwManualTaken: (binding: string, account: string) => string;
+    mwModelIdSpace: string;
     mwModelRequired: string;
     mwNameNotRetryable: string;
     mwNewAccount: string;
@@ -423,6 +424,7 @@ export interface Translations {
     mwParamRequired: (name: string) => string;
     mwPartialTitle: string;
     mwRequiredParams: string;
+    mwRequestRejected: string;
     mwRetryFailed: string;
     mwRetryKey: string;
     mwReuseOption: (name: string, key: string) => string;

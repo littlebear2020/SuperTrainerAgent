@@ -947,6 +947,48 @@ describe("models panel", () => {
     );
   });
 
+  it("没有生效凭据时旧探活结论按「未验证」渲染（停用 / 删除唯一密钥后不再显示「连接正常」）", async () => {
+    channels = channels.map((channel) =>
+      channel.id === "c1"
+        ? {
+            ...channel,
+            credentials: channel.credentials.map((item) => ({
+              ...item,
+              active: false,
+            })),
+          }
+        : channel,
+    );
+    await renderPanel();
+    const status = one<HTMLElement>(
+      container,
+      '[data-testid="account-probe-c1"]',
+    );
+    expect(status.textContent).toBe(zh("mmProbeUnverified"));
+    expect(status.className).toContain("text-muted-foreground");
+    expect(status.getAttribute("title")).toBeNull();
+    expect(textOf('[data-testid="account-key-c1"]')).toContain(
+      zh("mmKeyMissing"),
+    );
+  });
+
+  it("鉴权方式 none 的对话账号没有凭据也照常显示探活结论", async () => {
+    channels = [
+      ...channels,
+      makeChannel({
+        id: "c6",
+        name: "本地网关",
+        auth_style: "none",
+        credentials: [],
+      }),
+    ];
+    auditByChannel.c6 = [makeAudit({ object_id: "c6", channel_id: "c6" })];
+    await renderPanel();
+    expect(textOf('[data-testid="account-probe-c6"]')).toMatch(
+      /连接正常 · 120 ms · 2026/,
+    );
+  });
+
   it("env 凭据显示环境变量名；没有生效凭据显示红色「未配置密钥」；无密钥接入方式不报红", async () => {
     await renderPanel();
     expect(textOf('[data-testid="account-key-c3"]')).toContain("QIHU_API_KEY");

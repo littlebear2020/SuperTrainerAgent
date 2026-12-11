@@ -1526,6 +1526,38 @@ describe("add model wizard", () => {
     );
   });
 
+  it("步骤 ②（对话）：手动填的 id 含空白 → 红字，不加入选中；改成不带空白的 id 才加入", async () => {
+    await renderWizard("c1");
+    await type('[data-testid="wizard-manual-id"]', "gpt 4o");
+    await click('[data-testid="wizard-manual-add"]');
+
+    expect(text('[data-testid="wizard-manual-invalid"]')).toBe(
+      C.mwModelIdSpace,
+    );
+    expect(has('[data-testid="wizard-manual-gpt 4o"]')).toBe(false);
+
+    await type('[data-testid="wizard-manual-id"]', "my-model");
+    await click('[data-testid="wizard-manual-add"]');
+    expect(has('[data-testid="wizard-manual-invalid"]')).toBe(false);
+    expect(has('[data-testid="wizard-manual-my-model"]')).toBe(true);
+  });
+
+  it("步骤 ②（对话）：列表里带空白的 id 保存前拦下，不发建绑定请求", async () => {
+    mocks.api.fetchChannelModels.mockResolvedValue({
+      models: ["weird id", "qwen-max"],
+      endpoint: "https://api.360.cn/v1/models",
+      duration_ms: 42,
+      truncated: false,
+    });
+    await renderWizard("c1");
+    await click('[data-testid="wizard-fetch-models"]');
+    await click('[data-testid="wizard-model-weird id"] input');
+    await click('[data-testid="wizard-save"]');
+
+    expect(mocks.api.createCapabilityBinding).not.toHaveBeenCalled();
+    expect(text('[data-testid="wizard-form-error"]')).toBe(C.mwModelIdSpace);
+  });
+
   // ── 步骤 ② 非对话 ───────────────────────────────────────────────────────
 
   it("步骤 ②：`model_is_label` 的组合不显示上游模型输入，名称自动 = 组合标签", async () => {
@@ -1566,6 +1598,15 @@ describe("add model wizard", () => {
     await renderWizard("c-browser");
     expect(has('[data-testid="wizard-upstream-model"]')).toBe(true);
     expect(dialog().textContent).toContain("上游模型填用来读网页的对话模型 id");
+  });
+
+  it("步骤 ②：上游模型 id 含空白时保存前拦下，不发建绑定请求", async () => {
+    await renderWizard("c-search");
+    await type('[data-testid="wizard-upstream-model"]', "aiso pro");
+    await click('[data-testid="wizard-save"]');
+
+    expect(mocks.api.createCapabilityBinding).not.toHaveBeenCalled();
+    expect(text('[data-testid="wizard-form-error"]')).toBe(C.mwModelIdSpace);
   });
 
   it("步骤 ②（生图）：槽位按厂商分组；已占用的、与账号密钥来源不符的置灰并说明原因", async () => {
@@ -1816,9 +1857,10 @@ describe("add model wizard", () => {
     expect(dialog().textContent).toContain(C.mwChatMultiHint);
   });
 
-  it("保存（对话）：注册名把空白与斜杠换成 -，截到 64；重名加 -预设，仍重名加 -2", async () => {
+  it("保存（对话）：自动注册名把斜杠换成 -，截到 64；重名加 -预设，仍重名加 -2", async () => {
     const long = `m${"x".repeat(80)}`;
-    const ids = ["a/b", "a b", "a-b", "a-b-qihu", long];
+    // 上游模型 id 不能带空白（后端 422，见上面的保存前拦截用例）：用连续两个斜杠凑「清洗后撞名」
+    const ids = ["a/b", "a//b", "a-b", "a-b-qihu", long];
     mocks.api.fetchChannelModels.mockResolvedValue({
       models: ids,
       endpoint: "https://api.360.cn/v1/models",
@@ -1834,7 +1876,7 @@ describe("add model wizard", () => {
 
     expect(createdBodies().map((body) => body.name)).toEqual([
       "a-b",
-      // 「a b」与「a/b」撞名 → 追加 -预设
+      // 「a//b」与「a/b」撞名 → 追加 -预设
       "a-b-qihu",
       // 「a-b」两条路都撞 → 仍重名加 -2
       "a-b-qihu-2",
@@ -1926,6 +1968,64 @@ describe("add model wizard", () => {
     expect(has('[data-testid="wizard-retry-failed"]')).toBe(false);
     expect(mocks.api.probeModelChannel).not.toHaveBeenCalled();
     expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
+  it("保存（对话）：422 校验失败标成不可重试并给通用提示——重发同一请求体只会再被拒", async () => {
+    mocks.api.createCapabilityBinding.mockRejectedValue(
+      new ModelConfigApiError(
+        422,
+        "上游模型 / 音色 id 不能为空、最长 128 个字符；模型与音色 id 不能含空白。",
+        "invalid_upstream_model",
+      ),
+    );
+    await renderWizard("c1");
+    await click('[data-testid="wizard-fetch-models"]');
+    await click('[data-testid="wizard-model-qwen-max"] input');
+    await click('[data-testid="wizard-save"]');
+
+    expect(text('[data-testid="wizard-failed-qwen-max"]')).toContain(
+      "模型与音色 id 不能含空白",
+    );
+    expect(text('[data-testid="wizard-failed-qwen-max"]')).toContain(
+      C.mwRequestRejected,
+    );
+    expect(has('[data-testid="wizard-retry-failed"]')).toBe(false);
+    expect(mocks.api.probeModelChannel).not.toHaveBeenCalled();
+  });
+
+  it("保存（对话）：429 限流、5xx 与网络错误仍可重试（确认不回归）", async () => {
+    mocks.api.createCapabilityBinding.mockImplementation(
+      async (body: CapabilityBindingCreateBody) => {
+        if (body.upstream_model === "qwen-max")
+          throw new ModelConfigApiError(429, "操作太频繁，请稍后再试。");
+        if (body.upstream_model === "kimi-k2")
+          throw new TypeError("Failed to fetch");
+        throw new ModelConfigApiError(503, "上游暂时不可用。");
+      },
+    );
+    await renderWizard("c1");
+    await click('[data-testid="wizard-fetch-models"]');
+    await click('[data-testid="wizard-model-qwen-max"] input');
+    await click('[data-testid="wizard-model-gpt-4o-mini"] input');
+    await click('[data-testid="wizard-model-kimi-k2"] input');
+    await click('[data-testid="wizard-save"]');
+
+    expect(text('[data-testid="wizard-failed-qwen-max"]')).toContain(
+      "操作太频繁",
+    );
+    expect(text('[data-testid="wizard-failed-gpt-4o-mini"]')).toContain(
+      "上游暂时不可用",
+    );
+    // 非 API 错误（网络断开）没有后端原话：显示通用保存失败文案
+    expect(text('[data-testid="wizard-failed-kimi-k2"]')).toContain(
+      C.mcSaveError,
+    );
+    expect(has('[data-testid="wizard-retry-failed"]')).toBe(true);
+    for (const key of ["qwen-max", "gpt-4o-mini", "kimi-k2"]) {
+      expect(text(`[data-testid="wizard-failed-${key}"]`)).not.toContain(
+        C.mwRequestRejected,
+      );
+    }
   });
 
   it("保存（对话）：手填注册名撞上已有绑定时当场拦下，不发建绑定请求", async () => {

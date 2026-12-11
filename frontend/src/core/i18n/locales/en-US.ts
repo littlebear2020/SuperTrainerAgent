@@ -482,6 +482,8 @@ export const enUS: Translations = {
     mwManualId: "Add a model id manually",
     mwManualTaken: (binding: string, account: string) =>
       `This id is already used by ${binding} (${account}) and cannot be added twice.`,
+    mwModelIdSpace:
+      "The upstream model / voice id cannot contain spaces — remove them and save again.",
     mwModelRequired: "Please enter the upstream model id.",
     mwNameNotRetryable: "Cannot be fixed — pick another registered name",
     mwNewAccount: "Create a new account",
@@ -503,6 +505,8 @@ export const enUS: Translations = {
       `Please fill in the required parameter ${name}.`,
     mwPartialTitle: "Some models were not added",
     mwRequiredParams: "Required parameters",
+    mwRequestRejected:
+      "Cannot be fixed here — fix the cause above and reopen the wizard",
     mwRetryFailed: "Retry failed items",
     mwRetryKey: "Retry saving the key",
     mwReuseOption: (name: string, key: string) =>

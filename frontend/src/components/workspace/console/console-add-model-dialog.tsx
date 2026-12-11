@@ -90,6 +90,25 @@ function isCode(error: unknown, code: string): boolean {
   return error instanceof ModelConfigApiError && error.code === code;
 }
 
+/** 上游模型 / 音色 id 里有没有空白：后端对非显示名组合一律 422，保存前先拦下。 */
+function hasInnerSpace(value: string): boolean {
+  return /\s/.test(value);
+}
+
+/**
+ * 重发同一个请求体还会被拒：4xx 里除了 408 超时与 429 限流，其余（422 校验、409 冲突、
+ * 404 不存在……）都是确定性拒绝，结果页不该给一个注定失败的「重试失败项」。
+ */
+function isFinalRejection(error: unknown): boolean {
+  return (
+    error instanceof ModelConfigApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408 &&
+    error.status !== 429
+  );
+}
+
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -1182,6 +1201,8 @@ function ModelsStep({
   const [manualTaken, setManualTaken] = useState<ModelConfigBinding | null>(
     null,
   );
+  /** 手动填的 id 带空白：当场红字，不加入选中（后端必拒）。 */
+  const [manualInvalid, setManualInvalid] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [results, setResults] = useState<Outcome[] | null>(null);
   const [disableError, setDisableError] = useState<string | null>(null);
@@ -1305,12 +1326,17 @@ function ModelsStep({
   const addManual = () => {
     const id = manualId.trim();
     if (id === "") return;
+    setManualTaken(null);
+    if (hasInnerSpace(id)) {
+      setManualInvalid(true);
+      return;
+    }
+    setManualInvalid(false);
     const taken = takenMap.get(id);
     if (taken !== undefined) {
       setManualTaken(taken);
       return;
     }
-    setManualTaken(null);
     setManualId("");
     if (selected.includes(id)) return;
     setSelected((prev) => [...prev, id]);
@@ -1323,6 +1349,11 @@ function ModelsStep({
     if (isChat) {
       if (selected.length === 0) {
         setFormError(c.mwSelectAtLeastOne);
+        return null;
+      }
+      // 带空白的 id 后端必拒（对话组合不是显示名）：保存前拦下，别让结果页给一个注定失败的重试
+      if (selected.some(hasInnerSpace)) {
+        setFormError(c.mwModelIdSpace);
         return null;
       }
       const reserved = new Set(
@@ -1378,6 +1409,11 @@ function ModelsStep({
     const upstream = capState.upstream.trim();
     if (upstream === "") {
       setFormError(c.mwModelRequired);
+      return null;
+    }
+    // 显示名组合的上游模型只是标签（取组合名，可以带空白）；其余组合的 id 带空白后端必拒
+    if (combo.model_is_label !== true && hasInnerSpace(upstream)) {
+      setFormError(c.mwModelIdSpace);
       return null;
     }
     for (const field of requiredFields) {
@@ -1512,14 +1548,16 @@ function ModelsStep({
           upstream: item.body.upstream_model,
           status: "failed",
           reason: modelConfigErrorDetail(error, c),
-          // 撞名（同一个 model、注册名已被占）重发同一个请求体还是撞：标成不可重试，等管理员换 id。
-          retryable:
-            !isCode(error, "model_taken") && !isCode(error, "name_taken"),
+          // 撞名（同一个 model、注册名已被占）与校验类 4xx 重发同一个请求体还是被拒：
+          // 标成不可重试，等管理员换 id / 改参数。
+          retryable: !isFinalRejection(error),
           hint: isCode(error, "name_taken")
             ? c.mwNameNotRetryable
             : isCode(error, "model_taken")
               ? c.mwNotRetryable
-              : null,
+              : isFinalRejection(error)
+                ? c.mwRequestRejected
+                : null,
           binding: null,
           body: item.body,
         });
@@ -1873,7 +1911,10 @@ function ModelsStep({
                   data-testid="wizard-manual-id"
                   className="h-8 text-xs"
                   value={manualId}
-                  onChange={(event) => setManualId(event.target.value)}
+                  onChange={(event) => {
+                    setManualId(event.target.value);
+                    setManualInvalid(false);
+                  }}
                   onKeyDown={(event) => {
                     if (event.key === "Enter") {
                       event.preventDefault();
@@ -1901,6 +1942,14 @@ function ModelsStep({
                 manualTaken.name,
                 manualTaken.channel_name ?? account.name,
               )}
+            </p>
+          ) : null}
+          {manualInvalid ? (
+            <p
+              data-testid="wizard-manual-invalid"
+              className="text-xs text-red-600 dark:text-red-400"
+            >
+              {c.mwModelIdSpace}
             </p>
           ) : null}
           {manualIds.length > 0 ? (
